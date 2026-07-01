@@ -1,0 +1,14 @@
+{
+  "name": "zlcg-portal",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ZLCG Portal - Bloomberg Terminal replica dev server",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --port 4173"
+  },
+  "devDependencies": {
+    "vite": "^5.4.11"
+  }
+}
