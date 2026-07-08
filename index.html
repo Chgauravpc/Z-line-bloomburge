@@ -274,123 +274,52 @@
 var root = document.getElementById('zt-root');
 if(!root) return;
 
-function lcg(s){
-  let x = s % 2147483647;
-  if (x <= 0) x += 2147483646;
-  return () => { x = x * 16807 % 2147483647; return (x - 1) / 2147483646; };
-}
 function fmtVol(n){ if(n>=1e9) return (n/1e9).toFixed(2)+'B'; if(n>=1e6) return (n/1e6).toFixed(2)+'M'; if(n>=1e3) return (n/1e3).toFixed(1)+'K'; return String(Math.round(n)); }
 function fmtMc(n){ return n>=1000? '$'+(n/1000).toFixed(2)+'T' : '$'+n.toFixed(0)+'B'; }
-function seedOf(t){ return t.charCodeAt(0)*1009 + (t.charCodeAt(1)||3)*101 + (t.charCodeAt(2)||7)*11; }
+function fnum(v, dec, na){ return (v===null||v===undefined||isNaN(v)) ? (na===undefined?'N/A':na) : v.toFixed(dec); }
+var MN=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+function fmtEDate(iso){
+  if(!iso) return 'N/A';
+  var d = new Date(iso+'T00:00:00Z');
+  return MN[d.getUTCMonth()]+' '+String(d.getUTCDate()).padStart(2,'0');
+}
 
 var SC = { Tech:'#00ccff', Finance:'#ffaa00', Health:'#ff88ff', Consumer:'#00ff41', Energy:'#ff6600', Comm:'#ff4488', Indust:'#aabbff' };
 
-var RAW_UNIVERSE = [
-[1,'AAPL','Apple Inc','Tech'],[2,'NVDA','NVIDIA Corp','Tech'],[3,'MSFT','Microsoft','Tech'],[4,'AMZN','Amazon.com','Tech'],
-[5,'GOOGL','Alphabet Inc','Comm'],[6,'META','Meta Platforms','Comm'],[7,'TSLA','Tesla Inc','Consumer'],[8,'LLY','Eli Lilly','Health'],
-[9,'JPM','JPMorgan Chase','Finance'],[10,'V','Visa Inc','Finance'],[11,'TSMC','Taiwan Semicond','Tech'],[12,'WMT','Walmart Inc','Consumer'],
-[13,'AVGO','Broadcom Inc','Tech'],[14,'COST','Costco Wholesale','Consumer'],[15,'MA','Mastercard','Finance'],[16,'NFLX','Netflix Inc','Comm'],
-[17,'XOM','Exxon Mobil','Energy'],[18,'ORCL','Oracle Corp','Tech'],[19,'AMD','Adv Micro Dev','Tech'],[20,'GS','Goldman Sachs','Finance'],
-[21,'BAC','Bank of America','Finance'],[22,'JNJ','Johnson & Johnson','Health'],[23,'ABBV','AbbVie Inc','Health'],[24,'CVX','Chevron Corp','Energy'],
-[25,'CRM','Salesforce','Tech'],[26,'KO','Coca-Cola Co','Consumer'],[27,'WFC','Wells Fargo','Finance'],[28,'MRK','Merck & Co','Health'],
-[29,'NEE','NextEra Energy','Energy'],[30,'PEP','PepsiCo Inc','Consumer'],[31,'PFE','Pfizer Inc','Health'],[32,'UNH','UnitedHealth Grp','Health'],
-[33,'DIS','Walt Disney Co','Consumer'],[34,'INTC','Intel Corp','Tech'],[35,'CSCO','Cisco Systems','Tech'],[36,'IBM','IBM Corp','Indust'],
-[37,'TXN','Texas Instruments','Tech'],[38,'SPGI','S&P Global','Finance'],[39,'AMGN','Amgen Inc','Health'],[40,'HON','Honeywell Intl','Indust'],
-[41,'RTX','RTX Corp','Indust'],[42,'UNP','Union Pacific','Indust'],[43,'BKNG','Booking Holdings','Consumer'],[44,'NOW','ServiceNow','Tech'],
-[45,'SYK','Stryker Corp','Health'],[46,'CME','CME Group','Finance'],[47,'LRCX','Lam Research','Tech'],[48,'AMAT','Applied Materials','Tech'],
-[49,'GILD','Gilead Sciences','Health'],[50,'ADI','Analog Devices','Tech'],[51,'BX','Blackstone Inc','Finance'],[52,'SCHW','Charles Schwab','Finance'],
-[53,'C','Citigroup Inc','Finance'],[54,'MS','Morgan Stanley','Finance'],[55,'MO','Altria Group','Consumer'],[56,'T','AT&T Inc','Comm'],
-[57,'VZ','Verizon Comms','Comm'],[58,'CMCSA','Comcast Corp','Comm'],[59,'TMO','Thermo Fisher','Health'],[60,'DHR','Danaher Corp','Health'],
-[61,'BMY','Bristol Myers','Health'],[62,'ISRG','Intuitive Surgical','Health'],[63,'CI','Cigna Group','Health'],[64,'EQIX','Equinix Inc','Tech'],
-[65,'MCO',"Moody's Corp",'Finance'],[66,'DE','Deere & Co','Indust'],[67,'CAT','Caterpillar','Indust'],[68,'MMM','3M Company','Indust'],
-[69,'GE','GE Aerospace','Indust'],[70,'BA','Boeing Co','Indust'],[71,'REGN','Regeneron Pharma','Health'],[72,'VRTX','Vertex Pharma','Health'],
-[73,'PLD','Prologis','Finance'],[74,'F','Ford Motor','Consumer'],[75,'GM','General Motors','Consumer'],[76,'UBER','Uber Technologies','Tech'],
-[77,'ABNB','Airbnb Inc','Consumer'],[78,'PLTR','Palantir Tech','Tech'],[79,'SNOW','Snowflake Inc','Tech'],[80,'COIN','Coinbase Global','Finance'],
-[81,'SQ','Block Inc','Tech'],[82,'PYPL','PayPal Holdings','Tech'],[83,'SHOP','Shopify Inc','Tech'],[84,'NET','Cloudflare','Tech'],
-[85,'CRWD','CrowdStrike','Tech'],[86,'PANW','Palo Alto Ntwks','Tech'],[87,'DDOG','Datadog Inc','Tech'],[88,'ZS','Zscaler Inc','Tech'],
-[89,'ARM','ARM Holdings','Tech'],[90,'SMCI','Super Micro Comp','Tech'],[91,'CEG','Constellation Enrg','Energy'],[92,'MDLZ','Mondelez Intl','Consumer'],
-[93,'SPCE','Virgin Galactic','Consumer'],[94,'RIVN','Rivian Auto','Consumer'],[95,'NIO','NIO Inc','Consumer'],[96,'LCID','Lucid Group','Consumer'],
-[97,'RBLX','Roblox Corp','Consumer'],[98,'OKTA','Okta Inc','Tech'],[99,'MPWR','Monolithic Power','Tech'],[100,'PSA','Public Storage','Finance']
-];
-
-var IPO_OVERRIDES = {
-  AAPL:{ipo:1980,ipoP:.10}, MSFT:{ipo:1986,ipoP:.28}, AMZN:{ipo:1997,ipoP:.30}, GOOGL:{ipo:2004,ipoP:2.72}, META:{ipo:2012,ipoP:38},
-  TSLA:{ipo:2010,ipoP:1.13}, PYPL:{ipo:2015,ipoP:36}, PLTR:{ipo:2020,ipoP:10}, SNOW:{ipo:2020,ipoP:120}, ABNB:{ipo:2020,ipoP:68},
-  RIVN:{ipo:2021,ipoP:78}, COIN:{ipo:2021,ipoP:250}, ARM:{ipo:2023,ipoP:51}, RBLX:{ipo:2021,ipoP:45}, SHOP:{ipo:2015,ipoP:17},
-  SQ:{ipo:2015,ipoP:9}, ZS:{ipo:2018,ipoP:16}, CRWD:{ipo:2019,ipoP:34}, DDOG:{ipo:2019,ipoP:27}, NET:{ipo:2019,ipoP:15},
-  OKTA:{ipo:2017,ipoP:17}, LCID:{ipo:2021,ipoP:15}, SPCE:{ipo:2019,ipoP:10}, NIO:{ipo:2018,ipoP:6.26}, UBER:{ipo:2019,ipoP:45},
-  CEG:{ipo:2022,ipoP:60}, SMCI:{ipo:2007,ipoP:7}
-};
-var MN=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
-
-function genStock(row){
-  var r=row[0],t=row[1],n=row[2],s=row[3];
-  var rng = lcg(seedOf(t)*7+13);
-  var mc = +(Math.max(3, 3300*Math.pow((101-r)/100,1.7)*(0.65+rng()*0.7))).toFixed(0);
-  var p = +(8 + rng()*680).toFixed(2);
-  var pe = +(9 + rng()*42).toFixed(1);
-  var div = ((s==='Tech'||s==='Consumer') && rng()<0.35) ? 0 : +(rng()*3.6).toFixed(2);
-  var beta = +(0.55 + rng()*1.25).toFixed(2);
-  var hi52 = +(p*(1.06+rng()*0.34)).toFixed(2);
-  var lo52 = +(p*(0.55+rng()*0.3)).toFixed(2);
-  var eps = +(0.3+rng()*9.5).toFixed(2);
-  var beatBias = rng();
-  var epsE = +(eps*(beatBias<0.55?(0.85+rng()*0.12):(1.0+rng()*0.15))).toFixed(2);
-  var rev = +(2+rng()*130).toFixed(1);
-  var revE = +(rev*(0.92+rng()*0.14)).toFixed(1);
-  var ipo = 1978+Math.floor(rng()*46), ipoP = +(0.5+rng()*32).toFixed(2);
-  if(IPO_OVERRIDES[t]){ ipo=IPO_OVERRIDES[t].ipo; ipoP=IPO_OVERRIDES[t].ipoP; }
-  var offsetDays = Math.floor(rng()*150)-70;
-  var ed = new Date(2026,5,29+offsetDays);
-  var eDate = MN[ed.getMonth()]+' '+String(ed.getDate()).padStart(2,'0')+(offsetDays<0?' ✓':'');
-  return {r:r,t:t,n:n,s:s,p:p,mc:mc,pe:pe,div:div,hi52:hi52,lo52:lo52,ipo:ipo,ipoP:ipoP,beta:beta,eps:eps,epsE:epsE,rev:rev,revE:revE,eDate:eDate};
+async function fetchJSON(url){
+  var res = await fetch(url);
+  if(!res.ok) throw new Error('request failed ('+res.status+'): '+url);
+  return res.json();
 }
 
-var U = RAW_UNIVERSE.map(genStock);
-U[0] = {r:1,t:'AAPL',n:'Apple Inc',s:'Tech',p:213.49,mc:3280,pe:33.2,div:.96,hi52:237.23,lo52:164.08,ipo:1980,ipoP:.10,beta:.85,eps:6.43,epsE:6.20,rev:97.8,revE:95.2,eDate:'JUL 25'};
-var UT = {}; U.forEach(function(u){ UT[u.t]=u; });
+// U/UT (100-company universe) and MKT (live price/bid/ask/vol) are populated from the
+// backend (server/routers/universe.py, server/routers/feed.py) instead of generated here.
+var U = [], UT = {}, MKT = {};
 
-var MKT = {};
-U.forEach(function(u){
-  var rng = lcg(seedOf(u.t)*3+9);
-  var sp = +(u.p*0.0006+0.01).toFixed(2);
-  MKT[u.t] = { sym:u.t, p:u.p, open:u.p, sp:sp, bid:+(u.p-sp/2).toFixed(2), ask:+(u.p+sp/2).toFixed(2), chg:0, vol:Math.floor(rng()*5e6+2e5), hist:[u.p] };
-});
+async function loadUniverse(){
+  var rows = await fetchJSON('/api/universe');
+  U = rows;
+  UT = {};
+  U.forEach(function(u){
+    UT[u.t] = u;
+    if(!MKT[u.t]) MKT[u.t] = { sym:u.t, p:u.p, bid:u.p, ask:u.p, chg:u.chg, vol:0 };
+  });
+}
 
-function genH(stock, period) {
-  const NOW = new Date(2026, 5, 29);
-  const ipoD = new Date(stock.ipo, 0, 1);
-  const S = {
-    '1D': new Date(2026, 5, 29, 9, 30),
-    '5D': new Date(NOW - 5 * 864e5),
-    '1M': new Date(NOW.getFullYear(), NOW.getMonth() - 1, NOW.getDate()),
-    '3M': new Date(NOW.getFullYear(), NOW.getMonth() - 3, NOW.getDate()),
-    '6M': new Date(NOW.getFullYear(), NOW.getMonth() - 6, NOW.getDate()),
-    'YTD': new Date(2026, 0, 1),
-    '1Y': new Date(2025, 5, 29),
-    '5Y': new Date(2021, 5, 29),
-    'MAX': new Date(ipoD)
-  };
-  let start = S[period] || ipoD;
-  if (start < ipoD) start = new Date(ipoD);
-  const tMs = NOW - ipoD, tYrs = tMs / (365.25 * 864e5);
-  const iP = Math.max(stock.ipoP, .01), eP = MKT[stock.t].p;
-  const aD = tYrs > 0 ? Math.pow(eP / iP, 1 / tYrs) - 1 : .12;
-  const rng = lcg(
-    stock.t.charCodeAt(0) * 1009 +
-    (stock.t.charCodeAt(1) || 3) * 101 +
-    (stock.t.charCodeAt(2) || 7) * 11
-  );
-  const all = []; let p = iP;
-  for (let i = 0; i <= 500; i++) {
-    const yr = tYrs / 500;
-    p = Math.max(.01, p * (1 + aD * yr + (rng() - .5) * 2 * .22 * Math.sqrt(yr)));
-    all.push({ t: new Date(ipoD.getTime() + tMs * (i / 500)), p: +p.toFixed(2), v: Math.floor(rng() * 4e6 + 1e5) });
-  }
-  const rt = eP / all[499].p;
-  all.forEach(pt => pt.p = Math.max(.01, +(pt.p * rt).toFixed(2)));
-  const si = all.findIndex(pt => pt.t >= start);
-  return si >= 0 ? all.slice(si) : all;
+async function pollFeed(){
+  var rows = await fetchJSON('/api/feed');
+  rows.forEach(function(r){ MKT[r.sym] = { sym:r.sym, p:r.p, bid:r.bid, ask:r.ask, chg:r.chg, vol:r.vol }; });
+  if(document.getElementById('panel-uni').classList.contains('on')) renderUni();
+  if(document.getElementById('panel-feed').classList.contains('on')) rf();
+  if(document.getElementById('panel-heat').classList.contains('on')) rhm();
+  if(document.getElementById('panel-risk').classList.contains('on')) rpx();
+}
+
+async function loadHistory(sym, period){
+  var res = await fetchJSON('/api/history/'+encodeURIComponent(sym)+'?period='+encodeURIComponent(period));
+  return res.points.map(function(p){
+    return { t: new Date(p.t), o:p.o, h:p.h, l:p.l, c:p.c, v:p.v };
+  });
 }
 
 var PERIODS = ['1D','5D','1M','3M','6M','YTD','1Y','5Y','MAX'];
@@ -406,9 +335,9 @@ function gp(name) {
   if (name === 'heat') setTimeout(rhm, 60);
   if (name === 'risk') rpx();
   if (name === 'msg' && !MCUR) renderContacts();
-  if (name === 'econ') { renderEcon(); setTimeout(drawYC, 80); }
+  if (name === 'econ') { renderEcon(); setTimeout(drawYC, 80); loadEcon().then(function(){ renderEcon(); drawYC(); }).catch(function(e){ console.error('econ load failed', e); }); }
   if (name === 'earn') renderEarn();
-  if (name === 'world') renderWorld();
+  if (name === 'world') { renderWorld(); loadWorld().catch(function(e){ console.error('world load failed', e); }); }
   if (name === 'det' && CS) setTimeout(() => dc2(CS, CP), 55);
 }
 window.gp = gp;
@@ -423,11 +352,12 @@ function os(t){
 function renderUni(){
   var tbody = document.getElementById('uni-tbody');
   tbody.innerHTML = U.map(function(u){
-    var m = MKT[u.t], c = m.chg>0?'grn':m.chg<0?'red':'flt';
+    var m = MKT[u.t] || {}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
+    var range = (u.lo52==null||u.hi52==null) ? 'N/A' : u.lo52.toFixed(2)+' - '+u.hi52.toFixed(2);
     return '<tr data-t="'+u.t+'"><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
-      '<td><span style="color:'+SC[u.s]+'">'+u.s+'</span></td><td class="wht">'+m.p.toFixed(2)+'</td>'+
-      '<td class="'+c+'">'+(m.chg>0?'+':'')+m.chg.toFixed(2)+'%</td><td>'+fmtMc(u.mc)+'</td><td>'+u.pe.toFixed(1)+'</td>'+
-      '<td>'+u.div.toFixed(2)+'</td><td>'+u.lo52.toFixed(2)+' - '+u.hi52.toFixed(2)+'</td><td>'+u.beta.toFixed(2)+'</td></tr>';
+      '<td><span style="color:'+SC[u.s]+'">'+u.s+'</span></td><td class="wht">'+fnum(m.p,2)+'</td>'+
+      '<td class="'+c+'">'+(chg>0?'+':'')+fnum(chg,2)+'%</td><td>'+(u.mc==null?'N/A':fmtMc(u.mc))+'</td><td>'+fnum(u.pe,1)+'</td>'+
+      '<td>'+fnum(u.div,2)+'</td><td>'+range+'</td><td>'+fnum(u.beta,2)+'</td></tr>';
   }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.getAttribute('data-t')); }); });
 }
@@ -446,11 +376,14 @@ function toggleMode(){
 }
 window.toggleMode = toggleMode;
 
-function dc2(sym, period){
+async function dc2(sym, period){
   CP = period || CP;
   var stock = UT[sym];
   if(!stock) return;
-  var data = genH(stock, CP);
+  var data;
+  try{ data = await loadHistory(sym, CP); }
+  catch(e){ console.error('history load failed', e); return; }
+  if(!data.length) return;
   drawChart(data);
   drawVolPanel(data);
   renderDetStats(stock, data);
@@ -459,27 +392,30 @@ function dc2(sym, period){
 }
 
 function renderDetStats(stock, data){
-  var m = MKT[stock.t];
-  var open=data[0].p, close=data[data.length-1].p;
-  var hi=Math.max.apply(null,data.map(function(d){return d.p;}));
-  var lo=Math.min.apply(null,data.map(function(d){return d.p;}));
+  var m = MKT[stock.t] || {};
+  var open=data[0].c, close=data[data.length-1].c;
+  var hi=Math.max.apply(null,data.map(function(d){return d.h;}));
+  var lo=Math.min.apply(null,data.map(function(d){return d.l;}));
   var c=close-open, pc=open?c/open*100:0;
   var st = earnSt(stock);
   var badgeCls = {BEAT:'EBEAT',MISS:'EMISS',INLINE:'EINL',UPCOMING:'EUPC'}[st];
+  var range52 = (stock.lo52==null||stock.hi52==null) ? 'N/A' : stock.lo52.toFixed(2)+' - '+stock.hi52.toFixed(2);
+  var rev = stock.rev==null ? 'N/A' : stock.rev.toFixed(1)+'B';
+  var revE = stock.revE==null ? 'N/A' : stock.revE.toFixed(1)+'B';
   document.getElementById('det-stats').innerHTML =
-    '<div class="srow"><span class="slbl">LAST</span><span class="yel wht" style="color:#ffff00;font-weight:bold;">'+m.p.toFixed(2)+'</span></div>'+
+    '<div class="srow"><span class="slbl">LAST</span><span class="yel wht" style="color:#ffff00;font-weight:bold;">'+fnum(m.p,2)+'</span></div>'+
     '<div class="srow"><span class="slbl">CHG ('+CP+')</span><span class="'+(c>0?'grn':c<0?'red':'flt')+'">'+(c>0?'+':'')+c.toFixed(2)+' ('+pc.toFixed(2)+'%)</span></div>'+
     '<div class="srow"><span class="slbl">HIGH</span><span class="grn">'+hi.toFixed(2)+'</span></div>'+
     '<div class="srow"><span class="slbl">LOW</span><span class="red">'+lo.toFixed(2)+'</span></div>'+
-    '<div class="srow"><span class="slbl">52WK</span><span>'+stock.lo52.toFixed(2)+' - '+stock.hi52.toFixed(2)+'</span></div>'+
-    '<div class="srow"><span class="slbl">MCAP</span><span>'+fmtMc(stock.mc)+'</span></div>'+
-    '<div class="srow"><span class="slbl">P/E</span><span>'+stock.pe.toFixed(1)+'</span></div>'+
-    '<div class="srow"><span class="slbl">DIV</span><span>'+stock.div.toFixed(2)+'</span></div>'+
-    '<div class="srow"><span class="slbl">&beta;</span><span>'+stock.beta.toFixed(2)+'</span></div>'+
-    '<div class="srow"><span class="slbl">EPS / EST</span><span>'+stock.eps.toFixed(2)+' / '+stock.epsE.toFixed(2)+'</span></div>'+
-    '<div class="srow"><span class="slbl">REV / EST</span><span>'+stock.rev.toFixed(1)+'B / '+stock.revE.toFixed(1)+'B</span></div>'+
-    '<div class="srow"><span class="slbl">EARNINGS</span><span>'+stock.eDate+' <span class="'+badgeCls+'">'+st+'</span></span></div>'+
-    '<div class="srow"><span class="slbl">BID/ASK</span><span>'+m.bid.toFixed(2)+' / '+m.ask.toFixed(2)+'</span></div>';
+    '<div class="srow"><span class="slbl">52WK</span><span>'+range52+'</span></div>'+
+    '<div class="srow"><span class="slbl">MCAP</span><span>'+(stock.mc==null?'N/A':fmtMc(stock.mc))+'</span></div>'+
+    '<div class="srow"><span class="slbl">P/E</span><span>'+fnum(stock.pe,1)+'</span></div>'+
+    '<div class="srow"><span class="slbl">DIV</span><span>'+fnum(stock.div,2)+'</span></div>'+
+    '<div class="srow"><span class="slbl">&beta;</span><span>'+fnum(stock.beta,2)+'</span></div>'+
+    '<div class="srow"><span class="slbl">EPS / EST</span><span>'+fnum(stock.eps,2)+' / '+fnum(stock.epsE,2)+'</span></div>'+
+    '<div class="srow"><span class="slbl">REV / EST</span><span>'+rev+' / '+revE+'</span></div>'+
+    '<div class="srow"><span class="slbl">EARNINGS</span><span>'+fmtEDate(stock.eDate)+' <span class="'+badgeCls+'">'+st+'</span></span></div>'+
+    '<div class="srow"><span class="slbl">BID/ASK</span><span>'+fnum(m.bid,2)+' / '+fnum(m.ask,2)+'</span></div>';
 }
 
 function drawChart(data){
@@ -491,8 +427,8 @@ function drawChart(data){
   ctx.clearRect(0,0,W,H);
   const PD = { l: 6*dpr, r: 56*dpr, t: 15*dpr, b: 30*dpr };
   const PW = W-PD.l-PD.r, PH = H-PD.t-PD.b;
-  const mn = Math.min.apply(null,data.map(function(d){return d.p;}));
-  const mx = Math.max.apply(null,data.map(function(d){return d.p;}));
+  const mn = Math.min.apply(null,data.map(function(d){return d.l;}));
+  const mx = Math.max.apply(null,data.map(function(d){return d.h;}));
   const rng = (mx-mn)||1;
   const tx = i => PD.l + PW * (i / (data.length - 1 || 1));
   const ty = v => PD.t + PH * (1 - (v - mn) / rng);
@@ -505,31 +441,29 @@ function drawChart(data){
     ctx.fillStyle='#00ccff'; ctx.fillText((mx-rng*g/4).toFixed(2), PD.l+PW+6*dpr, y+4*dpr);
   }
 
-  var up = data[data.length-1].p >= data[0].p;
+  var up = data[data.length-1].c >= data[0].c;
   if(CMODE==='LINE'){
     ctx.beginPath();
-    data.forEach(function(d,i){ var x=tx(i), y=ty(d.p); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+    data.forEach(function(d,i){ var x=tx(i), y=ty(d.c); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
     ctx.strokeStyle = up? '#00ff00':'#ff0000'; ctx.lineWidth=2*dpr; ctx.stroke();
     ctx.lineTo(tx(data.length-1),PD.t+PH); ctx.lineTo(tx(0),PD.t+PH); ctx.closePath();
     var grad = ctx.createLinearGradient(0,PD.t,0,PD.t+PH);
     grad.addColorStop(0, up?'rgba(0,255,0,.22)':'rgba(255,0,0,.22)'); grad.addColorStop(1,'rgba(0,0,0,0)');
     ctx.fillStyle=grad; ctx.fill();
     var e; ctx.beginPath();
-    data.forEach(function(d,i){ e = i===0? d.p : e*.91+d.p*.09; var x=tx(i), y=ty(e); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
+    data.forEach(function(d,i){ e = i===0? d.c : e*.91+d.c*.09; var x=tx(i), y=ty(e); if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y); });
     ctx.setLineDash([4*dpr,3*dpr]); ctx.strokeStyle='rgba(255,160,0,.55)'; ctx.lineWidth=1.3*dpr; ctx.stroke(); ctx.setLineDash([]);
   } else {
     var cw = Math.max(1.5*dpr, PW/data.length*.85);
     data.forEach(function(d,i){
-      var prevP = i>0? data[i-1].p : d.p, open=prevP, close=d.p;
-      var seedR = lcg(i*31+7+Math.floor(d.p*100)); var jr = seedR();
-      var hi = Math.max(open,close)*(1+jr*0.006), lo = Math.min(open,close)*(1-jr*0.006);
+      var open=d.o, close=d.c, hi=d.h, lo=d.l;
       var x = tx(i), bull = close>=open, col = bull?'#00ff00':'#ff0000';
       ctx.strokeStyle=col; ctx.beginPath(); ctx.moveTo(x,ty(hi)); ctx.lineTo(x,ty(lo)); ctx.stroke();
       ctx.fillStyle=col; var yOpen=ty(open), yClose=ty(close);
       ctx.fillRect(x-cw/2, Math.min(yOpen,yClose), cw, Math.max(1,Math.abs(yClose-yOpen)));
     });
   }
-  var last = data[data.length-1].p, ly = ty(last);
+  var last = data[data.length-1].c, ly = ty(last);
   ctx.setLineDash([4*dpr,3*dpr]); ctx.strokeStyle='rgba(255,255,0,.5)'; ctx.lineWidth=1*dpr;
   ctx.beginPath(); ctx.moveTo(PD.l,ly); ctx.lineTo(PD.l+PW,ly); ctx.stroke(); ctx.setLineDash([]);
   ctx.fillStyle='#ffff00'; ctx.font='bold '+(10*dpr)+'px Courier New'; ctx.textAlign='left';
@@ -556,7 +490,7 @@ function drawVolPanel(data){
   var mxV = Math.max.apply(null,data.map(function(d){return d.v;}))||1;
   var bw = W/data.length;
   data.forEach(function(d,i){
-    var prevP = i>0? data[i-1].p : d.p, up = d.p>=prevP;
+    var prevC = i>0? data[i-1].c : d.c, up = d.c>=prevC;
     var h = (d.v/mxV)*H;
     ctx.fillStyle = up? 'rgba(0,255,0,.55)':'rgba(255,0,0,.55)';
     ctx.fillRect(i*bw+1, H-h, Math.max(bw-2,1), h);
@@ -575,22 +509,22 @@ function drawVolPanel(data){
     var idx = Math.round((mx-PD.l)/PW*(data.length-1));
     idx = Math.max(0, Math.min(data.length-1, idx));
     var d = data[idx];
-    var chg = idx>0? (d.p-data[0].p)/data[0].p*100 : 0;
+    var chg = idx>0? (d.c-data[0].c)/data[0].c*100 : 0;
     tip.style.display='block';
     tip.style.left = (e.clientX-rect.left+10)+'px';
     tip.style.top = (e.clientY-rect.top-10)+'px';
-    tip.innerHTML = d.t.toLocaleDateString()+'<br>PX '+d.p.toFixed(2)+' ('+(chg>=0?'+':'')+chg.toFixed(2)+'%)<br>VOL '+fmtVol(d.v);
+    tip.innerHTML = d.t.toLocaleDateString()+'<br>PX '+d.c.toFixed(2)+' ('+(chg>=0?'+':'')+chg.toFixed(2)+'%)<br>VOL '+fmtVol(d.v);
   });
   canvas.addEventListener('mouseleave', function(){ tip.style.display='none'; });
 })();
 
 function frow(m){
   var c = m.chg>0?'grn':m.chg<0?'red':'flt';
-  return '<td class="cyan">'+m.sym+'</td><td class="wht">'+m.p.toFixed(2)+'</td><td>'+m.bid.toFixed(2)+'</td><td>'+m.ask.toFixed(2)+'</td><td class="'+c+'">'+(m.chg>0?'+':'')+m.chg.toFixed(2)+'%</td><td>'+fmtVol(m.vol)+'</td>';
+  return '<td class="cyan">'+m.sym+'</td><td class="wht">'+fnum(m.p,2)+'</td><td>'+fnum(m.bid,2)+'</td><td>'+fnum(m.ask,2)+'</td><td class="'+c+'">'+(m.chg>0?'+':'')+fnum(m.chg,2)+'%</td><td>'+fmtVol(m.vol||0)+'</td>';
 }
 function rf(){
   var tbody = document.getElementById('feed-tbody');
-  tbody.innerHTML = U.map(function(u){ return '<tr id="fr-'+u.t+'">'+frow(MKT[u.t])+'</tr>'; }).join('');
+  tbody.innerHTML = U.map(function(u){ return '<tr id="fr-'+u.t+'">'+frow(MKT[u.t]||{sym:u.t})+'</tr>'; }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.id.slice(3)); }); });
 }
 function toggleWS(){
@@ -601,29 +535,11 @@ function toggleWS(){
 }
 window.toggleWS = toggleWS;
 
-setInterval(tick, 200);
-function tick() {
-  if (!wsOn) return;
-  for (let i = 0; i < 6; i++) {
-    const u = U[Math.floor(Math.random() * U.length)];
-    const m = MKT[u.t];
-    const vt = m.p < 100 ? .0014 : m.p < 500 ? .0009 : .0005;
-    const sh = (Math.random() - .499) * vt * m.p;
-    m.p = Math.max(.01, +(m.p + (m.open - m.p) * .00002 + sh).toFixed(2));
-    m.bid = +(m.p - m.sp / 2).toFixed(2);
-    m.ask = +(m.p + m.sp / 2).toFixed(2);
-    m.chg = +((m.p - m.open) / m.open * 100).toFixed(2);
-    m.vol += Math.floor(Math.random() * 1e3 + 50);
-    m.hist.push(m.p);
-    if (m.hist.length > 60) m.hist.shift();
-    const el = document.getElementById('fr-' + u.t);
-    if (el) {
-      el.innerHTML = frow(m);
-      el.className = sh > 0 ? 'FG' : 'FRa';
-      setTimeout(() => { if (el) el.className = ''; }, 280);
-    }
-  }
-}
+// Real quotes are polled from the backend (server/routers/feed.py, backed by a 15s
+// yfinance refresh loop) rather than simulated tick-by-tick -- yfinance isn't real-time,
+// so this cadence is the honest ceiling rather than an arbitrary throttle.
+var FEED_POLL_MS = 15000;
+setInterval(function(){ if(wsOn) pollFeed().catch(function(e){ console.error('feed poll failed', e); }); }, FEED_POLL_MS);
 
 var DEMO_PF = [
  { t: 'AAPL', sh: 150, co: 168.5 }, { t: 'NVDA', sh: 80,  co: 48.2  }, { t: 'MSFT', sh: 60,  co: 310   },
@@ -642,15 +558,15 @@ function rpx(){
     return;
   }
   var pos = PF.map(function(p){
-    var m = MKT[p.t], u = UT[p.t];
-    var mv = m.p*p.sh;
-    return {t:p.t, sh:p.sh, co:p.co, mv:mv, chg:m.chg, beta:u?u.beta:1};
+    var m = MKT[p.t] || {p:0,chg:0}, u = UT[p.t];
+    var mv = (m.p||0)*p.sh;
+    return {t:p.t, sh:p.sh, co:p.co, mv:mv, last:m.p||0, chg:m.chg||0, beta:u?u.beta:1};
   });
   var tv = pos.reduce(function(a,p){return a+p.mv;},0);
   tbody.innerHTML = pos.map(function(p){
     var cost = p.co*p.sh, pl = p.mv-cost, plPct = cost? pl/cost*100:0;
     var c1 = p.chg>0?'grn':p.chg<0?'red':'flt', c2 = pl>0?'grn':pl<0?'red':'flt';
-    return '<tr data-t="'+p.t+'"><td class="cyan">'+p.t+'</td><td>'+p.sh+'</td><td>'+p.co.toFixed(2)+'</td><td class="wht">'+MKT[p.t].p.toFixed(2)+'</td>'+
+    return '<tr data-t="'+p.t+'"><td class="cyan">'+p.t+'</td><td>'+p.sh+'</td><td>'+p.co.toFixed(2)+'</td><td class="wht">'+p.last.toFixed(2)+'</td>'+
       '<td>'+p.mv.toFixed(0)+'</td><td class="'+c1+'">'+(p.chg>0?'+':'')+p.chg.toFixed(2)+'%</td><td class="'+c2+'">'+pl.toFixed(0)+'</td><td class="'+c2+'">'+plPct.toFixed(2)+'%</td></tr>';
   }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ if(tr.hasAttribute('data-t')) tr.addEventListener('click', function(){ os(tr.getAttribute('data-t')); }); });
@@ -745,7 +661,7 @@ function hmcolor(v, mn, mx) {
 function rhm(){
   var container = document.getElementById('heatmap-canvas');
   var W = container.clientWidth, H = container.clientHeight;
-  var items = U.map(function(u){ return {t:u.t, area:u.mc, chg:MKT[u.t].chg}; });
+  var items = U.map(function(u){ return {t:u.t, area:u.mc||1, chg:(MKT[u.t]||{}).chg||0}; });
   var tot = items.reduce(function(a,i){return a+i.area;},0);
   var rects = squarify(items, 0,0,W,H, tot);
   var chgs = items.map(function(i){return i.chg;});
@@ -813,46 +729,44 @@ function sendMsg() {
 }
 window.sendMsg = sendMsg;
 
-const YIELDS = [
- { t: '1M', r: 5.28 }, { t: '3M', r: 5.30 }, { t: '6M', r: 5.18 },
- { t: '1Y', r: 4.98 }, { t: '2Y', r: 4.72 }, { t: '5Y', r: 4.44 },
- { t: '10Y',r: 4.21 }, { t: '20Y',r: 4.48 }, { t: '30Y',r: 4.42 },
-];
-const MACROS = [
- { l: 'FED FUNDS',  v: '5.25–5.50%', c: '#ff8c00' },
- { l: '10Y YIELD',  v: '4.21%',      c: '#ffff00' },
- { l: '2/10 SPREAD',v: '−51bps',     c: '#ff4444' },
- { l: 'VIX',        v: '13.42',      c: '#00ff00' },
- { l: 'DXY',        v: '105.24',     c: '#00ccff' },
- { l: 'PCE INFL',   v: '2.6%',       c: '#ffff00' },
- { l: 'UNEMPLOY',   v: '4.0%',       c: '#00ff00' },
- { l: 'GDP Q1',     v: '+1.3%',      c: '#ff8c00' },
-];
+var YIELDS = [], MACROS = [];
+var MACRO_COLOR = {
+  'FED FUNDS':'#ff8c00', '10Y YIELD':'#ffff00', '2/10 SPREAD':'#ff4444', 'VIX':'#00ff00',
+  'DXY':'#00ccff', 'PCE INFL':'#ffff00', 'UNEMPLOY':'#00ff00', 'GDP Q/Q':'#ff8c00'
+};
+async function loadEcon(){
+  var d = await fetchJSON('/api/econ');
+  YIELDS = d.yields;
+  MACROS = d.macros;
+}
 function renderEcon(){
   document.getElementById('macro-grid').innerHTML = MACROS.map(function(m){
-    return '<div class="macro-tile"><div class="l">'+m.l+'</div><div class="v" style="color:'+m.c+';">'+m.v+'</div></div>';
+    var style = 'color:'+(MACRO_COLOR[m.l]||'#ff8c00')+';'+(m.stale?'opacity:.5;':'');
+    return '<div class="macro-tile"><div class="l">'+m.l+(m.stale?' (stale)':'')+'</div><div class="v" style="'+style+'">'+m.v+'</div></div>';
   }).join('');
 }
 function drawYC(){
   var canvas = document.getElementById('ycurve');
+  var pts = YIELDS.filter(function(y){ return y.r!=null; });
+  if(!pts.length) return;
   var dpr = window.devicePixelRatio||1;
   var W = canvas.width = canvas.clientWidth*dpr, H = canvas.height = canvas.clientHeight*dpr;
   var ctx = canvas.getContext('2d'); ctx.clearRect(0,0,W,H);
   var padL=20*dpr, padR=20*dpr, padT=30*dpr, padB=30*dpr;
-  var mn = Math.min.apply(null,YIELDS.map(function(y){return y.r;}))-.3;
-  var mx = Math.max.apply(null,YIELDS.map(function(y){return y.r;}))+.3;
+  var mn = Math.min.apply(null,pts.map(function(y){return y.r;}))-.3;
+  var mx = Math.max.apply(null,pts.map(function(y){return y.r;}))+.3;
   var pw = W-padL-padR, ph = H-padT-padB;
-  var xf = i => padL+pw*(i/(YIELDS.length-1));
-  var yf = v => padT+ph*(1-(v-mn)/(mx-mn));
+  var xf = i => padL+pw*(i/(pts.length-1||1));
+  var yf = v => padT+ph*(1-(v-mn)/((mx-mn)||1));
   ctx.beginPath();
-  YIELDS.forEach(function(y,i){ var x=xf(i),yy=yf(y.r); if(i===0) ctx.moveTo(x,yy); else ctx.lineTo(x,yy); });
-  ctx.lineTo(xf(YIELDS.length-1),padT+ph); ctx.lineTo(xf(0),padT+ph); ctx.closePath();
+  pts.forEach(function(y,i){ var x=xf(i),yy=yf(y.r); if(i===0) ctx.moveTo(x,yy); else ctx.lineTo(x,yy); });
+  ctx.lineTo(xf(pts.length-1),padT+ph); ctx.lineTo(xf(0),padT+ph); ctx.closePath();
   var grad = ctx.createLinearGradient(0,padT,0,padT+ph); grad.addColorStop(0,'rgba(0,204,255,.2)'); grad.addColorStop(1,'rgba(0,204,255,0)');
   ctx.fillStyle=grad; ctx.fill();
   ctx.beginPath();
-  YIELDS.forEach(function(y,i){ var x=xf(i),yy=yf(y.r); if(i===0) ctx.moveTo(x,yy); else ctx.lineTo(x,yy); });
+  pts.forEach(function(y,i){ var x=xf(i),yy=yf(y.r); if(i===0) ctx.moveTo(x,yy); else ctx.lineTo(x,yy); });
   ctx.strokeStyle='#00ccff'; ctx.lineWidth=2*dpr; ctx.stroke();
-  YIELDS.forEach(function(y,i){
+  pts.forEach(function(y,i){
     var x=xf(i), yy=yf(y.r);
     ctx.beginPath(); ctx.arc(x,yy,3*dpr,0,7); ctx.fillStyle='#00ccff'; ctx.fill();
     ctx.fillStyle='#ffff00'; ctx.font='bold '+(10*dpr)+'px Courier New'; ctx.textAlign='center';
@@ -863,10 +777,10 @@ function drawYC(){
 }
 
 function earnSt(u) {
- if (u.eDate.includes('✓')) {
-   return u.eps >= u.epsE ? 'BEAT' : u.eps < u.epsE ? 'MISS' : 'INLINE';
- }
- return 'UPCOMING';
+ if (u.eDate == null) return 'UNKNOWN';
+ if (!u.eDatePast) return 'UPCOMING';
+ if (u.eps == null || u.epsE == null) return 'UNKNOWN';
+ return u.eps >= u.epsE ? 'BEAT' : 'MISS';
 }
 function renderEarn(){
   var rows = U.map(function(u){ return {u:u, st:earnSt(u)}; });
@@ -874,36 +788,21 @@ function renderEarn(){
   var misses=rows.filter(function(r){return r.st==='MISS';}).length;
   var rate = (beats+misses)? (beats/(beats+misses)*100).toFixed(1) : '0.0';
   document.getElementById('beat-rate').textContent = '// beat rate '+rate+'% ('+beats+'B / '+misses+'M)';
-  var cls = {BEAT:'EBEAT',MISS:'EMISS',INLINE:'EINL',UPCOMING:'EUPC'};
+  var cls = {BEAT:'EBEAT',MISS:'EMISS',UPCOMING:'EUPC',UNKNOWN:'EINL'};
   var tbody = document.getElementById('earn-tbody');
   tbody.innerHTML = rows.map(function(r){
     var u=r.u;
-    return '<tr data-t="'+u.t+'"><td class="cyan">'+u.t+'</td><td>'+u.n+'</td><td>'+u.eDate.replace('✓','').trim()+'</td><td>'+u.eps.toFixed(2)+'</td><td>'+u.epsE.toFixed(2)+'</td><td><span class="'+cls[r.st]+'">'+r.st+'</span></td></tr>';
+    return '<tr data-t="'+u.t+'"><td class="cyan">'+u.t+'</td><td>'+u.n+'</td><td>'+fmtEDate(u.eDate)+'</td><td>'+fnum(u.eps,2)+'</td><td>'+fnum(u.epsE,2)+'</td><td><span class="'+cls[r.st]+'">'+r.st+'</span></td></tr>';
   }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.getAttribute('data-t')); }); });
 }
 
-var WD = {
-  idx: [{n:'S&P 500',v:6180.25},{n:'Dow Jones',v:41850.10},{n:'Nasdaq Comp',v:20120.44},{n:'Russell 2000',v:2245.80},
-        {n:'VIX',v:13.42},{n:'FTSE 100',v:8320.15},{n:'DAX',v:19240.60},{n:'CAC 40',v:8055.30},
-        {n:'Nikkei 225',v:41520.90},{n:'Hang Seng',v:18650.20},{n:'Shanghai Comp',v:3320.75},{n:'ASX 200',v:8410.55}],
-  fx: [{n:'EUR/USD',v:1.0845},{n:'GBP/USD',v:1.2680},{n:'USD/JPY',v:151.20},{n:'USD/CHF',v:0.8850},
-       {n:'AUD/USD',v:0.6620},{n:'USD/CAD',v:1.3720},{n:'USD/CNH',v:7.1850},{n:'NZD/USD',v:0.6120}],
-  cmd: [{n:'WTI Crude',v:78.62},{n:'Brent Crude',v:82.40},{n:'Gold',v:2385.40},{n:'Silver',v:28.65},{n:'Nat Gas',v:2.85},{n:'Copper',v:4.32}],
-  cry: [{n:'BTC-USD',v:68420},{n:'ETH-USD',v:3650},{n:'SOL-USD',v:172},{n:'XRP-USD',v:0.62},{n:'DOGE-USD',v:0.16},{n:'BNB-USD',v:590}]
-};
-var BI = WD.idx.map(function(x){return {v:x.v};});
-var BFX = WD.fx.map(function(x){return {v:x.v};});
-var BCM = WD.cmd.map(function(x){return {v:x.v};});
-var BCR = WD.cry.map(function(x){return {v:x.v};});
-setInterval(tickWorld, 3000);
-function tickWorld() {
- WD.idx.forEach(function(x,i){ var d=(Math.random()-.499)*.0008; x.v=+(x.v*(1+d)).toFixed(2); x.c=+((x.v/BI[i].v-1)*100).toFixed(2); });
- WD.fx.forEach(function(x,i){ var d=(Math.random()-.499)*.0004; x.v=+(x.v*(1+d)).toFixed(4); x.c=+((x.v/BFX[i].v-1)*100).toFixed(2); });
- WD.cmd.forEach(function(x,i){ var d=(Math.random()-.499)*.001; x.v=+(x.v*(1+d)).toFixed(2); x.c=+((x.v/BCM[i].v-1)*100).toFixed(2); });
- WD.cry.forEach(function(x,i){ var d=(Math.random()-.499)*.003; x.v=+(x.v*(1+d)).toFixed(2); x.c=+((x.v/BCR[i].v-1)*100).toFixed(2); });
- if (document.getElementById('panel-world').classList.contains('on')) renderWorld();
+var WD = { idx:[], fx:[], cmd:[], cry:[] };
+async function loadWorld(){
+  WD = await fetchJSON('/api/world');
+  if (document.getElementById('panel-world').classList.contains('on')) renderWorld();
 }
+setInterval(function(){ loadWorld().catch(function(e){ console.error('world poll failed', e); }); }, 15000);
 function wrows(arr, dec){
   return arr.map(function(x){
     var c = x.c||0, cls = c>0?'grn':c<0?'red':'flt';
@@ -918,26 +817,27 @@ function renderWorld(){
 }
 
 function renderSidebar(){
-  var chgs = U.map(function(u){return MKT[u.t].chg;});
+  var chgs = U.map(function(u){return (MKT[u.t]||{}).chg;}).filter(function(c){return c!=null;});
   var adv = chgs.filter(function(c){return c>0;}).length;
   var decl = chgs.filter(function(c){return c<0;}).length;
-  var unch = U.length-adv-decl;
-  var avgMove = chgs.reduce(function(a,c){return a+Math.abs(c);},0)/(U.length||1);
+  var unch = chgs.length-adv-decl;
+  var avgMove = chgs.length ? chgs.reduce(function(a,c){return a+Math.abs(c);},0)/chgs.length : 0;
   document.getElementById('sb-pulse').innerHTML =
     '<div class="row"><span class="grn">ADV '+adv+'</span><span class="red">DECL '+decl+'</span></div>'+
     '<div class="row"><span>UNCH '+unch+'</span><span>AVG '+avgMove.toFixed(2)+'%</span></div>';
 
-  var sorted = U.slice().sort(function(a,b){return MKT[b.t].chg-MKT[a.t].chg;});
+  var withChg = U.filter(function(u){ return (MKT[u.t]||{}).chg!=null; });
+  var sorted = withChg.slice().sort(function(a,b){return MKT[b.t].chg-MKT[a.t].chg;});
   var gainHtml = sorted.slice(0,5).map(function(u){ return '<div class="row" data-t="'+u.t+'"><span class="cyan">'+u.t+'</span><span class="grn">+'+MKT[u.t].chg.toFixed(2)+'%</span></div>'; }).join('');
   var loseHtml = sorted.slice(-5).reverse().map(function(u){ return '<div class="row" data-t="'+u.t+'"><span class="cyan">'+u.t+'</span><span class="red">'+MKT[u.t].chg.toFixed(2)+'%</span></div>'; }).join('');
   document.getElementById('sb-gainers').innerHTML = gainHtml;
   document.getElementById('sb-losers').innerHTML = loseHtml;
 
-  var upcoming = U.filter(function(u){return earnSt(u)==='UPCOMING';}).sort(function(a,b){return a.eDate.localeCompare(b.eDate);}).slice(0,6);
-  document.getElementById('sb-earn').innerHTML = upcoming.map(function(u){ return '<div class="row" data-t="'+u.t+'"><span class="cyan">'+u.t+'</span><span class="amb" style="color:#ff8c00;">'+u.eDate+'</span></div>'; }).join('');
+  var upcoming = U.filter(function(u){return earnSt(u)==='UPCOMING';}).sort(function(a,b){return (a.eDate||'').localeCompare(b.eDate||'');}).slice(0,6);
+  document.getElementById('sb-earn').innerHTML = upcoming.map(function(u){ return '<div class="row" data-t="'+u.t+'"><span class="cyan">'+u.t+'</span><span class="amb" style="color:#ff8c00;">'+fmtEDate(u.eDate)+'</span></div>'; }).join('');
 
   var secMap = {};
-  U.forEach(function(u){ secMap[u.s]=secMap[u.s]||[]; secMap[u.s].push(MKT[u.t].chg); });
+  U.forEach(function(u){ var c=(MKT[u.t]||{}).chg; if(c==null) return; secMap[u.s]=secMap[u.s]||[]; secMap[u.s].push(c); });
   var secArr = Object.keys(secMap).map(function(s){ var arr=secMap[s]; return {s:s, avg:arr.reduce(function(a,c){return a+c;},0)/arr.length}; });
   secArr.sort(function(a,b){return b.avg-a.avg;});
   document.getElementById('sb-sector').innerHTML = secArr.map(function(s){ return '<div class="row"><span style="color:'+SC[s.s]+'">'+s.s+'</span><span class="'+(s.avg>0?'grn':s.avg<0?'red':'flt')+'">'+(s.avg>0?'+':'')+s.avg.toFixed(2)+'%</span></div>'; }).join('');
@@ -950,8 +850,8 @@ function renderSidebar(){
 function renderTickBar(){
   var track = document.getElementById('ticktrack');
   var html = U.map(function(u){
-    var m = MKT[u.t], c = m.chg>0?'grn':m.chg<0?'red':'flt';
-    return '<span class="tk-item"><span class="s">'+u.t+'</span><span class="'+c+'">'+m.p.toFixed(2)+' '+(m.chg>0?'▲':m.chg<0?'▼':'—')+' '+(m.chg>0?'+':'')+m.chg.toFixed(2)+'%</span></span>';
+    var m = MKT[u.t]||{}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
+    return '<span class="tk-item"><span class="s">'+u.t+'</span><span class="'+c+'">'+fnum(m.p,2)+' '+(chg>0?'▲':chg<0?'▼':'—')+' '+(chg>0?'+':'')+fnum(chg,2)+'%</span></span>';
   }).join('');
   track.innerHTML = html+html;
 }
@@ -962,14 +862,25 @@ function tickClock(){
   document.getElementById('zt-clock').textContent = hh+':'+mm+':'+ss;
 }
 
-renderUni();
-renderSidebar();
-renderTickBar();
-tickClock();
-setInterval(tickClock, 1000);
-setInterval(renderSidebar, 2400);
-setInterval(renderTickBar, 2000);
+async function boot(){
+  document.getElementById('uni-tbody').innerHTML = '<tr><td colspan="11" style="text-align:center;color:#666;">LOADING MARKET DATA...</td></tr>';
+  try{
+    await loadUniverse();
+    await pollFeed();
+  }catch(e){ console.error('initial data load failed', e); }
+  try{ await loadWorld(); }catch(e){ console.error('initial world load failed', e); }
+
+  renderUni();
+  renderSidebar();
+  renderTickBar();
+  tickClock();
+  setInterval(tickClock, 1000);
+  setInterval(renderSidebar, 2400);
+  setInterval(renderTickBar, 2000);
+  setInterval(function(){ loadUniverse().catch(function(e){ console.error('universe refresh failed', e); }); }, 30000);
+}
 window.addEventListener('resize', function(){ if(CS && document.getElementById('panel-det').classList.contains('on')) dc2(CS,CP); });
+boot();
 })();
 </script>
 </body>

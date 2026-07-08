@@ -1,0 +1,6 @@
+fastapi>=0.115
+uvicorn[standard]>=0.32
+yfinance>=0.2.50
+requests>=2.32
+pydantic>=2.9
+lxml>=5.3
