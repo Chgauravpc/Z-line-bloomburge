@@ -10,7 +10,7 @@
 </head>
 <body>
 <div id="zt-root">
-<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica with a 100-company universe, live simulated price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, and world markets, across 9 navigable tabs.</h2>
+<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica covering most of the S&amp;P 500, with live price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, and world markets, across 9 navigable tabs.</h2>
 
 <div class="HDR">
   <div class="HDR-L"><span class="HDR-logo">ZLCG CAPITAL</span><span class="HDR-sub">· MARKET TERMINAL</span></div>
@@ -292,7 +292,7 @@ async function fetchJSON(url){
   return res.json();
 }
 
-// U/UT (100-company universe) and MKT (live price/bid/ask/vol) are populated from the
+// U/UT (S&P 500-scale universe) and MKT (live price/bid/ask/vol) are populated from the
 // backend (server/routers/universe.py, server/routers/feed.py) instead of generated here.
 var U = [], UT = {}, MKT = {};
 
@@ -304,6 +304,8 @@ async function loadUniverse(){
     UT[u.t] = u;
     if(!MKT[u.t]) MKT[u.t] = { sym:u.t, p:u.p, bid:u.p, ask:u.p, chg:u.chg, vol:0 };
   });
+  var ptl = document.querySelector('#panel-uni .PTL');
+  if(ptl) ptl.innerHTML = 'UNIVERSE &mdash; ' + U.length + ' COMPANIES <span class="sub">// click a row to open ticker detail</span>';
 }
 
 async function pollFeed(){
