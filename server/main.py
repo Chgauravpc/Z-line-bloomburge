@@ -6,9 +6,9 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
-from server import config, fred_client, yf_client
+from server import config, fred_client, news_client, yf_client
 from server.cache import cache
-from server.routers import econ, feed, history, universe, world
+from server.routers import econ, feed, history, news, universe, world
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -80,12 +80,26 @@ async def refresh_econ():
         cache.set("macro:2/10 SPREAD", (y10 - y2) * 100)
 
 
+async def refresh_ticker_news():
+    result = []
+    for t in config.TICKERS:
+        result.extend(await asyncio.to_thread(news_client.fetch_ticker_news, t))
+    cache.set("news:ticker", result)
+
+
+async def refresh_wire_news():
+    items = await asyncio.to_thread(news_client.fetch_all_wire, config.WIRE_FEEDS)
+    cache.set("news:wire", items)
+
+
 BACKGROUND_TASKS = [
     ("quotes", config.QUOTES_REFRESH_SEC, refresh_quotes),
     ("fundamentals", config.FUNDAMENTALS_REFRESH_SEC, refresh_fundamentals),
     ("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings),
     ("world", config.WORLD_REFRESH_SEC, refresh_world),
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
+    ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
+    ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
 ]
 
 
@@ -116,6 +130,7 @@ app.include_router(feed.router)
 app.include_router(history.router)
 app.include_router(world.router)
 app.include_router(econ.router)
+app.include_router(news.router)
 
 
 @app.get("/", include_in_schema=False)

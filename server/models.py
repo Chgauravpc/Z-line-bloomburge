@@ -78,3 +78,24 @@ class EconResponse(BaseModel):
     asOf: str | None = None
     yields: list[YieldPoint]
     macros: list[MacroTile]
+
+
+class NewsItem(BaseModel):
+    id: str
+    title: str
+    summary: str | None = None
+    link: str | None = None
+    source: str
+    pubDate: str | None = None
+    tickers: list[str] = []
+    tagTicker: str | None = None
+    tagName: str | None = None
+    tagChg: float | None = None
+
+
+class AlertItem(BaseModel):
+    t: str
+    n: str
+    s: str
+    p: float | None = None
+    chg: float

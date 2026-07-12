@@ -251,3 +251,20 @@ EARNINGS_REFRESH_SEC = 24 * 60 * 60
 ECON_REFRESH_SEC = 60 * 60
 
 HISTORY_CACHE_TTL_SEC = 60
+
+# News + alerts
+# NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
+# ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.
+NEWS_REFRESH_SEC = 10 * 60
+WIRE_REFRESH_SEC = 5 * 60      # broad market RSS wire -- a handful of feeds, fast
+NEWS_MAX_ITEMS = 200           # cap on merged/deduped feed returned per request
+ALERT_THRESHOLD_PCT = 3.0      # |day chg%| that surfaces a ticker as a price-move alert
+
+# Broad market wire -- free, no-key RSS feeds (verified live, standard RSS 2.0 structure)
+WIRE_FEEDS = [
+    ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),
+    ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories'),
+    ('CNBC', 'https://www.cnbc.com/id/100003114/device/rss/rss.html'),
+    ('Investing.com', 'https://www.investing.com/rss/news_25.rss'),
+    ('Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml'),
+]
