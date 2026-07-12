@@ -10,11 +10,16 @@
 </head>
 <body>
 <div id="zt-root">
-<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica covering most of the S&amp;P 500, with live price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, world markets, and a market news &amp; price-move alerts feed, across 10 navigable tabs.</h2>
+<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica with a 100-company universe, live simulated price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, and world markets, across 9 navigable tabs.</h2>
 
+<div class="STICKYTOP">
 <div class="HDR">
   <div class="HDR-L"><span class="HDR-logo">ZLCG CAPITAL</span><span class="HDR-sub">· MARKET TERMINAL</span></div>
-  <div class="HDR-R"><span id="zt-clock" class="wht">00:00:00</span><span class="live-dot" id="live-dot"></span><span class="amb" id="live-label">LIVE</span></div>
+  <div class="HDR-R">
+    <span id="mkt-status" class="MKT-PILL">&middot;&middot;&middot;</span>
+    <span id="zt-clock" class="wht">00:00:00</span>
+    <span class="live-dot" id="live-dot"></span><span class="amb" id="live-label">LIVE</span>
+  </div>
 </div>
 
 <div class="TABS">
@@ -27,8 +32,10 @@
   <div class="TAB" onclick="gp('econ')">7&middot;ECON</div>
   <div class="TAB" onclick="gp('earn')">8&middot;EARN</div>
   <div class="TAB" onclick="gp('world')">9&middot;WORLD</div>
-  <div class="TAB" onclick="gp('news')">10&middot;NEWS</div>
 </div>
+</div>
+
+<div id="alert-banner" class="alert-banner"></div>
 
 <div class="BODY">
   <div class="MAIN">
@@ -36,7 +43,7 @@
     <div class="PANEL on" id="panel-uni">
       <div class="PTL">UNIVERSE &mdash; 100 COMPANIES <span class="sub">// click a row to open ticker detail</span></div>
       <div class="TBLWRAP"><table class="TBL"><thead><tr>
-        <th>#</th><th>SYM</th><th>NAME</th><th>SECTOR</th><th>LAST</th><th>CHG%</th><th>MCAP</th><th>P/E</th><th>DIV</th><th>52W RANGE</th><th>&beta;</th>
+        <th></th><th>#</th><th>SYM</th><th>NAME</th><th>SECTOR</th><th>LAST</th><th>CHG%</th><th>MCAP</th><th>P/E</th><th>DIV</th><th>52W RANGE</th><th>&beta;</th>
       </tr></thead><tbody id="uni-tbody"></tbody></table></div>
     </div>
 
@@ -45,25 +52,28 @@
       <div class="det-toolbar">
         <button class="MB" id="mode-btn" onclick="toggleMode()">LINE</button>
         <div class="PB-row" id="period-row"></div>
-        <div class="ind-row">
-          <button class="PB ind-btn" data-ind="sma" onclick="toggleInd('sma')">SMA</button>
-          <button class="PB ind-btn" data-ind="ema" onclick="toggleInd('ema')">EMA</button>
-          <button class="PB ind-btn" data-ind="bb" onclick="toggleInd('bb')">BB</button>
-          <button class="PB ind-btn" data-ind="rsi" onclick="toggleInd('rsi')">RSI</button>
-          <button class="PB ind-btn" data-ind="macd" onclick="toggleInd('macd')">MACD</button>
-        </div>
       </div>
       <div class="det-body">
         <div class="det-stats" id="det-stats"></div>
         <div class="det-charts">
-          <div id="ind-legend" class="ind-legend"></div>
           <div style="position:relative;">
             <canvas id="dchart"></canvas>
             <div id="chart-tip" class="chart-tip"></div>
           </div>
           <canvas id="VCV"></canvas>
-          <canvas id="IND-RSI"></canvas>
-          <canvas id="IND-MACD"></canvas>
+        </div>
+      </div>
+      <div class="det-depth">
+        <div class="depth-hdr">SIMULATED DEPTH (L2) <span class="sub">// synthetic order book -- real L2 data requires a paid market-data feed, not available here</span></div>
+        <div class="depth-grid">
+          <div class="depth-side">
+            <div class="depth-col-hdr"><span>SIZE</span><span>BID</span></div>
+            <div id="depth-bids"></div>
+          </div>
+          <div class="depth-side">
+            <div class="depth-col-hdr"><span>ASK</span><span>SIZE</span></div>
+            <div id="depth-asks"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -81,14 +91,36 @@
 
     <div class="PANEL" id="panel-heat">
       <div class="PTL">HEATMAP &mdash; SIZED BY MARKET CAP, COLORED BY DAY CHG%</div>
+      <div class="hm-legend">
+        <span>-3%</span><div class="hm-legend-bar"></div><span>0</span><div class="hm-legend-bar pos"></div><span>+3%</span>
+      </div>
       <div id="heatmap-canvas" class="heatmap-canvas"></div>
     </div>
 
     <div class="PANEL" id="panel-msg">
-      <div class="PTL">IB CHAT &mdash; INSTANT MESSAGING</div>
-      <div class="msg-body">
+      <div class="PTL">IB CHAT &mdash; END-TO-END ENCRYPTED MESSAGING <span class="sub" id="msg-crypto-status"></span></div>
+
+      <div class="msg-auth" id="msg-auth">
+        <div class="msg-auth-box">
+          <div class="msg-auth-tabs">
+            <span class="msg-auth-tab on" id="auth-tab-login" onclick="setAuthMode('login')">LOG IN</span>
+            <span class="msg-auth-tab" id="auth-tab-register" onclick="setAuthMode('register')">REGISTER</span>
+          </div>
+          <input id="auth-username" class="msg-input" placeholder="username" autocomplete="username"/>
+          <input id="auth-password" class="msg-input" type="password" placeholder="password" autocomplete="current-password"/>
+          <button class="MB" id="auth-submit" onclick="submitAuth()">LOG IN</button>
+          <div class="msg-auth-err" id="auth-err"></div>
+          <div class="msg-auth-note">Messages are end-to-end encrypted with a Double Ratchet (Olm) &mdash; your private keys never leave this browser.</div>
+        </div>
+      </div>
+
+      <div class="msg-body" id="msg-body" style="display:none;">
         <div class="msg-contacts" id="msg-contacts"></div>
         <div class="msg-thread">
+          <div class="msg-account-bar">
+            <span id="msg-whoami"></span>
+            <button class="MB" onclick="logoutMsg()">LOG OUT</button>
+          </div>
           <div class="msg-history" id="msg-history"></div>
           <div class="msg-input-row">
             <input id="minput" class="msg-input" placeholder="Type a message..." onkeydown="if(event.key==='Enter')sendMsg()"/>
@@ -119,20 +151,12 @@
       </div>
     </div>
 
-    <div class="PANEL" id="panel-news">
-      <div class="PTL">NEWS &amp; ALERTS <span class="sub">// market headlines + price-move alerts, tagged to your universe where matched</span></div>
-      <div class="news-alerts-wrap">
-        <div class="news-sub-head">PRICE-MOVE ALERTS <span class="sub" id="news-alert-thresh"></span></div>
-        <div class="news-alerts" id="news-alerts"></div>
-      </div>
-      <div class="news-sub-head">HEADLINES</div>
-      <div class="news-list" id="news-list"></div>
-    </div>
-
   </div>
 
   <div class="SIDEBAR">
     <div class="SB-SEC"><div class="SB-T">MKT PULSE</div><div id="sb-pulse"></div></div>
+    <div class="SB-SEC"><div class="SB-T">WATCHLIST <span class="sub" style="margin-left:4px;">// click &#9733; in UNIVERSE to add</span></div><div id="sb-watchlist"></div></div>
+    <div class="SB-SEC"><div class="SB-T">ALERTS</div><div id="sb-alerts"></div></div>
     <div class="SB-SEC"><div class="SB-T">TOP GAINERS</div><div id="sb-gainers"></div></div>
     <div class="SB-SEC"><div class="SB-T">TOP LOSERS</div><div id="sb-losers"></div></div>
     <div class="SB-SEC"><div class="SB-T">EARN SOON</div><div id="sb-earn"></div></div>
@@ -141,10 +165,11 @@
 </div>
 
 <div class="TICKBAR"><div class="TICKTRACK" id="ticktrack"></div></div>
+<div class="NEWSBAR"><span class="NEWSBAR-lbl">WIRE</span><div class="NEWSTRACK" id="newstrack"></div></div>
 
 <div class="CMDBAR">
   <span class="cmd-prompt">bbg&gt;</span>
-  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
+  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | RISK | UNI"/>
   <span class="cmd-err" id="cmd-err"></span>
 </div>
 
@@ -158,7 +183,6 @@
   <button onclick="gp('earn')">F7 EARN</button>
   <button onclick="gp('world')">F8 WORLD</button>
   <button onclick="ldemo()">F9 DEMO</button>
-  <button onclick="gp('news')">F10 NEWS</button>
 </div>
 </div>
 
@@ -166,7 +190,7 @@
 #zt-root{
   --amber:#ff8c00; --yellow:#ffff00; --green:#00ff00; --red:#ff0000; --cyan:#00ccff; --dimlbl:#443300; --vdim:#221100;
   background:#000; color:var(--amber); font-family:'Courier New',monospace; font-size:12px;
-  width:100%; max-width:1500px; margin:0 auto; border:1px solid #402a00; box-shadow:0 0 12px rgba(255,140,0,0.15); overflow:hidden;
+  width:100%; max-width:1500px; margin:0 auto; border:1px solid #402a00; box-shadow:0 0 12px rgba(255,140,0,0.15);
 }
 #zt-root *{box-sizing:border-box;}
 #zt-root .zt-sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;}
@@ -177,6 +201,8 @@
 #zt-root .cyan{color:var(--cyan);} #zt-root .yel{color:var(--yellow);} #zt-root .wht{color:#fff;} #zt-root .amb{color:var(--amber);}
 #zt-root .sub{color:var(--dimlbl);font-size:10px;margin-left:8px;}
 
+#zt-root .STICKYTOP{position:sticky;top:0;z-index:30;background:#000;}
+
 #zt-root .HDR{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;border-bottom:2px solid var(--amber);}
 #zt-root .HDR-logo{color:var(--yellow);font-weight:bold;font-size:17px;letter-spacing:1px;text-shadow:0 0 6px rgba(255,255,0,.5);}
 #zt-root .HDR-sub{color:var(--amber);font-size:12px;margin-left:6px;letter-spacing:1px;}
@@ -184,6 +210,14 @@
 #zt-root .live-dot{width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block;animation:ztpulse 1.3s infinite;}
 #zt-root .live-dot.off{background:#555;animation:none;}
 @keyframes ztpulse{0%,100%{opacity:1;}50%{opacity:.2;}}
+
+#zt-root .MKT-PILL{font-size:9.5px;font-weight:bold;padding:3px 8px;border:1px solid #444;color:#888;letter-spacing:.5px;}
+#zt-root .MKT-PILL.open{color:var(--green);border-color:var(--green);background:rgba(0,255,0,.08);}
+#zt-root .MKT-PILL.closed{color:#999;border-color:#555;background:rgba(255,255,255,.03);}
+
+#zt-root .alert-banner{position:fixed;top:74px;right:24px;z-index:100;display:none;flex-direction:column;gap:6px;max-width:360px;}
+#zt-root .alert-banner.show{display:flex;}
+#zt-root .alert-row{background:#1a0d00;border:1px solid var(--yellow);color:var(--yellow);font-size:11px;padding:8px 12px;box-shadow:0 0 10px rgba(255,255,0,.25);animation:ztpulse 1.6s ease-in-out 2;}
 
 #zt-root .TABS{display:flex;flex-wrap:wrap;border-bottom:1px solid #402a00;background:#050300;}
 #zt-root .TAB{padding:6px 12px;cursor:pointer;color:var(--amber);font-size:11px;border-right:1px solid #221500;}
@@ -208,6 +242,9 @@
 #zt-root .TBL td{padding:4px 7px;text-align:right;border-bottom:1px solid #1a1a1a;white-space:nowrap;}
 #zt-root .TBL td:nth-child(-n+3){text-align:left;}
 #zt-root .TBL tbody tr{cursor:pointer;} #zt-root .TBL tbody tr:hover{background:#150d00;}
+#zt-root .wl-star{cursor:pointer;color:#444;font-size:13px;text-align:center!important;padding:4px 4px!important;}
+#zt-root .wl-star:hover{color:var(--yellow);}
+#zt-root .wl-star.on{color:var(--yellow);}
 
 #zt-root .MB{background:#150a00;border:1px solid var(--amber);color:var(--amber);font-family:'Courier New',monospace;font-size:10px;padding:4px 9px;cursor:pointer;margin-left:8px;}
 #zt-root .MB:hover{background:#2a1400;color:var(--yellow);}
@@ -225,20 +262,43 @@
 #zt-root .det-charts{flex:1;min-width:0;}
 #zt-root #dchart{width:100%;height:260px;display:block;background:#000;border:1px solid #221500;}
 #zt-root #VCV{width:100%;height:50px;display:block;background:#000;border:1px solid #221500;border-top:none;}
-#zt-root #IND-RSI{width:100%;height:60px;display:none;background:#000;border:1px solid #221500;border-top:none;}
-#zt-root #IND-MACD{width:100%;height:60px;display:none;background:#000;border:1px solid #221500;border-top:none;}
 #zt-root .chart-tip{position:absolute;display:none;background:#0a0a0a;border:1px solid var(--amber);padding:4px 7px;font-size:10px;pointer-events:none;white-space:nowrap;z-index:5;}
-#zt-root .ind-row{display:flex;gap:3px;margin-left:10px;}
-#zt-root .ind-btn.on{background:#00ccff;color:#000;border-color:#00ccff;}
-#zt-root .ind-legend{font-size:9.5px;color:#aaa;margin:0 0 6px;display:flex;gap:14px;flex-wrap:wrap;min-height:12px;}
+
+#zt-root .det-depth{margin-top:14px;border-top:1px solid #402a00;padding-top:10px;}
+#zt-root .depth-hdr{color:var(--yellow);font-size:11px;font-weight:bold;margin-bottom:8px;}
+#zt-root .depth-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;}
+#zt-root .depth-col-hdr{display:flex;justify-content:space-between;color:#888;font-size:9.5px;padding-bottom:4px;border-bottom:1px solid #221500;margin-bottom:3px;}
+#zt-root .depth-row{display:flex;align-items:center;gap:6px;font-size:10.5px;padding:1.5px 0;}
+#zt-root .depth-sz{width:52px;color:#888;}
+#zt-root .depth-side:first-child .depth-sz{text-align:right;}
+#zt-root .depth-px{width:58px;font-weight:bold;}
+#zt-root .depth-side:first-child .depth-px{text-align:left;color:var(--green);}
+#zt-root .depth-side:last-child .depth-px{text-align:right;color:var(--red);}
+#zt-root .depth-bar-wrap{flex:1;height:11px;background:#0a0a0a;position:relative;}
+#zt-root .depth-bar{height:100%;}
+#zt-root .depth-bar.bid{background:rgba(0,255,0,.35);}
+#zt-root .depth-bar.ask{background:rgba(255,0,0,.35);}
 
 #zt-root .risk-metrics{display:flex;gap:18px;margin-bottom:12px;flex-wrap:wrap;}
 #zt-root .risk-metrics .rm{border:1px solid #402a00;padding:8px 14px;min-width:120px;}
 #zt-root .risk-metrics .rm .l{color:#888;font-size:9.5px;} #zt-root .risk-metrics .rm .v{font-size:16px;font-weight:bold;}
 
+#zt-root .hm-legend{display:flex;align-items:center;gap:6px;font-size:10px;color:#888;margin-bottom:8px;}
+#zt-root .hm-legend-bar{width:80px;height:8px;background:linear-gradient(to right, rgb(210,40,40), rgb(40,40,40));}
+#zt-root .hm-legend-bar.pos{background:linear-gradient(to right, rgb(40,40,40), rgb(40,210,40));}
 #zt-root .heatmap-canvas{position:relative;width:100%;height:500px;border:1px solid #221500;}
 #zt-root .hm-cell{position:absolute;border:1px solid #000;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:bold;text-shadow:0 1px 2px #000;}
 #zt-root .hm-cell:hover{outline:1px solid var(--yellow);z-index:2;}
+
+#zt-root .msg-auth{display:flex;justify-content:center;align-items:center;height:420px;}
+#zt-root .msg-auth-box{width:280px;border:1px solid #402a00;padding:16px;display:flex;flex-direction:column;gap:8px;}
+#zt-root .msg-auth-tabs{display:flex;margin-bottom:6px;border-bottom:1px solid #402a00;}
+#zt-root .msg-auth-tab{flex:1;text-align:center;padding:6px 0;cursor:pointer;color:#888;font-size:11px;}
+#zt-root .msg-auth-tab.on{color:var(--yellow);border-bottom:2px solid var(--yellow);}
+#zt-root .msg-auth-err{color:var(--red);font-size:10.5px;min-height:14px;}
+#zt-root .msg-auth-note{color:#666;font-size:9.5px;line-height:1.5;margin-top:4px;}
+#zt-root .msg-account-bar{display:flex;justify-content:space-between;align-items:center;padding:6px 9px;border-bottom:1px solid #221500;font-size:10.5px;color:#888;}
+#zt-root .msg-account-bar .cyan{font-weight:bold;}
 
 #zt-root .msg-body{display:flex;gap:12px;height:420px;}
 #zt-root .msg-contacts{width:220px;flex-shrink:0;border:1px solid #221500;overflow:auto;}
@@ -269,26 +329,19 @@
 #zt-root .world-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;}
 #zt-root .world-head{color:var(--cyan);font-size:11px;margin-bottom:5px;border-bottom:1px solid #402a00;padding-bottom:4px;}
 
-#zt-root .news-sub-head{color:var(--cyan);font-size:11px;margin:14px 0 7px;border-bottom:1px solid #402a00;padding-bottom:4px;}
-#zt-root .news-alerts-wrap{margin-top:2px;}
-#zt-root .news-alerts{display:flex;flex-wrap:wrap;gap:7px;min-height:16px;}
-#zt-root .alert-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #402a00;background:#0d0800;padding:4px 9px;font-size:11px;cursor:pointer;}
-#zt-root .alert-chip:hover{border-color:var(--amber);background:#1a0f00;}
-#zt-root .alert-chip .sym{color:var(--cyan);font-weight:bold;}
-#zt-root .news-empty{color:#666;font-size:11px;padding:4px 0;}
-#zt-root .news-list{max-height:520px;overflow:auto;border:1px solid #221500;}
-#zt-root .news-row{display:block;padding:9px 11px;border-bottom:1px solid #1a1a1a;text-decoration:none;color:inherit;cursor:pointer;}
-#zt-root .news-row:hover{background:#0d0800;}
-#zt-root .news-meta{display:flex;justify-content:space-between;gap:8px;font-size:9.5px;color:#777;margin-bottom:3px;}
-#zt-root .news-src{color:var(--amber-dim,#a85f00);letter-spacing:.03em;text-transform:uppercase;}
-#zt-root .news-title{font-size:12px;color:var(--ink,#e8dcc6);color:#ddd;line-height:1.4;}
-#zt-root .news-tag{display:inline-block;margin-left:8px;font-size:10px;padding:1px 6px;border:1px solid #333;white-space:nowrap;}
-
 #zt-root .TICKBAR{overflow:hidden;white-space:nowrap;height:24px;border-top:1px solid #402a00;border-bottom:1px solid #402a00;}
-#zt-root .TICKTRACK{display:inline-block;padding-left:100%;animation:ztscroll 300s linear infinite;}
+#zt-root .TICKTRACK{display:inline-block;padding-left:100%;animation:ztscroll 85s linear infinite;}
 @keyframes ztscroll{from{transform:translateX(0);}to{transform:translateX(-100%);}}
 #zt-root .tk-item{display:inline-block;padding:3px 14px;font-size:11px;border-right:1px solid #221500;}
 #zt-root .tk-item .s{color:#fff;font-weight:bold;margin-right:5px;}
+
+#zt-root .NEWSBAR{display:flex;align-items:center;overflow:hidden;white-space:nowrap;height:27px;border-bottom:1px solid #402a00;background:#040608;}
+#zt-root .NEWSBAR-lbl{flex-shrink:0;color:#000;background:var(--cyan);font-weight:bold;font-size:9.5px;padding:2px 8px;letter-spacing:1px;}
+#zt-root .NEWSTRACK{display:inline-block;padding-left:100%;animation:ztscroll 130s linear infinite;animation-play-state:paused;}
+#zt-root .nw-item{display:inline-block;padding:4px 20px;font-size:12.5px;color:var(--cyan);border-right:1px solid #14202a;cursor:pointer;}
+#zt-root .nw-item:hover{color:var(--yellow);}
+#zt-root .nw-item .src{color:#556;margin-right:6px;}
+#zt-root .nw-item .src::after{content:'//';margin-left:6px;color:#334;}
 
 #zt-root .CMDBAR{display:flex;align-items:center;gap:8px;padding:6px 12px;border-bottom:1px solid #402a00;}
 #zt-root .cmd-prompt{color:var(--yellow);font-weight:bold;}
@@ -311,6 +364,7 @@
 }
 </style>
 
+<script src="/vendor/olm.js"></script>
 <script>
 (function(){
 var root = document.getElementById('zt-root');
@@ -328,13 +382,17 @@ function fmtEDate(iso){
 
 var SC = { Tech:'#00ccff', Finance:'#ffaa00', Health:'#ff88ff', Consumer:'#00ff41', Energy:'#ff6600', Comm:'#ff4488', Indust:'#aabbff' };
 
-async function fetchJSON(url){
-  var res = await fetch(url);
-  if(!res.ok) throw new Error('request failed ('+res.status+'): '+url);
+async function fetchJSON(url, opts){
+  var res = await fetch(url, opts);
+  if(!res.ok){
+    var detail = '';
+    try{ detail = (await res.json()).detail || ''; }catch(e){}
+    throw new Error(detail || ('request failed ('+res.status+'): '+url));
+  }
   return res.json();
 }
 
-// U/UT (S&P 500-scale universe) and MKT (live price/bid/ask/vol) are populated from the
+// U/UT (100-company universe) and MKT (live price/bid/ask/vol) are populated from the
 // backend (server/routers/universe.py, server/routers/feed.py) instead of generated here.
 var U = [], UT = {}, MKT = {};
 
@@ -346,8 +404,6 @@ async function loadUniverse(){
     UT[u.t] = u;
     if(!MKT[u.t]) MKT[u.t] = { sym:u.t, p:u.p, bid:u.p, ask:u.p, chg:u.chg, vol:0 };
   });
-  var ptl = document.querySelector('#panel-uni .PTL');
-  if(ptl) ptl.innerHTML = 'UNIVERSE &mdash; ' + U.length + ' COMPANIES <span class="sub">// click a row to open ticker detail</span>';
 }
 
 async function pollFeed(){
@@ -357,7 +413,9 @@ async function pollFeed(){
   if(document.getElementById('panel-feed').classList.contains('on')) rf();
   if(document.getElementById('panel-heat').classList.contains('on')) rhm();
   if(document.getElementById('panel-risk').classList.contains('on')) rpx();
-  if(document.getElementById('panel-news').classList.contains('on')) loadAlerts().catch(function(e){ console.error('alerts poll failed', e); });
+  if(document.getElementById('panel-det').classList.contains('on') && CS) renderDepth(CS);
+  renderWatchlistSB();
+  checkAlerts();
 }
 
 async function loadHistory(sym, period){
@@ -369,123 +427,93 @@ async function loadHistory(sym, period){
 
 var PERIODS = ['1D','5D','1M','3M','6M','YTD','1Y','5Y','MAX'];
 var CS=null, CP='1D', CMODE='LINE', wsOn=true, MCUR=null, PF=[], LAST_CHART=null;
-var IND = { sma:false, ema:false, bb:false, rsi:false, macd:false };
 
-function smaSeries(data, period){
-  var out = new Array(data.length).fill(null), sum = 0;
-  for(var i=0;i<data.length;i++){
-    sum += data[i].c;
-    if(i>=period) sum -= data[i-period].c;
-    if(i>=period-1) out[i] = sum/period;
-  }
-  return out;
+// --- Watchlist: starred tickers, persisted client-side (no backend concept of "my list") ---
+var WATCHLIST = [];
+try { WATCHLIST = JSON.parse(localStorage.getItem('zlcg_watchlist') || '[]'); } catch(e) { WATCHLIST = []; }
+function saveWatchlist(){ try { localStorage.setItem('zlcg_watchlist', JSON.stringify(WATCHLIST)); } catch(e){} }
+function isWatched(t){ return WATCHLIST.indexOf(t) !== -1; }
+function toggleWatch(t){
+  var i = WATCHLIST.indexOf(t);
+  if(i===-1) WATCHLIST.push(t); else WATCHLIST.splice(i,1);
+  saveWatchlist();
+  if(document.getElementById('panel-uni').classList.contains('on')) renderUni();
+  renderWatchlistSB();
 }
-function emaSeries(data, period){
-  var out = new Array(data.length).fill(null);
-  if(data.length < period) return out;
-  var k = 2/(period+1), sum = 0;
-  for(var i=0;i<period;i++) sum += data[i].c;
-  var prev = sum/period;
-  out[period-1] = prev;
-  for(var i=period;i<data.length;i++){ prev = data[i].c*k + prev*(1-k); out[i] = prev; }
-  return out;
-}
-function rsiSeries(data, period){
-  period = period||14;
-  var out = new Array(data.length).fill(null);
-  if(data.length <= period) return out;
-  var gains=0, losses=0;
-  for(var i=1;i<=period;i++){ var d=data[i].c-data[i-1].c; if(d>=0) gains+=d; else losses-=d; }
-  var avgGain=gains/period, avgLoss=losses/period;
-  out[period] = avgLoss===0?100:100-100/(1+avgGain/avgLoss);
-  for(var i=period+1;i<data.length;i++){
-    var d = data[i].c-data[i-1].c, g = d>0?d:0, l = d<0?-d:0;
-    avgGain = (avgGain*(period-1)+g)/period;
-    avgLoss = (avgLoss*(period-1)+l)/period;
-    out[i] = avgLoss===0?100:100-100/(1+avgGain/avgLoss);
-  }
-  return out;
-}
-function macdSeries(data, fast, slow, signal){
-  fast=fast||12; slow=slow||26; signal=signal||9;
-  var eFast = emaSeries(data, fast), eSlow = emaSeries(data, slow);
-  var macdLine = data.map(function(d,i){ return (eFast[i]!=null && eSlow[i]!=null) ? eFast[i]-eSlow[i] : null; });
-  var validIdx = []; macdLine.forEach(function(v,i){ if(v!=null) validIdx.push(i); });
-  var signalLine = new Array(data.length).fill(null);
-  if(validIdx.length >= signal){
-    var k = 2/(signal+1), sum = 0;
-    for(var j=0;j<signal;j++) sum += macdLine[validIdx[j]];
-    var prev = sum/signal;
-    signalLine[validIdx[signal-1]] = prev;
-    for(var j=signal;j<validIdx.length;j++){ prev = macdLine[validIdx[j]]*k + prev*(1-k); signalLine[validIdx[j]] = prev; }
-  }
-  var hist = data.map(function(d,i){ return (macdLine[i]!=null && signalLine[i]!=null) ? macdLine[i]-signalLine[i] : null; });
-  return {macd:macdLine, signal:signalLine, hist:hist};
-}
-function bbSeries(data, period, mult){
-  period=period||20; mult=mult||2;
-  var mid = smaSeries(data, period);
-  var upper = new Array(data.length).fill(null), lower = new Array(data.length).fill(null);
-  for(var i=0;i<data.length;i++){
-    if(mid[i]==null) continue;
-    var sumSq=0;
-    for(var j=i-period+1;j<=i;j++){ var d=data[j].c-mid[i]; sumSq+=d*d; }
-    var sd = Math.sqrt(sumSq/period);
-    upper[i] = mid[i]+mult*sd; lower[i] = mid[i]-mult*sd;
-  }
-  return {mid:mid, upper:upper, lower:lower};
-}
-function lastVal(arr){ if(!arr) return null; for(var i=arr.length-1;i>=0;i--){ if(arr[i]!=null) return arr[i]; } return null; }
-
-function toggleInd(name){
-  IND[name] = !IND[name];
-  var btn = document.querySelector('.ind-btn[data-ind="'+name+'"]');
-  if(btn) btn.classList.toggle('on', IND[name]);
-  document.getElementById('IND-RSI').style.display = IND.rsi ? 'block' : 'none';
-  document.getElementById('IND-MACD').style.display = IND.macd ? 'block' : 'none';
-  if(LAST_CHART) redrawChart();
-}
-window.toggleInd = toggleInd;
-
-function redrawChart(){
-  var data = LAST_CHART.data;
-  drawChart(data);
-  drawVolPanel(data);
-  if(IND.rsi) drawRSIPanel(data);
-  if(IND.macd) drawMACDPanel(data);
-  renderIndLegend();
-}
-
-function renderIndLegend(){
-  var el = document.getElementById('ind-legend');
+function renderWatchlistSB(){
+  var el = document.getElementById('sb-watchlist');
   if(!el) return;
-  var parts = [];
-  if(IND.sma && LAST_CHART.sma) parts.push('<span style="color:#ffcc00">SMA20 '+fnum(lastVal(LAST_CHART.sma.s20),2)+'</span><span style="color:#cc66ff">SMA50 '+fnum(lastVal(LAST_CHART.sma.s50),2)+'</span>');
-  if(IND.ema && LAST_CHART.ema) parts.push('<span style="color:#00ffcc">EMA12 '+fnum(lastVal(LAST_CHART.ema.e12),2)+'</span><span style="color:#ff66cc">EMA26 '+fnum(lastVal(LAST_CHART.ema.e26),2)+'</span>');
-  if(IND.bb && LAST_CHART.bb) parts.push('<span style="color:#00ccff">BB '+fnum(lastVal(LAST_CHART.bb.upper),2)+' / '+fnum(lastVal(LAST_CHART.bb.lower),2)+'</span>');
-  if(IND.rsi && LAST_CHART.rsi) parts.push('<span style="color:#00ccff">RSI(14) '+fnum(lastVal(LAST_CHART.rsi),1)+'</span>');
-  if(IND.macd && LAST_CHART.macd) parts.push('<span style="color:#00ccff">MACD '+fnum(lastVal(LAST_CHART.macd.macd),2)+'</span><span style="color:#ff8c00">SIG '+fnum(lastVal(LAST_CHART.macd.signal),2)+'</span>');
-  el.innerHTML = parts.join(' &nbsp; &nbsp; ');
+  if(!WATCHLIST.length){ el.innerHTML = '<div style="color:#555;font-size:10px;">no tickers watched</div>'; return; }
+  el.innerHTML = WATCHLIST.map(function(t){
+    var m = MKT[t]||{}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
+    return '<div class="row" data-t="'+t+'"><span class="cyan">'+t+'</span><span class="'+c+'">'+fnum(m.p,2)+' '+(chg>0?'+':'')+fnum(chg,2)+'%</span></div>';
+  }).join('');
+  Array.prototype.forEach.call(el.querySelectorAll('.row[data-t]'), function(row){
+    row.addEventListener('click', function(){ os(row.getAttribute('data-t')); });
+  });
+}
+
+// --- Price alerts: client-side threshold watches, checked against each feed poll ---
+var ALERTS = [];
+try { ALERTS = JSON.parse(localStorage.getItem('zlcg_alerts') || '[]'); } catch(e) { ALERTS = []; }
+function saveAlerts(){ try { localStorage.setItem('zlcg_alerts', JSON.stringify(ALERTS)); } catch(e){} }
+function addAlert(t, op, price){
+  ALERTS.push({ id: Date.now()+Math.random().toString(36).slice(2), t:t, op:op, price:price });
+  saveAlerts();
+  renderAlertsSB();
+}
+function removeAlert(id){
+  ALERTS = ALERTS.filter(function(a){ return a.id!==id; });
+  saveAlerts();
+  renderAlertsSB();
+}
+function checkAlerts(){
+  var fired = [];
+  ALERTS.forEach(function(a){
+    var m = MKT[a.t];
+    if(!m || m.p==null) return;
+    var hit = a.op==='>' ? m.p >= a.price : m.p <= a.price;
+    if(hit) fired.push(a);
+  });
+  fired.forEach(function(a){
+    showAlertBanner(a.t+' '+a.op+' '+a.price.toFixed(2)+' -- LAST '+MKT[a.t].p.toFixed(2));
+    removeAlert(a.id);
+  });
+}
+function showAlertBanner(msg){
+  var bar = document.getElementById('alert-banner');
+  var row = document.createElement('div');
+  row.className = 'alert-row';
+  row.textContent = '⚠ ALERT TRIGGERED: '+msg;
+  bar.appendChild(row);
+  bar.classList.add('show');
+  setTimeout(function(){ row.remove(); if(!bar.children.length) bar.classList.remove('show'); }, 8000);
+}
+function renderAlertsSB(){
+  var el = document.getElementById('sb-alerts');
+  if(!el) return;
+  if(!ALERTS.length){ el.innerHTML = '<div style="color:#555;font-size:10px;">// type ALERT TICKER &gt; PRICE</div>'; return; }
+  el.innerHTML = ALERTS.map(function(a){
+    return '<div class="row" data-id="'+a.id+'"><span class="cyan">'+a.t+' '+a.op+' '+a.price.toFixed(2)+'</span><span style="color:#a55;cursor:pointer;" data-rm="'+a.id+'">&times;</span></div>';
+  }).join('');
+  Array.prototype.forEach.call(el.querySelectorAll('[data-rm]'), function(x){
+    x.addEventListener('click', function(){ removeAlert(x.getAttribute('data-rm')); });
+  });
 }
 
 function gp(name) {
-  ['uni','det','feed','risk','heat','msg','econ','earn','world','news']
+  ['uni','det','feed','risk','heat','msg','econ','earn','world']
     .forEach(p => { document.getElementById('panel-' + p).classList.toggle('on', p === name); });
   const tabs = document.querySelectorAll('#zt-root .TABS .TAB');
-  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8, news:9 };
+  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8 };
   tabs.forEach((t, i) => t.classList.toggle('on', i === idx[name]));
   if (name === 'feed') rf();
   if (name === 'heat') setTimeout(rhm, 60);
   if (name === 'risk') rpx();
-  if (name === 'msg' && !MCUR) renderContacts();
+  if (name === 'msg' && MSG_USER) { loadContacts(); if (MCUR) renderThread(); }
   if (name === 'econ') { renderEcon(); setTimeout(drawYC, 80); loadEcon().then(function(){ renderEcon(); drawYC(); }).catch(function(e){ console.error('econ load failed', e); }); }
   if (name === 'earn') renderEarn();
   if (name === 'world') { renderWorld(); loadWorld().catch(function(e){ console.error('world load failed', e); }); }
-  if (name === 'news') {
-    renderNews(); renderAlerts();
-    loadNews().catch(function(e){ console.error('news load failed', e); });
-    loadAlerts().catch(function(e){ console.error('alerts load failed', e); });
-  }
   if (name === 'det' && CS) setTimeout(() => dc2(CS, CP), 55);
 }
 window.gp = gp;
@@ -502,12 +530,16 @@ function renderUni(){
   tbody.innerHTML = U.map(function(u){
     var m = MKT[u.t] || {}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
     var range = (u.lo52==null||u.hi52==null) ? 'N/A' : u.lo52.toFixed(2)+' - '+u.hi52.toFixed(2);
-    return '<tr data-t="'+u.t+'"><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
+    var starred = isWatched(u.t);
+    return '<tr data-t="'+u.t+'"><td class="wl-star'+(starred?' on':'')+'" data-star="'+u.t+'">'+(starred?'&#9733;':'&#9734;')+'</td><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
       '<td><span style="color:'+SC[u.s]+'">'+u.s+'</span></td><td class="wht">'+fnum(m.p,2)+'</td>'+
       '<td class="'+c+'">'+(chg>0?'+':'')+fnum(chg,2)+'%</td><td>'+(u.mc==null?'N/A':fmtMc(u.mc))+'</td><td>'+fnum(u.pe,1)+'</td>'+
       '<td>'+fnum(u.div,2)+'</td><td>'+range+'</td><td>'+fnum(u.beta,2)+'</td></tr>';
   }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.getAttribute('data-t')); }); });
+  Array.prototype.forEach.call(tbody.querySelectorAll('.wl-star'), function(el){
+    el.addEventListener('click', function(e){ e.stopPropagation(); toggleWatch(el.getAttribute('data-star')); });
+  });
 }
 
 function renderPeriodRow(){
@@ -528,18 +560,52 @@ async function dc2(sym, period){
   CP = period || CP;
   var stock = UT[sym];
   if(!stock) return;
+  // Depth only needs the live quote (MKT), not chart history -- render it up front so
+  // a slow/failed history fetch (e.g. yfinance rate-limited) doesn't blank it too.
+  renderDepth(sym);
+  renderPeriodRow();
+  document.getElementById('det-title').textContent = stock.t+' — '+stock.n+' ('+stock.s+')';
   var data;
   try{ data = await loadHistory(sym, CP); }
   catch(e){ console.error('history load failed', e); return; }
   if(!data.length) return;
   drawChart(data);
   drawVolPanel(data);
-  if(IND.rsi) drawRSIPanel(data);
-  if(IND.macd) drawMACDPanel(data);
-  renderIndLegend();
   renderDetStats(stock, data);
-  renderPeriodRow();
-  document.getElementById('det-title').textContent = stock.t+' — '+stock.n+' ('+stock.s+')';
+}
+
+// Synthetic L2 ladder -- no free/legal source exposes real order-book depth, so this
+// fabricates plausible levels around the current bid/ask spread. Clearly labeled as
+// simulated in the UI; never presented as real market depth.
+function synthDepth(bid, ask, mid){
+  var spread = Math.max(ask-bid, mid*0.0005, 0.01);
+  var n = 8, bids = [], asks = [];
+  for(var i=0;i<n;i++){
+    bids.push({p: bid - spread*i*0.55, sz: Math.round(150 + Math.random()*1800*(1-i/n) + 50)});
+    asks.push({p: ask + spread*i*0.55, sz: Math.round(150 + Math.random()*1800*(1-i/n) + 50)});
+  }
+  return {bids:bids, asks:asks};
+}
+function renderDepth(sym){
+  var bidsEl = document.getElementById('depth-bids'), asksEl = document.getElementById('depth-asks');
+  if(!bidsEl || !asksEl) return;
+  var m = MKT[sym] || {};
+  var mid = m.p || 0, bid = m.bid || mid, ask = m.ask || mid;
+  if(!mid){ bidsEl.innerHTML = asksEl.innerHTML = '<div style="color:#555;font-size:10px;">no quote</div>'; return; }
+  var d = synthDepth(bid, ask, mid);
+  var maxSz = Math.max.apply(null, d.bids.concat(d.asks).map(function(x){return x.sz;})) || 1;
+  bidsEl.innerHTML = d.bids.map(function(l){
+    var w = Math.round(l.sz/maxSz*100);
+    return '<div class="depth-row"><span class="depth-sz">'+l.sz.toLocaleString()+'</span>'+
+      '<div class="depth-bar-wrap"><div class="depth-bar bid" style="width:'+w+'%"></div></div>'+
+      '<span class="depth-px">'+l.p.toFixed(2)+'</span></div>';
+  }).join('');
+  asksEl.innerHTML = d.asks.map(function(l){
+    var w = Math.round(l.sz/maxSz*100);
+    return '<div class="depth-row"><span class="depth-px">'+l.p.toFixed(2)+'</span>'+
+      '<div class="depth-bar-wrap"><div class="depth-bar ask" style="width:'+w+'%"></div></div>'+
+      '<span class="depth-sz">'+l.sz.toLocaleString()+'</span></div>';
+  }).join('');
 }
 
 function renderDetStats(stock, data){
@@ -578,47 +644,18 @@ function drawChart(data){
   ctx.clearRect(0,0,W,H);
   const PD = { l: 6*dpr, r: 56*dpr, t: 15*dpr, b: 30*dpr };
   const PW = W-PD.l-PD.r, PH = H-PD.t-PD.b;
-
-  var sma = IND.sma ? {s20:smaSeries(data,20), s50:smaSeries(data,50)} : null;
-  var ema = IND.ema ? {e12:emaSeries(data,12), e26:emaSeries(data,26)} : null;
-  var bb = IND.bb ? bbSeries(data,20,2) : null;
-  LAST_CHART.sma=sma; LAST_CHART.ema=ema; LAST_CHART.bb=bb;
-
-  var mn = Math.min.apply(null,data.map(function(d){return d.l;}));
-  var mx = Math.max.apply(null,data.map(function(d){return d.h;}));
-  [sma&&sma.s20, sma&&sma.s50, ema&&ema.e12, ema&&ema.e26, bb&&bb.upper, bb&&bb.lower].forEach(function(arr){
-    if(!arr) return;
-    arr.forEach(function(v){ if(v!=null){ if(v<mn) mn=v; if(v>mx) mx=v; } });
-  });
+  const mn = Math.min.apply(null,data.map(function(d){return d.l;}));
+  const mx = Math.max.apply(null,data.map(function(d){return d.h;}));
   const rng = (mx-mn)||1;
   const tx = i => PD.l + PW * (i / (data.length - 1 || 1));
   const ty = v => PD.t + PH * (1 - (v - mn) / rng);
   LAST_CHART.tx=tx; LAST_CHART.ty=ty; LAST_CHART.PD=PD; LAST_CHART.mn=mn; LAST_CHART.mx=mx;
-
-  function seriesLine(arr, color){
-    if(!arr) return;
-    ctx.strokeStyle=color; ctx.lineWidth=1.3*dpr; ctx.beginPath();
-    var started=false;
-    data.forEach(function(d,i){ if(arr[i]==null) return; var x=tx(i), y=ty(arr[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
-    ctx.stroke();
-  }
 
   ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=1; ctx.font=(10*dpr)+'px Courier New'; ctx.textAlign='left';
   for(var g=0; g<=4; g++){
     var y = PD.t + PH*g/4;
     ctx.beginPath(); ctx.moveTo(PD.l,y); ctx.lineTo(PD.l+PW,y); ctx.stroke();
     ctx.fillStyle='#00ccff'; ctx.fillText((mx-rng*g/4).toFixed(2), PD.l+PW+6*dpr, y+4*dpr);
-  }
-
-  if(bb){
-    ctx.beginPath();
-    var started=false;
-    data.forEach(function(d,i){ if(bb.upper[i]==null) return; var x=tx(i), y=ty(bb.upper[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
-    for(var bi=data.length-1;bi>=0;bi--){ if(bb.lower[bi]==null) continue; ctx.lineTo(tx(bi), ty(bb.lower[bi])); }
-    ctx.closePath(); ctx.fillStyle='rgba(0,204,255,.07)'; ctx.fill();
-    seriesLine(bb.upper, 'rgba(0,204,255,.5)');
-    seriesLine(bb.lower, 'rgba(0,204,255,.5)');
-    seriesLine(bb.mid, 'rgba(0,204,255,.3)');
   }
 
   var up = data[data.length-1].c >= data[0].c;
@@ -643,8 +680,6 @@ function drawChart(data){
       ctx.fillRect(x-cw/2, Math.min(yOpen,yClose), cw, Math.max(1,Math.abs(yClose-yOpen)));
     });
   }
-  if(sma){ seriesLine(sma.s20, '#ffcc00'); seriesLine(sma.s50, '#cc66ff'); }
-  if(ema){ seriesLine(ema.e12, '#00ffcc'); seriesLine(ema.e26, '#ff66cc'); }
   var last = data[data.length-1].c, ly = ty(last);
   ctx.setLineDash([4*dpr,3*dpr]); ctx.strokeStyle='rgba(255,255,0,.5)'; ctx.lineWidth=1*dpr;
   ctx.beginPath(); ctx.moveTo(PD.l,ly); ctx.lineTo(PD.l+PW,ly); ctx.stroke(); ctx.setLineDash([]);
@@ -677,65 +712,6 @@ function drawVolPanel(data){
     ctx.fillStyle = up? 'rgba(0,255,0,.55)':'rgba(255,0,0,.55)';
     ctx.fillRect(i*bw+1, H-h, Math.max(bw-2,1), h);
   });
-}
-
-function drawRSIPanel(data){
-  var canvas = document.getElementById('IND-RSI');
-  var dpr = window.devicePixelRatio||1;
-  var W = canvas.width = canvas.clientWidth*dpr, H = canvas.height = canvas.clientHeight*dpr;
-  var ctx = canvas.getContext('2d'); ctx.clearRect(0,0,W,H);
-  var rsi = rsiSeries(data,14);
-  LAST_CHART.rsi = rsi;
-  var PD = LAST_CHART.PD || { l: 6*dpr, r: 56*dpr };
-  var PW = W-PD.l-PD.r;
-  var ty = v => H * (1 - v/100);
-  [30,50,70].forEach(function(lvl){
-    var y = ty(lvl);
-    ctx.beginPath(); ctx.moveTo(PD.l,y); ctx.lineTo(PD.l+PW,y);
-    ctx.strokeStyle = lvl===50? '#1a1a1a':'rgba(255,140,0,.25)'; ctx.lineWidth=1; ctx.stroke();
-  });
-  ctx.beginPath();
-  var started=false;
-  data.forEach(function(d,i){ if(rsi[i]==null) return; var x=PD.l+PW*(i/(data.length-1||1)), y=ty(rsi[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
-  ctx.strokeStyle='#00ccff'; ctx.lineWidth=1.4*dpr; ctx.stroke();
-  ctx.fillStyle='#666'; ctx.font='bold '+(9*dpr)+'px Courier New'; ctx.textAlign='left';
-  ctx.fillText('RSI(14)', PD.l+4*dpr, 10*dpr);
-}
-
-function drawMACDPanel(data){
-  var canvas = document.getElementById('IND-MACD');
-  var dpr = window.devicePixelRatio||1;
-  var W = canvas.width = canvas.clientWidth*dpr, H = canvas.height = canvas.clientHeight*dpr;
-  var ctx = canvas.getContext('2d'); ctx.clearRect(0,0,W,H);
-  var m = macdSeries(data,12,26,9);
-  LAST_CHART.macd = m;
-  var PD = LAST_CHART.PD || { l: 6*dpr, r: 56*dpr };
-  var PW = W-PD.l-PD.r;
-  var vals = [];
-  m.macd.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
-  m.signal.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
-  m.hist.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
-  var rng = Math.max.apply(null, vals.concat([0.0001]));
-  var ty = v => H/2 - (v/rng)*(H/2-4*dpr);
-  ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(PD.l,ty(0)); ctx.lineTo(PD.l+PW,ty(0)); ctx.stroke();
-  var bw = PW/data.length;
-  data.forEach(function(d,i){
-    if(m.hist[i]==null) return;
-    var x = PD.l + PW*(i/(data.length-1||1));
-    var y0 = ty(0), y1 = ty(m.hist[i]);
-    ctx.fillStyle = m.hist[i]>=0? 'rgba(0,255,0,.5)':'rgba(255,0,0,.5)';
-    ctx.fillRect(x-bw*.35, Math.min(y0,y1), Math.max(bw*.7,1), Math.abs(y1-y0));
-  });
-  function seriesLine(arr, color){
-    ctx.strokeStyle=color; ctx.lineWidth=1.3*dpr; ctx.beginPath();
-    var started=false;
-    data.forEach(function(d,i){ if(arr[i]==null) return; var x=PD.l+PW*(i/(data.length-1||1)), y=ty(arr[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
-    ctx.stroke();
-  }
-  seriesLine(m.macd,'#00ccff');
-  seriesLine(m.signal,'#ff8c00');
-  ctx.fillStyle='#666'; ctx.font='bold '+(9*dpr)+'px Courier New'; ctx.textAlign='left';
-  ctx.fillText('MACD(12,26,9)', PD.l+4*dpr, 10*dpr);
 }
 (function(){
   var canvas = document.getElementById('dchart');
@@ -845,8 +821,18 @@ document.getElementById('cmdin').addEventListener('keydown', function(e){
     }
   }
   if(tokens[0]==='DEMO'){ ldemo(); return; }
+  if(tokens[0]==='ALERT' && tokens.length>=4 && MKT[tokens[1]] && (tokens[2]==='>'||tokens[2]==='<')){
+    var price = parseFloat(tokens[3]);
+    if(price>0){ addAlert(tokens[1], tokens[2], price); return; }
+  }
+  if((tokens[0]==='WATCH'||tokens[0]==='UNWATCH') && tokens.length>=2 && MKT[tokens[1]]){
+    var already = isWatched(tokens[1]);
+    if(tokens[0]==='WATCH' && !already) toggleWatch(tokens[1]);
+    if(tokens[0]==='UNWATCH' && already) toggleWatch(tokens[1]);
+    return;
+  }
   if(MKT[tokens[0]]){ os(tokens[0]); return; }
-  var map = {'FEED':'feed','3':'feed','HEAT':'heat','5':'heat','MSG':'msg','6':'msg','ECON':'econ','7':'econ','EARN':'earn','8':'earn','WORLD':'world','9':'world','NEWS':'news','ALERTS':'news','10':'news','RISK':'risk','PORT':'risk','4':'risk','UNI':'uni','1':'uni'};
+  var map = {'FEED':'feed','3':'feed','HEAT':'heat','5':'heat','MSG':'msg','6':'msg','ECON':'econ','7':'econ','EARN':'earn','8':'earn','WORLD':'world','9':'world','RISK':'risk','PORT':'risk','4':'risk','UNI':'uni','1':'uni'};
   if(tokens[0]==='2' && CS){ gp('det'); return; }
   if(map[tokens[0]]){ gp(map[tokens[0]]); return; }
   showCmdErr('INVALID SECURITY/COMMAND: "'+raw+'"');
@@ -892,12 +878,19 @@ function squarify(items, x, y, w, h, tot) {
   }
   return rects;
 }
-function hmcolor(v, mn, mx) {
-  const t = mx === mn ? 0 : (v - mn) / (mx - mn) * 2 - 1;
-  const c = Math.max(-1, Math.min(1, t));
-  return c >= 0
-    ? `rgb(0,${Math.floor(30 + c * 220)},0)`
-    : `rgb(${Math.floor(30 - c * 220)},0,0)`;
+// Fixed +/-3% scale (typical single-day equity move range), zero-centered on neutral
+// grey, ramping to saturated green/red -- matches how real equity heatmaps (Bloomberg
+// MOST<GO>, Finviz) color by day change rather than normalizing to the day's own min/max.
+function hmcolor(chg) {
+  const cap = 3;
+  const t = Math.max(-1, Math.min(1, (chg || 0) / cap));
+  const base = 40;
+  if (t >= 0) {
+    const g = Math.round(base + t * (210 - base)), other = Math.round(base * (1 - t));
+    return `rgb(${other},${g},${other})`;
+  }
+  const at = -t, r = Math.round(base + at * (210 - base)), other = Math.round(base * (1 - at));
+  return `rgb(${r},${other},${other})`;
 }
 function rhm(){
   var container = document.getElementById('heatmap-canvas');
@@ -905,68 +898,361 @@ function rhm(){
   var items = U.map(function(u){ return {t:u.t, area:u.mc||1, chg:(MKT[u.t]||{}).chg||0}; });
   var tot = items.reduce(function(a,i){return a+i.area;},0);
   var rects = squarify(items, 0,0,W,H, tot);
-  var chgs = items.map(function(i){return i.chg;});
-  var mn = Math.min.apply(null,chgs), mx = Math.max.apply(null,chgs);
   container.innerHTML = '';
   rects.forEach(function(r){
     var div = document.createElement('div');
     div.className='hm-cell';
     div.style.left=r.x+'px'; div.style.top=r.y+'px'; div.style.width=Math.max(0,r.w-1)+'px'; div.style.height=Math.max(0,r.h-1)+'px';
-    div.style.background = hmcolor(r.chg, mn, mx);
+    div.style.background = hmcolor(r.chg);
     if(r.w>28 && r.h>18) div.innerHTML = '<div>'+r.t+'</div><div style="font-weight:normal;font-size:9px;">'+(r.chg>0?'+':'')+r.chg.toFixed(2)+'%</div>';
     div.addEventListener('click', function(){ os(r.t); });
     container.appendChild(div);
   });
 }
 
-const CONTACTS = [
- { id: 'c1', name: 'J.MARTINEZ — GS EQ DESK', org: 'Goldman Sachs', online: true },
- { id: 'c2', name: 'R.CHEN — JPM PRIME',      org: 'JPMorgan',      online: true },
- { id: 'c3', name: 'K.OBRIEN — MS RESEARCH',  org: 'Morgan Stanley',online: false },
- { id: 'c4', name: 'A.PATEL — CITADEL',       org: 'Citadel',       online: true },
- { id: 'c5', name: 'M.WONG — JANE STREET',    org: 'Jane Street',   online: false },
- { id: 'c6', name: 'T.SMITH — BARCLAYS FX',   org: 'Barclays',      online: true },
-];
-const GROUPS = [
- { id: 'g1', name: 'TECH DESK CHAT',  n: 8  },
- { id: 'g2', name: 'ZLCG RISK TEAM',  n: 4  },
- { id: 'g3', name: 'MACRO STRATEGY',  n: 12 },
-];
-var THREADS = {};
-function renderContacts(){
-  var el = document.getElementById('msg-contacts');
-  var html = '<div style="padding:6px 9px;color:#888;font-size:9px;">DIRECT MESSAGES</div>';
-  html += CONTACTS.map(function(c){ return '<div class="c-row" data-id="'+c.id+'"><span class="c-dot'+(c.online?' on':'')+'"></span>'+c.name+'<span class="org">'+c.org+'</span></div>'; }).join('');
-  html += '<div style="padding:6px 9px;color:#888;font-size:9px;">GROUPS</div>';
-  html += GROUPS.map(function(g){ return '<div class="c-row" data-id="'+g.id+'">'+g.name+'<span class="org">'+g.n+' members</span></div>'; }).join('');
-  el.innerHTML = html;
-  Array.prototype.forEach.call(el.querySelectorAll('.c-row'), function(row){
-    row.addEventListener('click', function(){
-      MCUR = row.getAttribute('data-id');
-      Array.prototype.forEach.call(el.querySelectorAll('.c-row'), function(r){ r.classList.toggle('on', r===row); });
-      if(!THREADS[MCUR]) THREADS[MCUR]=[];
-      renderMsgs();
-    });
+// ============================================================================
+// E2EE messaging: Olm (Matrix's Double Ratchet -- same lineage as Signal's protocol).
+// The server only ever sees ciphertext + public keys (server/db.py, routers/keys.py,
+// routers/messages.py). Private keys and plaintext are generated, used, and stored
+// exclusively in this browser (IndexedDB), encrypted at rest with a key derived from
+// the account password via PBKDF2. Single-device identity: logging in from a browser
+// with no local key material creates a fresh identity (no cross-device key sync).
+// ============================================================================
+
+var MSG_USER = null;      // username, once logged in + local identity unlocked
+var AUTH_MODE = 'login';
+var WS = null;
+var OLM_READY = false;
+var MY_ACCOUNT = null;    // Olm.Account
+var MY_PICKLE_KEY = null; // hex string derived from password via PBKDF2; kept in memory only
+var SESSION_CACHE = {};   // peerUsername -> Olm.Session
+
+// --- IndexedDB: identity (pickled Olm account), sessions (pickled per-peer Olm
+// session), messages (local plaintext log -- the only place chat history lives,
+// since a Double Ratchet message generally can't be decrypted a second time). ---
+var IDB_NAME = 'zlcg_e2ee', IDB_VERSION = 1;
+function idbOpen(){
+  return new Promise(function(resolve, reject){
+    var req = indexedDB.open(IDB_NAME, IDB_VERSION);
+    req.onupgradeneeded = function(){
+      var db = req.result;
+      if(!db.objectStoreNames.contains('identity')) db.createObjectStore('identity', {keyPath:'username'});
+      if(!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', {keyPath:'convoKey'});
+      if(!db.objectStoreNames.contains('messages')){
+        var s = db.createObjectStore('messages', {keyPath:'id', autoIncrement:true});
+        s.createIndex('convoKey', 'convoKey');
+      }
+    };
+    req.onsuccess = function(){ resolve(req.result); };
+    req.onerror = function(){ reject(req.error); };
   });
 }
-function renderMsgs(){
+function idbGet(store, key){
+  return idbOpen().then(function(db){ return new Promise(function(resolve, reject){
+    var req = db.transaction(store, 'readonly').objectStore(store).get(key);
+    req.onsuccess = function(){ resolve(req.result || null); };
+    req.onerror = function(){ reject(req.error); };
+  }); });
+}
+function idbPut(store, value){
+  return idbOpen().then(function(db){ return new Promise(function(resolve, reject){
+    var tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(value);
+    tx.oncomplete = function(){ resolve(); };
+    tx.onerror = function(){ reject(tx.error); };
+  }); });
+}
+function idbGetAllByIndex(store, indexName, key){
+  return idbOpen().then(function(db){ return new Promise(function(resolve, reject){
+    var req = db.transaction(store, 'readonly').objectStore(store).index(indexName).getAll(key);
+    req.onsuccess = function(){ resolve(req.result || []); };
+    req.onerror = function(){ reject(req.error); };
+  }); });
+}
+
+function bytesToB64(bytes){ var bin=''; for(var i=0;i<bytes.length;i++) bin+=String.fromCharCode(bytes[i]); return btoa(bin); }
+function b64ToBytes(b64){ var bin=atob(b64); var arr=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i); return arr; }
+
+// Pickle key (encrypts the Olm account/sessions at rest in IndexedDB) is derived from
+// the account password, never stored itself -- only the salt is, alongside the
+// ciphertext it protects.
+async function derivePickleKey(password, saltB64){
+  var salt = saltB64 ? b64ToBytes(saltB64) : crypto.getRandomValues(new Uint8Array(16));
+  var keyMaterial = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), {name:'PBKDF2'}, false, ['deriveBits']);
+  var bits = await crypto.subtle.deriveBits({name:'PBKDF2', salt:salt, iterations:150000, hash:'SHA-256'}, keyMaterial, 256);
+  var hex = Array.prototype.map.call(new Uint8Array(bits), function(b){ return b.toString(16).padStart(2,'0'); }).join('');
+  return { pickleKey: hex, saltB64: bytesToB64(salt) };
+}
+
+function sessionConvoKey(peer){ return MSG_USER + '::' + peer; }
+
+async function olmInit(){
+  if(OLM_READY) return;
+  await Olm.init({ locateFile: function(){ return '/vendor/olm.wasm'; } });
+  OLM_READY = true;
+}
+
+async function publishKeysToServer(){
+  var idKeys = JSON.parse(MY_ACCOUNT.identity_keys());
+  var otks = JSON.parse(MY_ACCOUNT.one_time_keys()).curve25519;
+  var oneTimeKeys = Object.keys(otks).map(function(keyId){ return {keyId:keyId, publicKey:otks[keyId]}; });
+  await fetchJSON('/api/keys/publish', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ identityCurve25519: idKeys.curve25519, identityEd25519: idKeys.ed25519, oneTimeKeys: oneTimeKeys }),
+  });
+  MY_ACCOUNT.mark_keys_as_published();
+}
+
+async function persistAccount(){
+  var existing = await idbGet('identity', MSG_USER);
+  await idbPut('identity', { username: MSG_USER, pbkdf2Salt: existing.pbkdf2Salt, pickledAccount: MY_ACCOUNT.pickle(MY_PICKLE_KEY) });
+}
+
+async function replenishOTKsIfNeeded(){
+  try{
+    var count = await fetchJSON('/api/keys/count');
+    if(count.unclaimed < 10){
+      MY_ACCOUNT.generate_one_time_keys(20);
+      await publishKeysToServer();
+      await persistAccount();
+    }
+  }catch(e){ console.error('one-time-key replenish check failed', e); }
+}
+
+// Unlocks (or creates, on first login from this browser) this user's Olm identity.
+// Sets the module-level MSG_USER itself (rather than leaving it to the caller) since
+// persistAccount()/sessionConvoKey() below read that global and are called from here.
+async function ensureAccount(username, password){
+  await olmInit();
+  MSG_USER = username;
+  var existing = await idbGet('identity', username);
+  if(existing){
+    var derived = await derivePickleKey(password, existing.pbkdf2Salt);
+    MY_PICKLE_KEY = derived.pickleKey;
+    MY_ACCOUNT = new Olm.Account();
+    try{ MY_ACCOUNT.unpickle(MY_PICKLE_KEY, existing.pickledAccount); }
+    catch(e){ throw new Error('wrong password for this device\'s saved encryption keys'); }
+    await replenishOTKsIfNeeded();
+    return;
+  }
+  var fresh = await derivePickleKey(password, null);
+  MY_PICKLE_KEY = fresh.pickleKey;
+  MY_ACCOUNT = new Olm.Account();
+  MY_ACCOUNT.create();
+  MY_ACCOUNT.generate_one_time_keys(20);
+  await idbPut('identity', { username: username, pbkdf2Salt: fresh.saltB64, pickledAccount: MY_ACCOUNT.pickle(MY_PICKLE_KEY) });
+  await publishKeysToServer();
+  await persistAccount();
+}
+
+async function loadSession(peer){
+  if(SESSION_CACHE[peer]) return SESSION_CACHE[peer];
+  var row = await idbGet('sessions', sessionConvoKey(peer));
+  if(!row) return null;
+  var session = new Olm.Session();
+  session.unpickle(MY_PICKLE_KEY, row.pickledSession);
+  SESSION_CACHE[peer] = session;
+  return session;
+}
+async function saveSession(peer, session){
+  SESSION_CACHE[peer] = session;
+  await idbPut('sessions', { convoKey: sessionConvoKey(peer), pickledSession: session.pickle(MY_PICKLE_KEY) });
+}
+
+async function ensureOutboundSession(peer){
+  var session = await loadSession(peer);
+  if(session) return session;
+  var claim = await fetchJSON('/api/keys/claim/'+encodeURIComponent(peer));
+  if(!claim.oneTimeKey) throw new Error(peer+' has no available prekeys right now -- ask them to open Messages once to publish more, then retry');
+  session = new Olm.Session();
+  session.create_outbound(MY_ACCOUNT, claim.identityCurve25519, claim.oneTimeKey.publicKey);
+  await saveSession(peer, session);
+  return session;
+}
+
+async function encryptTo(peer, plaintext){
+  var session = await ensureOutboundSession(peer);
+  var enc = session.encrypt(plaintext);
+  await saveSession(peer, session); // ratchet advanced -- persist the new state
+  return enc; // {type, body}
+}
+
+async function decryptFrom(sender, msgType, ciphertext){
+  var session = await loadSession(sender);
+  var plaintext;
+  if(!session){
+    if(msgType !== 0) throw new Error('non-prekey message from '+sender+' with no existing session');
+    session = new Olm.Session();
+    session.create_inbound(MY_ACCOUNT, ciphertext);
+    plaintext = session.decrypt(msgType, ciphertext);
+    MY_ACCOUNT.remove_one_time_keys(session);
+    await persistAccount();
+  } else {
+    plaintext = session.decrypt(msgType, ciphertext);
+  }
+  await saveSession(sender, session);
+  return plaintext;
+}
+
+async function logMessage(peer, direction, text, ts, serverMsgId){
+  await idbPut('messages', { convoKey: sessionConvoKey(peer), peer: peer, direction: direction, text: text, ts: ts, serverMsgId: serverMsgId || null });
+}
+async function loadMessageLog(peer){
+  var rows = await idbGetAllByIndex('messages', 'convoKey', sessionConvoKey(peer));
+  rows.sort(function(a,b){ return new Date(a.ts) - new Date(b.ts); });
+  return rows;
+}
+
+// --- WebSocket live delivery ---
+function connectWS(){
+  if(WS) return;
+  var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  WS = new WebSocket(proto+'//'+location.host+'/ws/messages');
+  WS.onmessage = async function(ev){
+    var data;
+    try{ data = JSON.parse(ev.data); }catch(e){ return; }
+    if(data.type !== 'message') return;
+    try{
+      var plaintext = await decryptFrom(data.senderUsername, data.msgType, data.ciphertext);
+      await logMessage(data.senderUsername, 'recv', plaintext, data.createdAt, data.id);
+      if(MCUR === data.senderUsername) renderThread();
+      if(document.getElementById('panel-msg').classList.contains('on')) loadContacts();
+    }catch(e){ console.error('failed to decrypt incoming message', e); }
+  };
+  WS.onclose = function(){ WS = null; if(MSG_USER) setTimeout(connectWS, 3000); };
+  WS.onerror = function(){ try{ WS.close(); }catch(e){} };
+}
+
+// --- Auth UI ---
+function setAuthMode(mode){
+  AUTH_MODE = mode;
+  document.getElementById('auth-tab-login').classList.toggle('on', mode==='login');
+  document.getElementById('auth-tab-register').classList.toggle('on', mode==='register');
+  document.getElementById('auth-submit').textContent = mode==='login' ? 'LOG IN' : 'REGISTER';
+  document.getElementById('auth-err').textContent = '';
+}
+window.setAuthMode = setAuthMode;
+
+async function submitAuth(){
+  var username = document.getElementById('auth-username').value.trim();
+  var password = document.getElementById('auth-password').value;
+  var errEl = document.getElementById('auth-err');
+  errEl.textContent = '';
+  if(!username || !password){ errEl.textContent = 'enter a username and password'; return; }
+  var statusEl = document.getElementById('msg-crypto-status');
+  try{
+    var url = AUTH_MODE==='login' ? '/api/auth/login' : '/api/auth/register';
+    await fetchJSON(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username:username, password:password}) });
+    statusEl.textContent = '// setting up encryption...';
+    await ensureAccount(username, password);
+    statusEl.textContent = '';
+    document.getElementById('auth-password').value = '';
+    enterMsgApp();
+  }catch(e){
+    statusEl.textContent = '';
+    errEl.textContent = e.message || String(e);
+  }
+}
+window.submitAuth = submitAuth;
+
+async function logoutMsg(){
+  try{ await fetch('/api/auth/logout', {method:'POST'}); }catch(e){}
+  if(WS){ WS.close(); WS = null; }
+  MSG_USER = null; MY_ACCOUNT = null; MY_PICKLE_KEY = null; SESSION_CACHE = {}; MCUR = null;
+  document.getElementById('msg-auth').style.display = '';
+  document.getElementById('msg-body').style.display = 'none';
+}
+window.logoutMsg = logoutMsg;
+
+function enterMsgApp(){
+  document.getElementById('msg-auth').style.display = 'none';
+  document.getElementById('msg-body').style.display = 'flex';
+  document.getElementById('msg-whoami').innerHTML = 'LOGGED IN AS <span class="cyan">'+escHtml(MSG_USER)+'</span> &middot; <span style="color:var(--green);">&#128274; E2EE ACTIVE</span>';
+  connectWS();
+  loadContacts();
+}
+
+async function loadContacts(){
+  var el = document.getElementById('msg-contacts');
+  var users;
+  try{ users = await fetchJSON('/api/users'); }
+  catch(e){ el.innerHTML = '<div style="padding:8px;color:#a55;font-size:10px;">'+escHtml(e.message||String(e))+'</div>'; return; }
+  el.innerHTML = '<div style="padding:6px 9px;color:#888;font-size:9px;">REGISTERED USERS</div>' + (
+    users.map(function(u){ return '<div class="c-row'+(u===MCUR?' on':'')+'" data-id="'+escHtml(u)+'"><span class="c-dot on"></span>'+escHtml(u)+'</div>'; }).join('')
+    || '<div style="padding:8px;color:#555;font-size:10px;">No other users registered yet.</div>'
+  );
+  Array.prototype.forEach.call(el.querySelectorAll('.c-row[data-id]'), function(row){
+    row.addEventListener('click', function(){ openThread(row.getAttribute('data-id')); });
+  });
+}
+// Contacts only loaded once at login otherwise -- newly-registered users wouldn't
+// appear in an already-open session until you left and reopened the MSG tab.
+setInterval(function(){
+  if (MSG_USER && document.getElementById('panel-msg').classList.contains('on')) {
+    loadContacts().catch(function(e){ console.error('contacts poll failed', e); });
+  }
+}, 15000);
+
+async function syncHistoryFromServer(peer){
+  var rows;
+  try{ rows = await fetchJSON('/api/messages/history/'+encodeURIComponent(peer)); }
+  catch(e){ console.error('history fetch failed', e); return; }
+  var local = await loadMessageLog(peer);
+  var known = {};
+  local.forEach(function(m){ if(m.serverMsgId) known[m.serverMsgId] = true; });
+  for(var i=0;i<rows.length;i++){
+    var r = rows[i];
+    if(known[r.id]) continue;
+    // Our own past sends are already in the local log from the moment we sent them;
+    // a Double Ratchet message can't generally be decrypted a second time from a
+    // different session state, so there's nothing to recover here if it's missing
+    // (e.g. a different device) -- skip rather than error.
+    if(r.senderUsername === MSG_USER) continue;
+    try{
+      var plaintext = await decryptFrom(r.senderUsername, r.msgType, r.ciphertext);
+      await logMessage(r.senderUsername, 'recv', plaintext, r.createdAt, r.id);
+    }catch(e){ console.error('failed to decrypt history message', e); }
+  }
+}
+
+async function openThread(peer){
+  MCUR = peer;
+  Array.prototype.forEach.call(document.querySelectorAll('#msg-contacts .c-row'), function(r){ r.classList.toggle('on', r.getAttribute('data-id')===peer); });
+  document.getElementById('msg-history').innerHTML = '<div style="color:#555;text-align:center;margin-top:20px;">Loading history...</div>';
+  await syncHistoryFromServer(peer);
+  renderThread();
+}
+
+async function renderThread(){
+  if(!MCUR) return;
   var el = document.getElementById('msg-history');
-  var msgs = THREADS[MCUR]||[];
-  el.innerHTML = msgs.map(function(m){ return '<div class="msg-row '+m.from+'">'+m.txt+'<span class="ts">'+m.t+'</span></div>'; }).join('') || '<div style="color:#555;text-align:center;margin-top:20px;">No messages yet</div>';
+  var rows = await loadMessageLog(MCUR);
+  el.innerHTML = rows.map(function(m){
+    var cls = m.direction==='sent' ? 'me' : 'them';
+    var t = new Date(m.ts).toTimeString().substring(0,5);
+    return '<div class="msg-row '+cls+'">'+escHtml(m.text)+'<span class="ts">'+t+'</span></div>';
+  }).join('') || '<div style="color:#555;text-align:center;margin-top:20px;">No messages yet &mdash; say hello.</div>';
   el.scrollTop = el.scrollHeight;
 }
-function sendMsg() {
- if (!MCUR) return;
- const v = document.getElementById('minput').value.trim();
- if (!v) return;
- THREADS[MCUR].push({ from: 'me', txt: v, t: new Date().toTimeString().substring(0, 5) });
- document.getElementById('minput').value = '';
- renderMsgs();
- setTimeout(() => {
-   const R = ['Got it — checking with desk.', 'Makes sense, flagging.', 'Noted. Syncing risk now.', 'Thanks.'];
-   THREADS[MCUR].push({ from: 'them', txt: R[Math.floor(Math.random() * R.length)], t: new Date().toTimeString().substring(0, 5) });
-   if (MCUR) renderMsgs();
- }, 1100 + Math.random() * 1400);
+
+async function sendMsg(){
+  if(!MCUR || !MSG_USER) return;
+  var input = document.getElementById('minput');
+  var text = input.value.trim();
+  if(!text) return;
+  input.value = '';
+  try{
+    var enc = await encryptTo(MCUR, text);
+    var sent = await fetchJSON('/api/messages/send', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ recipientUsername: MCUR, msgType: enc.type, ciphertext: enc.body }),
+    });
+    await logMessage(MCUR, 'sent', text, sent.createdAt, sent.id);
+    renderThread();
+  }catch(e){
+    console.error('send failed', e);
+    showCmdErr('MESSAGE FAILED: '+(e.message||e));
+  }
 }
 window.sendMsg = sendMsg;
 
@@ -1057,76 +1343,6 @@ function renderWorld(){
   document.getElementById('world-cry').innerHTML = wrows(WD.cry,2);
 }
 
-function escHtml(s){
-  return String(s==null?'':s).replace(/[&<>"']/g, function(c){
-    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
-  });
-}
-function fmtAgo(iso){
-  if(!iso) return '';
-  var d = new Date(iso);
-  if(isNaN(d.getTime())) return '';
-  var s = Math.floor((Date.now()-d.getTime())/1000);
-  if(s<0) s=0;
-  if(s<60) return s+'s ago';
-  if(s<3600) return Math.floor(s/60)+'m ago';
-  if(s<86400) return Math.floor(s/3600)+'h ago';
-  return Math.floor(s/86400)+'d ago';
-}
-
-var NEWS = [], ALERTS = [], ALERT_THRESH_PCT = null;
-function newsPanelOpen(){
-  return document.getElementById('panel-news').classList.contains('on');
-}
-async function loadNews(){
-  NEWS = await fetchJSON('/api/news');
-  if(newsPanelOpen()) renderNews();
-}
-async function loadAlerts(){
-  var res = await fetch('/api/alerts');
-  if(!res.ok) throw new Error('request failed ('+res.status+'): /api/alerts');
-  ALERTS = await res.json();
-  var th = res.headers.get('X-Alert-Threshold-Pct');
-  if(th) ALERT_THRESH_PCT = parseFloat(th);
-  if(newsPanelOpen()) renderAlerts();
-}
-setInterval(function(){
-  if(newsPanelOpen()) loadNews().catch(function(e){ console.error('news poll failed', e); });
-}, 60000);
-
-function renderAlerts(){
-  var thresh = document.getElementById('news-alert-thresh');
-  if(thresh) thresh.textContent = '(|day chg%| ≥ '+(ALERT_THRESH_PCT==null?'?':ALERT_THRESH_PCT)+'%, from the same live feed as panel 3)';
-  var el = document.getElementById('news-alerts');
-  if(!ALERTS.length){ el.innerHTML = '<div class="news-empty">No tickers moving beyond the alert threshold right now.</div>'; return; }
-  el.innerHTML = ALERTS.map(function(a){
-    var cls = a.chg>0?'grn':a.chg<0?'red':'flt';
-    return '<div class="alert-chip" data-t="'+escHtml(a.t)+'"><span class="sym">'+escHtml(a.t)+'</span><span class="'+cls+'">'+(a.chg>0?'+':'')+a.chg.toFixed(2)+'%</span></div>';
-  }).join('');
-  Array.prototype.forEach.call(el.querySelectorAll('.alert-chip'), function(c){
-    c.addEventListener('click', function(){ os(c.getAttribute('data-t')); });
-  });
-}
-
-function renderNews(){
-  var el = document.getElementById('news-list');
-  if(!NEWS.length){ el.innerHTML = '<div class="news-empty" style="padding:12px;">Loading headlines&hellip; (the first per-ticker news sweep can take a few minutes on a fresh server start)</div>'; return; }
-  el.innerHTML = NEWS.map(function(n){
-    var tag = '';
-    if(n.tagTicker!=null && n.tagChg!=null){
-      var cls = n.tagChg>0?'grn':n.tagChg<0?'red':'flt';
-      tag = '<span class="news-tag '+cls+'">'+escHtml(n.tagTicker)+' '+(n.tagChg>0?'+':'')+n.tagChg.toFixed(2)+'%</span>';
-    }
-    var safeLink = (n.link && /^https?:\/\//i.test(n.link)) ? n.link : null;
-    var tagOpen = safeLink ? '<a class="news-row" href="'+escHtml(safeLink)+'" target="_blank" rel="noopener noreferrer">' : '<div class="news-row">';
-    var tagClose = safeLink ? '</a>' : '</div>';
-    return tagOpen+
-      '<div class="news-meta"><span class="news-src">'+escHtml(n.source)+'</span><span>'+fmtAgo(n.pubDate)+'</span></div>'+
-      '<div class="news-title">'+escHtml(n.title)+tag+'</div>'+
-      tagClose;
-  }).join('');
-}
-
 function renderSidebar(){
   var chgs = U.map(function(u){return (MKT[u.t]||{}).chg;}).filter(function(c){return c!=null;});
   var adv = chgs.filter(function(c){return c>0;}).length;
@@ -1158,7 +1374,6 @@ function renderSidebar(){
   });
 }
 
-var TICK_PX_PER_SEC = 40; // comfortable reading pace, independent of how many tickers are in the universe
 function renderTickBar(){
   var track = document.getElementById('ticktrack');
   var html = U.map(function(u){
@@ -1166,19 +1381,66 @@ function renderTickBar(){
     return '<span class="tk-item"><span class="s">'+u.t+'</span><span class="'+c+'">'+fnum(m.p,2)+' '+(chg>0?'▲':chg<0?'▼':'—')+' '+(chg>0?'+':'')+fnum(chg,2)+'%</span></span>';
   }).join('');
   track.innerHTML = html+html;
-  // The ztscroll keyframe translates the track by -100% of its own (padding+content)
-  // width per cycle, so duration must scale with that width -- a fixed duration
-  // looked fine at 100 tickers but sprinted once the universe grew to ~515, since
-  // the same seconds now had to cover ~5x the pixels.
-  if(track.scrollWidth > 0){
-    track.style.animationDuration = (track.scrollWidth / TICK_PX_PER_SEC) + 's';
-  }
 }
+
+var NEWS = [];
+function escHtml(s){ return s.replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+async function loadNews(){
+  NEWS = await fetchJSON('/api/news');
+  renderNews();
+}
+function renderNews(){
+  var track = document.getElementById('newstrack');
+  if(!NEWS.length){ track.innerHTML = '<span class="nw-item">No headlines available</span>'; track.style.animationPlayState = 'paused'; return; }
+  var html = NEWS.map(function(n){
+    return '<span class="nw-item" data-url="'+escHtml(n.url)+'"><span class="src">'+escHtml(n.source)+'</span>'+escHtml(n.title)+'</span>';
+  }).join('');
+  track.innerHTML = html+html;
+  Array.prototype.forEach.call(track.querySelectorAll('.nw-item[data-url]'), function(el){
+    el.addEventListener('click', function(){
+      var url = el.getAttribute('data-url');
+      if(url) window.open(url, '_blank', 'noopener');
+    });
+  });
+  // Fixed px/sec rather than a fixed animation-duration: a flat duration would move
+  // faster (in px/sec) as more headlines load and the track gets wider, since it'd still
+  // have to cover more distance in the same time. This keeps reading speed constant.
+  var PX_PER_SEC = 28;
+  var lapWidth = track.scrollWidth / 2; // content is duplicated (html+html) for a seamless loop
+  var duration = Math.max(90, lapWidth / PX_PER_SEC);
+  track.style.animationDuration = duration + 's';
+  track.style.animationPlayState = 'running';
+}
+setInterval(function(){ loadNews().catch(function(e){ console.error('news poll failed', e); }); }, 5*60*1000);
 
 function tickClock(){
   var now = new Date();
   var hh=String(now.getHours()).padStart(2,'0'), mm=String(now.getMinutes()).padStart(2,'0'), ss=String(now.getSeconds()).padStart(2,'0');
   document.getElementById('zt-clock').textContent = hh+':'+mm+':'+ss;
+  updateMarketStatus();
+}
+
+// NYSE regular session: 09:30-16:00 America/New_York, Mon-Fri. Does not account for
+// exchange holidays (Thanksgiving, Christmas, etc.) -- those shift year to year and
+// would need a maintained calendar, so this is "weekday+hours" accurate, not holiday-aware.
+function nyseTimeParts(){
+  var fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York', hour12: false, weekday: 'short', hour: '2-digit', minute: '2-digit'
+  });
+  var parts = {};
+  fmt.formatToParts(new Date()).forEach(function(p){ parts[p.type] = p.value; });
+  return { wd: parts.weekday, mins: parseInt(parts.hour, 10) * 60 + parseInt(parts.minute, 10) };
+}
+function isMarketOpen(){
+  var t = nyseTimeParts();
+  if (t.wd === 'Sat' || t.wd === 'Sun') return false;
+  return t.mins >= 9 * 60 + 30 && t.mins < 16 * 60;
+}
+function updateMarketStatus(){
+  var el = document.getElementById('mkt-status');
+  var open = isMarketOpen();
+  el.textContent = open ? '● NYSE OPEN' : '● NYSE CLOSED';
+  el.className = 'MKT-PILL ' + (open ? 'open' : 'closed');
 }
 
 async function boot(){
@@ -1188,9 +1450,12 @@ async function boot(){
     await pollFeed();
   }catch(e){ console.error('initial data load failed', e); }
   try{ await loadWorld(); }catch(e){ console.error('initial world load failed', e); }
+  try{ await loadNews(); }catch(e){ console.error('initial news load failed', e); }
 
   renderUni();
   renderSidebar();
+  renderWatchlistSB();
+  renderAlertsSB();
   renderTickBar();
   tickClock();
   setInterval(tickClock, 1000);

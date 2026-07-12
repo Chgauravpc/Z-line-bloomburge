@@ -1,3 +1,5 @@
+from typing import Optional
+
 from pydantic import BaseModel
 
 
@@ -6,19 +8,19 @@ class UniverseItem(BaseModel):
     t: str
     n: str
     s: str
-    p: float | None = None
-    chg: float | None = None
-    mc: float | None = None
-    pe: float | None = None
-    div: float | None = None
-    hi52: float | None = None
-    lo52: float | None = None
-    beta: float | None = None
-    eps: float | None = None
-    epsE: float | None = None
-    rev: float | None = None
-    revE: float | None = None
-    eDate: str | None = None
+    p: Optional[float] = None
+    chg: Optional[float] = None
+    mc: Optional[float] = None
+    pe: Optional[float] = None
+    div: Optional[float] = None
+    hi52: Optional[float] = None
+    lo52: Optional[float] = None
+    beta: Optional[float] = None
+    eps: Optional[float] = None
+    epsE: Optional[float] = None
+    rev: Optional[float] = None
+    revE: Optional[float] = None
+    eDate: Optional[str] = None
     eDatePast: bool = False
 
 
@@ -44,7 +46,7 @@ class HistoryPoint(BaseModel):
 class HistoryResponse(BaseModel):
     ticker: str
     period: str
-    fallback: str | None = None
+    fallback: Optional[str] = None
     points: list[HistoryPoint]
 
 
@@ -55,7 +57,7 @@ class WorldRow(BaseModel):
 
 
 class WorldResponse(BaseModel):
-    asOf: str | None = None
+    asOf: Optional[str] = None
     idx: list[WorldRow]
     fx: list[WorldRow]
     cmd: list[WorldRow]
@@ -64,7 +66,7 @@ class WorldResponse(BaseModel):
 
 class YieldPoint(BaseModel):
     t: str
-    r: float | None
+    r: Optional[float]
     stale: bool
 
 
@@ -75,27 +77,13 @@ class MacroTile(BaseModel):
 
 
 class EconResponse(BaseModel):
-    asOf: str | None = None
+    asOf: Optional[str] = None
     yields: list[YieldPoint]
     macros: list[MacroTile]
 
 
 class NewsItem(BaseModel):
-    id: str
     title: str
-    summary: str | None = None
-    link: str | None = None
+    url: str
     source: str
-    pubDate: str | None = None
-    tickers: list[str] = []
-    tagTicker: str | None = None
-    tagName: str | None = None
-    tagChg: float | None = None
-
-
-class AlertItem(BaseModel):
-    t: str
-    n: str
-    s: str
-    p: float | None = None
-    chg: float
+    pubDate: Optional[str] = None

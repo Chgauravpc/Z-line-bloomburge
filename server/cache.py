@@ -3,7 +3,7 @@ request handlers only read, so a plain dict is safe under FastAPI's single-event
 """
 
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
 
 class TTLCache:
@@ -18,10 +18,10 @@ class TTLCache:
         self._data[key] = value
         self._updated_at[key] = datetime.now(timezone.utc)
 
-    def updated_at(self, key: str) -> datetime | None:
+    def updated_at(self, key: str) -> Optional[datetime]:
         return self._updated_at.get(key)
 
-    def age_seconds(self, key: str) -> float | None:
+    def age_seconds(self, key: str) -> Optional[float]:
         ts = self._updated_at.get(key)
         if ts is None:
             return None

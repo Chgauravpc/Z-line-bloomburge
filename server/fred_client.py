@@ -7,6 +7,7 @@ import csv
 import io
 import logging
 from datetime import date, datetime, timedelta
+from typing import Optional
 
 import requests
 
@@ -36,7 +37,7 @@ def _fetch_series(series_id: str) -> list[tuple[date, float]]:
     return out
 
 
-def fetch_latest(series_id: str) -> float | None:
+def fetch_latest(series_id: str) -> Optional[float]:
     """Most recent non-missing observation."""
     try:
         series = _fetch_series(series_id)
@@ -48,7 +49,7 @@ def fetch_latest(series_id: str) -> float | None:
     return series[-1][1]
 
 
-def fetch_latest_yoy_pct(series_id: str) -> float | None:
+def fetch_latest_yoy_pct(series_id: str) -> Optional[float]:
     """YoY % change for an index-level series (e.g. PCEPI), using the observation
     closest to (but not after) one year before the latest date."""
     try:

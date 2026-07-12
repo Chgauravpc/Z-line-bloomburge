@@ -5,10 +5,12 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from server import config, fred_client, news_client, yf_client
 from server.cache import cache
-from server.routers import econ, feed, history, news, universe, world
+from server.db import init_db
+from server.routers import auth, econ, feed, history, keys, messages, news, universe, world
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -17,7 +19,13 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 async def refresh_quotes():
-    quotes = await asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS)
+    # yf.download's own per-request timeout doesn't bound its internal retry/backoff
+    # under threads=True, so a rate-limited Yahoo can wedge this well past that -- cap
+    # the whole cycle so a bad fetch just gets skipped (stale cache kept) instead of
+    # blocking every future refresh forever.
+    quotes = await asyncio.wait_for(
+        asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS), timeout=45,
+    )
     if quotes:
         cache.set("quotes", quotes)
 
@@ -80,16 +88,10 @@ async def refresh_econ():
         cache.set("macro:2/10 SPREAD", (y10 - y2) * 100)
 
 
-async def refresh_ticker_news():
-    result = []
-    for t in config.TICKERS:
-        result.extend(await asyncio.to_thread(news_client.fetch_ticker_news, t))
-    cache.set("news:ticker", result)
-
-
-async def refresh_wire_news():
-    items = await asyncio.to_thread(news_client.fetch_all_wire, config.WIRE_FEEDS)
-    cache.set("news:wire", items)
+async def refresh_news():
+    headlines = await asyncio.to_thread(news_client.fetch_headlines, config.NEWS_RSS_FEEDS)
+    if headlines:
+        cache.set("news", headlines)
 
 
 BACKGROUND_TASKS = [
@@ -98,8 +100,7 @@ BACKGROUND_TASKS = [
     ("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings),
     ("world", config.WORLD_REFRESH_SEC, refresh_world),
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
-    ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
-    ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
+    ("news", config.NEWS_REFRESH_SEC, refresh_news),
 ]
 
 
@@ -115,6 +116,7 @@ async def _loop(name, interval, fn):
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    init_db()
     tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
     log.info("started %d background refresh loops", len(tasks))
     yield
@@ -131,6 +133,11 @@ app.include_router(history.router)
 app.include_router(world.router)
 app.include_router(econ.router)
 app.include_router(news.router)
+app.include_router(auth.router)
+app.include_router(keys.router)
+app.include_router(messages.router)
+
+app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 
 
 @app.get("/", include_in_schema=False)

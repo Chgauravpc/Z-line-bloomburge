@@ -1,5 +1,6 @@
 import asyncio
 from datetime import timezone
+from typing import Optional
 
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
@@ -12,7 +13,7 @@ from server.models import HistoryPoint, HistoryResponse
 router = APIRouter()
 
 
-async def _load(ticker: str, period: str, fallback: str | None = None) -> HistoryResponse:
+async def _load(ticker: str, period: str, fallback: Optional[str] = None) -> HistoryResponse:
     yf_period, yf_interval = PERIOD_MAP[period]
     df = await asyncio.to_thread(yf_client.fetch_history, ticker, yf_period, yf_interval)
 
