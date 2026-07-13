@@ -88,10 +88,16 @@ async def refresh_econ():
         cache.set("macro:2/10 SPREAD", (y10 - y2) * 100)
 
 
-async def refresh_news():
-    headlines = await asyncio.to_thread(news_client.fetch_headlines, config.NEWS_RSS_FEEDS)
-    if headlines:
-        cache.set("news", headlines)
+async def refresh_ticker_news():
+    result = []
+    for t in config.TICKERS:
+        result.extend(await asyncio.to_thread(news_client.fetch_ticker_news, t))
+    cache.set("news:ticker", result)
+
+
+async def refresh_wire_news():
+    items = await asyncio.to_thread(news_client.fetch_all_wire, config.WIRE_FEEDS)
+    cache.set("news:wire", items)
 
 
 BACKGROUND_TASKS = [
@@ -100,7 +106,8 @@ BACKGROUND_TASKS = [
     ("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings),
     ("world", config.WORLD_REFRESH_SEC, refresh_world),
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
-    ("news", config.NEWS_REFRESH_SEC, refresh_news),
+    ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
+    ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
 ]
 
 

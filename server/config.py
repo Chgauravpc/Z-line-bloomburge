@@ -1,8 +1,13 @@
 """Static configuration: ticker universe, period mapping, FRED series, refresh intervals.
 
-The 100-company universe (rank, symbol, name, sector) is moved here from index.html's
+The company universe (rank, symbol, name, sector) is moved here from index.html's
 old RAW_UNIVERSE array -- sector/rank aren't standardized fields yfinance exposes
 reliably for all names, so we keep our own mapping and merge in live data by ticker.
+
+The first 100 entries are a hand-curated "megacap" set kept in a fixed display order;
+entries 101+ are the rest of the current S&P 500 (sourced from Wikipedia's constituent
+table, deduped against the curated set, sector-mapped onto our 7-color taxonomy, and
+alphabetized) so the universe covers virtually the whole index rather than a fixed 100.
 """
 
 # (rank, symbol, name, sector)
@@ -40,7 +45,145 @@ UNIVERSE = [
     (91, 'CEG', 'Constellation Enrg', 'Energy'), (92, 'MDLZ', 'Mondelez Intl', 'Consumer'), (93, 'SPCE', 'Virgin Galactic', 'Consumer'),
     (94, 'RIVN', 'Rivian Auto', 'Consumer'), (95, 'NIO', 'NIO Inc', 'Consumer'), (96, 'LCID', 'Lucid Group', 'Consumer'),
     (97, 'RBLX', 'Roblox Corp', 'Consumer'), (98, 'OKTA', 'Okta Inc', 'Tech'), (99, 'MPWR', 'Monolithic Power', 'Tech'),
-    (100, 'PSA', 'Public Storage', 'Finance'),
+    (100, 'PSA', 'Public Storage', 'Finance'), (101, 'A', 'Agilent Technologies', 'Health'), (102, 'ABT', 'Abbott Laboratories', 'Health'),
+    (103, 'ACGL', 'Arch Capital Group', 'Finance'), (104, 'ACN', 'Accenture', 'Tech'), (105, 'ADBE', 'Adobe Inc.', 'Tech'),
+    (106, 'ADM', 'Archer Daniels Midland', 'Consumer'), (107, 'ADP', 'Automatic Data Processing', 'Indust'), (108, 'ADSK', 'Autodesk', 'Tech'),
+    (109, 'AEE', 'Ameren', 'Energy'), (110, 'AEP', 'American Electric Power', 'Energy'), (111, 'AES', 'AES Corporation', 'Energy'),
+    (112, 'AFL', 'Aflac', 'Finance'), (113, 'AIG', 'American International Group', 'Finance'), (114, 'AIZ', 'Assurant', 'Finance'),
+    (115, 'AJG', 'Arthur J. Gallagher & Co.', 'Finance'), (116, 'AKAM', 'Akamai Technologies', 'Tech'), (117, 'ALB', 'Albemarle Corporation', 'Indust'),
+    (118, 'ALGN', 'Align Technology', 'Health'), (119, 'ALL', 'Allstate', 'Finance'), (120, 'ALLE', 'Allegion', 'Indust'),
+    (121, 'AMCR', 'Amcor', 'Indust'), (122, 'AME', 'Ametek', 'Indust'), (123, 'AMP', 'Ameriprise Financial', 'Finance'),
+    (124, 'AMT', 'American Tower', 'Finance'), (125, 'ANET', 'Arista Networks', 'Tech'), (126, 'AON', 'Aon plc', 'Finance'),
+    (127, 'AOS', 'A. O. Smith', 'Indust'), (128, 'APA', 'APA Corporation', 'Energy'), (129, 'APD', 'Air Products', 'Indust'),
+    (130, 'APH', 'Amphenol', 'Tech'), (131, 'APO', 'Apollo Global Management', 'Finance'), (132, 'APP', 'AppLovin', 'Tech'),
+    (133, 'APTV', 'Aptiv', 'Consumer'), (134, 'ARE', 'Alexandria Real Estate Equities', 'Finance'), (135, 'ARES', 'Ares Management', 'Finance'),
+    (136, 'ATO', 'Atmos Energy', 'Energy'), (137, 'AVB', 'AvalonBay Communities', 'Finance'), (138, 'AVY', 'Avery Dennison', 'Indust'),
+    (139, 'AWK', 'American Water Works', 'Energy'), (140, 'AXON', 'Axon Enterprise', 'Indust'), (141, 'AXP', 'American Express', 'Finance'),
+    (142, 'AZO', 'AutoZone', 'Consumer'), (143, 'BALL', 'Ball Corporation', 'Indust'), (144, 'BAX', 'Baxter International', 'Health'),
+    (145, 'BBY', 'Best Buy', 'Consumer'), (146, 'BDX', 'Becton Dickinson', 'Health'), (147, 'BEN', 'Franklin Resources', 'Finance'),
+    (148, 'BF-B', 'Brown–Forman', 'Consumer'), (149, 'BG', 'Bunge Global', 'Consumer'), (150, 'BIIB', 'Biogen', 'Health'),
+    (151, 'BKR', 'Baker Hughes', 'Energy'), (152, 'BLDR', 'Builders FirstSource', 'Indust'), (153, 'BLK', 'BlackRock', 'Finance'),
+    (154, 'BNY', 'BNY Mellon', 'Finance'), (155, 'BR', 'Broadridge Financial Solutions', 'Indust'), (156, 'BRK-B', 'Berkshire Hathaway', 'Finance'),
+    (157, 'BRO', 'Brown & Brown', 'Finance'), (158, 'BSX', 'Boston Scientific', 'Health'), (159, 'BXP', 'BXP, Inc.', 'Finance'),
+    (160, 'CAH', 'Cardinal Health', 'Health'), (161, 'CARR', 'Carrier Global', 'Indust'), (162, 'CASY', "Casey's", 'Consumer'),
+    (163, 'CB', 'Chubb Limited', 'Finance'), (164, 'CBOE', 'Cboe Global Markets', 'Finance'), (165, 'CBRE', 'CBRE Group', 'Finance'),
+    (166, 'CCI', 'Crown Castle', 'Finance'), (167, 'CCL', 'Carnival Corporation', 'Consumer'), (168, 'CDNS', 'Cadence Design Systems', 'Tech'),
+    (169, 'CDW', 'CDW Corporation', 'Tech'), (170, 'CF', 'CF Industries', 'Indust'), (171, 'CFG', 'Citizens Financial Group', 'Finance'),
+    (172, 'CHD', 'Church & Dwight', 'Consumer'), (173, 'CHRW', 'C.H. Robinson', 'Indust'), (174, 'CHTR', 'Charter Communications', 'Comm'),
+    (175, 'CIEN', 'Ciena', 'Tech'), (176, 'CINF', 'Cincinnati Financial', 'Finance'), (177, 'CL', 'Colgate-Palmolive', 'Consumer'),
+    (178, 'CLX', 'Clorox', 'Consumer'), (179, 'CMG', 'Chipotle Mexican Grill', 'Consumer'), (180, 'CMI', 'Cummins', 'Indust'),
+    (181, 'CMS', 'CMS Energy', 'Energy'), (182, 'CNC', 'Centene Corporation', 'Health'), (183, 'CNP', 'CenterPoint Energy', 'Energy'),
+    (184, 'COF', 'Capital One', 'Finance'), (185, 'COHR', 'Coherent Corp.', 'Tech'), (186, 'COO', 'Cooper Companies (The)', 'Health'),
+    (187, 'COP', 'ConocoPhillips', 'Energy'), (188, 'COR', 'Cencora', 'Health'), (189, 'CPAY', 'Corpay', 'Finance'),
+    (190, 'CPRT', 'Copart', 'Indust'), (191, 'CPT', 'Camden Property Trust', 'Finance'), (192, 'CRH', 'CRH plc', 'Indust'),
+    (193, 'CRL', 'Charles River Laboratories', 'Health'), (194, 'CSGP', 'CoStar Group', 'Finance'), (195, 'CSX', 'CSX Corporation', 'Indust'),
+    (196, 'CTAS', 'Cintas', 'Indust'), (197, 'CTSH', 'Cognizant', 'Tech'), (198, 'CTVA', 'Corteva', 'Indust'),
+    (199, 'CVNA', 'Carvana', 'Consumer'), (200, 'CVS', 'CVS Health', 'Health'), (201, 'D', 'Dominion Energy', 'Energy'),
+    (202, 'DAL', 'Delta Air Lines', 'Indust'), (203, 'DASH', 'DoorDash', 'Consumer'), (204, 'DD', 'DuPont', 'Indust'),
+    (205, 'DECK', 'Deckers Brands', 'Consumer'), (206, 'DELL', 'Dell Technologies', 'Tech'), (207, 'DG', 'Dollar General', 'Consumer'),
+    (208, 'DGX', 'Quest Diagnostics', 'Health'), (209, 'DHI', 'D. R. Horton', 'Consumer'), (210, 'DLR', 'Digital Realty', 'Finance'),
+    (211, 'DLTR', 'Dollar Tree', 'Consumer'), (212, 'DOC', 'Healthpeak Properties', 'Finance'), (213, 'DOV', 'Dover Corporation', 'Indust'),
+    (214, 'DOW', 'Dow Inc.', 'Indust'), (215, 'DPZ', "Domino's", 'Consumer'), (216, 'DRI', 'Darden Restaurants', 'Consumer'),
+    (217, 'DTE', 'DTE Energy', 'Energy'), (218, 'DUK', 'Duke Energy', 'Energy'), (219, 'DVA', 'DaVita', 'Health'),
+    (220, 'DVN', 'Devon Energy', 'Energy'), (221, 'DXCM', 'Dexcom', 'Health'), (222, 'EA', 'Electronic Arts', 'Comm'),
+    (223, 'EBAY', 'eBay Inc.', 'Consumer'), (224, 'ECHO', 'EchoStar', 'Comm'), (225, 'ECL', 'Ecolab', 'Indust'),
+    (226, 'ED', 'Consolidated Edison', 'Energy'), (227, 'EFX', 'Equifax', 'Indust'), (228, 'EG', 'Everest Group', 'Finance'),
+    (229, 'EIX', 'Edison International', 'Energy'), (230, 'EL', 'Estée Lauder Companies (The)', 'Consumer'), (231, 'ELV', 'Elevance Health', 'Health'),
+    (232, 'EME', 'Emcor', 'Indust'), (233, 'EMR', 'Emerson Electric', 'Indust'), (234, 'EOG', 'EOG Resources', 'Energy'),
+    (235, 'EQR', 'Equity Residential', 'Finance'), (236, 'EQT', 'EQT Corporation', 'Energy'), (237, 'ERIE', 'Erie Indemnity', 'Finance'),
+    (238, 'ES', 'Eversource Energy', 'Energy'), (239, 'ESS', 'Essex Property Trust', 'Finance'), (240, 'ETN', 'Eaton Corporation', 'Indust'),
+    (241, 'ETR', 'Entergy', 'Energy'), (242, 'EVRG', 'Evergy', 'Energy'), (243, 'EW', 'Edwards Lifesciences', 'Health'),
+    (244, 'EXC', 'Exelon', 'Energy'), (245, 'EXE', 'Expand Energy', 'Energy'), (246, 'EXPD', 'Expeditors International', 'Indust'),
+    (247, 'EXPE', 'Expedia Group', 'Consumer'), (248, 'EXR', 'Extra Space Storage', 'Finance'), (249, 'FANG', 'Diamondback Energy', 'Energy'),
+    (250, 'FAST', 'Fastenal', 'Indust'), (251, 'FCX', 'Freeport-McMoRan', 'Indust'), (252, 'FDS', 'FactSet', 'Finance'),
+    (253, 'FDX', 'FedEx', 'Indust'), (254, 'FDXF', 'FedEx Freight', 'Indust'), (255, 'FE', 'FirstEnergy', 'Energy'),
+    (256, 'FFIV', 'F5, Inc.', 'Tech'), (257, 'FICO', 'Fair Isaac', 'Tech'), (258, 'FIS', 'Fidelity National Information Services', 'Finance'),
+    (259, 'FISV', 'Fiserv', 'Finance'), (260, 'FITB', 'Fifth Third Bancorp', 'Finance'), (261, 'FIX', 'Comfort Systems USA', 'Indust'),
+    (262, 'FLEX', 'Flex Ltd.', 'Tech'), (263, 'FOX', 'Fox Corporation (Class B)', 'Comm'), (264, 'FOXA', 'Fox Corporation (Class A)', 'Comm'),
+    (265, 'FRT', 'Federal Realty Investment Trust', 'Finance'), (266, 'FSLR', 'First Solar', 'Tech'), (267, 'FTNT', 'Fortinet', 'Tech'),
+    (268, 'FTV', 'Fortive', 'Indust'), (269, 'GD', 'General Dynamics', 'Indust'), (270, 'GDDY', 'GoDaddy', 'Tech'),
+    (271, 'GEHC', 'GE HealthCare', 'Health'), (272, 'GEN', 'Gen Digital', 'Tech'), (273, 'GEV', 'GE Vernova', 'Indust'),
+    (274, 'GIS', 'General Mills', 'Consumer'), (275, 'GL', 'Globe Life', 'Finance'), (276, 'GLW', 'Corning Inc.', 'Tech'),
+    (277, 'GNRC', 'Generac', 'Indust'), (278, 'GOOG', 'Alphabet Inc. (Class C)', 'Comm'), (279, 'GPC', 'Genuine Parts Company', 'Consumer'),
+    (280, 'GPN', 'Global Payments', 'Finance'), (281, 'GRMN', 'Garmin', 'Consumer'), (282, 'GWW', 'W. W. Grainger', 'Indust'),
+    (283, 'HAL', 'Halliburton', 'Energy'), (284, 'HAS', 'Hasbro', 'Consumer'), (285, 'HBAN', 'Huntington Bancshares', 'Finance'),
+    (286, 'HCA', 'HCA Healthcare', 'Health'), (287, 'HD', 'Home Depot (The)', 'Consumer'), (288, 'HIG', 'Hartford (The)', 'Finance'),
+    (289, 'HII', 'Huntington Ingalls Industries', 'Indust'), (290, 'HLT', 'Hilton Worldwide', 'Consumer'), (291, 'HONA', 'Honeywell Aerospace', 'Indust'),
+    (292, 'HOOD', 'Robinhood Markets', 'Finance'), (293, 'HPE', 'Hewlett Packard Enterprise', 'Tech'), (294, 'HPQ', 'HP Inc.', 'Tech'),
+    (295, 'HRL', 'Hormel Foods', 'Consumer'), (296, 'HSIC', 'Henry Schein', 'Health'), (297, 'HST', 'Host Hotels & Resorts', 'Finance'),
+    (298, 'HSY', 'Hershey Company (The)', 'Consumer'), (299, 'HUBB', 'Hubbell Incorporated', 'Indust'), (300, 'HUM', 'Humana', 'Health'),
+    (301, 'HWM', 'Howmet Aerospace', 'Indust'), (302, 'IBKR', 'Interactive Brokers', 'Finance'), (303, 'ICE', 'Intercontinental Exchange', 'Finance'),
+    (304, 'IDXX', 'Idexx Laboratories', 'Health'), (305, 'IEX', 'IDEX Corporation', 'Indust'), (306, 'IFF', 'International Flavors & Fragrances', 'Indust'),
+    (307, 'INCY', 'Incyte', 'Health'), (308, 'INTU', 'Intuit', 'Tech'), (309, 'INVH', 'Invitation Homes', 'Finance'),
+    (310, 'IP', 'International Paper', 'Indust'), (311, 'IQV', 'IQVIA', 'Health'), (312, 'IR', 'Ingersoll Rand', 'Indust'),
+    (313, 'IRM', 'Iron Mountain', 'Finance'), (314, 'IT', 'Gartner', 'Tech'), (315, 'ITW', 'Illinois Tool Works', 'Indust'),
+    (316, 'IVZ', 'Invesco', 'Finance'), (317, 'J', 'Jacobs Solutions', 'Indust'), (318, 'JBHT', 'J.B. Hunt', 'Indust'),
+    (319, 'JBL', 'Jabil', 'Tech'), (320, 'JCI', 'Johnson Controls', 'Indust'), (321, 'JKHY', 'Jack Henry & Associates', 'Finance'),
+    (322, 'KDP', 'Keurig Dr Pepper', 'Consumer'), (323, 'KEY', 'KeyCorp', 'Finance'), (324, 'KEYS', 'Keysight Technologies', 'Tech'),
+    (325, 'KHC', 'Kraft Heinz', 'Consumer'), (326, 'KIM', 'Kimco Realty', 'Finance'), (327, 'KKR', 'KKR & Co.', 'Finance'),
+    (328, 'KLAC', 'KLA Corporation', 'Tech'), (329, 'KMB', 'Kimberly-Clark', 'Consumer'), (330, 'KMI', 'Kinder Morgan', 'Energy'),
+    (331, 'KR', 'Kroger', 'Consumer'), (332, 'KVUE', 'Kenvue', 'Consumer'), (333, 'L', 'Loews Corporation', 'Finance'),
+    (334, 'LDOS', 'Leidos', 'Indust'), (335, 'LEN', 'Lennar', 'Consumer'), (336, 'LH', 'Labcorp', 'Health'),
+    (337, 'LHX', 'L3Harris', 'Indust'), (338, 'LII', 'Lennox International', 'Indust'), (339, 'LIN', 'Linde plc', 'Indust'),
+    (340, 'LITE', 'Lumentum', 'Tech'), (341, 'LMT', 'Lockheed Martin', 'Indust'), (342, 'LNT', 'Alliant Energy', 'Energy'),
+    (343, 'LOW', "Lowe's", 'Consumer'), (344, 'LULU', 'Lululemon Athletica', 'Consumer'), (345, 'LUV', 'Southwest Airlines', 'Indust'),
+    (346, 'LVS', 'Las Vegas Sands', 'Consumer'), (347, 'LYB', 'LyondellBasell', 'Indust'), (348, 'LYV', 'Live Nation Entertainment', 'Comm'),
+    (349, 'MAA', 'Mid-America Apartment Communities', 'Finance'), (350, 'MAR', 'Marriott International', 'Consumer'), (351, 'MAS', 'Masco', 'Indust'),
+    (352, 'MCD', "McDonald's", 'Consumer'), (353, 'MCHP', 'Microchip Technology', 'Tech'), (354, 'MCK', 'McKesson Corporation', 'Health'),
+    (355, 'MDT', 'Medtronic', 'Health'), (356, 'MET', 'MetLife', 'Finance'), (357, 'MGM', 'MGM Resorts', 'Consumer'),
+    (358, 'MKC', 'McCormick & Company', 'Consumer'), (359, 'MLM', 'Martin Marietta Materials', 'Indust'), (360, 'MNST', 'Monster Beverage', 'Consumer'),
+    (361, 'MOS', 'Mosaic Company (The)', 'Indust'), (362, 'MPC', 'Marathon Petroleum', 'Energy'), (363, 'MRNA', 'Moderna', 'Health'),
+    (364, 'MRSH', 'Marsh McLennan', 'Finance'), (365, 'MRVL', 'Marvell Technology', 'Tech'), (366, 'MSCI', 'MSCI Inc.', 'Finance'),
+    (367, 'MSI', 'Motorola Solutions', 'Tech'), (368, 'MTB', 'M&T Bank', 'Finance'), (369, 'MTD', 'Mettler Toledo', 'Health'),
+    (370, 'MU', 'Micron Technology', 'Tech'), (371, 'NCLH', 'Norwegian Cruise Line Holdings', 'Consumer'), (372, 'NDAQ', 'Nasdaq, Inc.', 'Finance'),
+    (373, 'NDSN', 'Nordson Corporation', 'Indust'), (374, 'NEM', 'Newmont', 'Indust'), (375, 'NI', 'NiSource', 'Energy'),
+    (376, 'NKE', 'Nike, Inc.', 'Consumer'), (377, 'NOC', 'Northrop Grumman', 'Indust'), (378, 'NRG', 'NRG Energy', 'Energy'),
+    (379, 'NSC', 'Norfolk Southern', 'Indust'), (380, 'NTAP', 'NetApp', 'Tech'), (381, 'NTRS', 'Northern Trust', 'Finance'),
+    (382, 'NUE', 'Nucor', 'Indust'), (383, 'NVR', 'NVR, Inc.', 'Consumer'), (384, 'NWS', 'News Corp (Class B)', 'Comm'),
+    (385, 'NWSA', 'News Corp (Class A)', 'Comm'), (386, 'NXPI', 'NXP Semiconductors', 'Tech'), (387, 'O', 'Realty Income', 'Finance'),
+    (388, 'ODFL', 'Old Dominion', 'Indust'), (389, 'OKE', 'Oneok', 'Energy'), (390, 'OMC', 'Omnicom Group', 'Comm'),
+    (391, 'ON', 'ON Semiconductor', 'Tech'), (392, 'ORLY', 'O’Reilly Automotive', 'Consumer'), (393, 'OTIS', 'Otis Worldwide', 'Indust'),
+    (394, 'OXY', 'Occidental Petroleum', 'Energy'), (395, 'PAYX', 'Paychex', 'Indust'), (396, 'PCAR', 'Paccar', 'Indust'),
+    (397, 'PCG', 'PG&E Corporation', 'Energy'), (398, 'PEG', 'Public Service Enterprise Group', 'Energy'), (399, 'PFG', 'Principal Financial Group', 'Finance'),
+    (400, 'PG', 'Procter & Gamble', 'Consumer'), (401, 'PGR', 'Progressive Corporation', 'Finance'), (402, 'PH', 'Parker Hannifin', 'Indust'),
+    (403, 'PHM', 'PulteGroup', 'Consumer'), (404, 'PKG', 'Packaging Corporation of America', 'Indust'), (405, 'PM', 'Philip Morris International', 'Consumer'),
+    (406, 'PNC', 'PNC Financial Services', 'Finance'), (407, 'PNR', 'Pentair', 'Indust'), (408, 'PNW', 'Pinnacle West Capital', 'Energy'),
+    (409, 'PODD', 'Insulet Corporation', 'Health'), (410, 'PPG', 'PPG Industries', 'Indust'), (411, 'PPL', 'PPL Corporation', 'Energy'),
+    (412, 'PRU', 'Prudential Financial', 'Finance'), (413, 'PSKY', 'Paramount Skydance Corporation', 'Comm'), (414, 'PSX', 'Phillips 66', 'Energy'),
+    (415, 'PTC', 'PTC Inc.', 'Tech'), (416, 'PWR', 'Quanta Services', 'Indust'), (417, 'Q', 'Qnity Electronics', 'Tech'),
+    (418, 'QCOM', 'Qualcomm', 'Tech'), (419, 'RCL', 'Royal Caribbean Group', 'Consumer'), (420, 'REG', 'Regency Centers', 'Finance'),
+    (421, 'RF', 'Regions Financial Corporation', 'Finance'), (422, 'RJF', 'Raymond James Financial', 'Finance'), (423, 'RL', 'Ralph Lauren Corporation', 'Consumer'),
+    (424, 'RMD', 'ResMed', 'Health'), (425, 'ROK', 'Rockwell Automation', 'Indust'), (426, 'ROL', 'Rollins, Inc.', 'Indust'),
+    (427, 'ROP', 'Roper Technologies', 'Tech'), (428, 'ROST', 'Ross Stores', 'Consumer'), (429, 'RSG', 'Republic Services', 'Indust'),
+    (430, 'RVTY', 'Revvity', 'Health'), (431, 'SBAC', 'SBA Communications', 'Finance'), (432, 'SBUX', 'Starbucks', 'Consumer'),
+    (433, 'SHW', 'Sherwin-Williams', 'Indust'), (434, 'SJM', 'J.M. Smucker Company (The)', 'Consumer'), (435, 'SLB', 'Schlumberger', 'Energy'),
+    (436, 'SNA', 'Snap-on', 'Indust'), (437, 'SNDK', 'Sandisk', 'Tech'), (438, 'SNPS', 'Synopsys', 'Tech'),
+    (439, 'SO', 'Southern Company', 'Energy'), (440, 'SOLV', 'Solventum', 'Health'), (441, 'SPG', 'Simon Property Group', 'Finance'),
+    (442, 'SRE', 'Sempra', 'Energy'), (443, 'STE', 'Steris', 'Health'), (444, 'STLD', 'Steel Dynamics', 'Indust'),
+    (445, 'STT', 'State Street Corporation', 'Finance'), (446, 'STX', 'Seagate Technology', 'Tech'), (447, 'STZ', 'Constellation Brands', 'Consumer'),
+    (448, 'SW', 'Smurfit Westrock', 'Indust'), (449, 'SWK', 'Stanley Black & Decker', 'Indust'), (450, 'SWKS', 'Skyworks Solutions', 'Tech'),
+    (451, 'SYF', 'Synchrony Financial', 'Finance'), (452, 'SYY', 'Sysco', 'Consumer'), (453, 'TAP', 'Molson Coors Beverage Company', 'Consumer'),
+    (454, 'TDG', 'TransDigm Group', 'Indust'), (455, 'TDY', 'Teledyne Technologies', 'Tech'), (456, 'TECH', 'Bio-Techne', 'Health'),
+    (457, 'TEL', 'TE Connectivity', 'Tech'), (458, 'TER', 'Teradyne', 'Tech'), (459, 'TFC', 'Truist Financial', 'Finance'),
+    (460, 'TGT', 'Target Corporation', 'Consumer'), (461, 'TJX', 'TJX Companies', 'Consumer'), (462, 'TKO', 'TKO Group Holdings', 'Comm'),
+    (463, 'TMUS', 'T-Mobile US', 'Comm'), (464, 'TPL', 'Texas Pacific Land Corporation', 'Energy'), (465, 'TPR', 'Tapestry, Inc.', 'Consumer'),
+    (466, 'TRGP', 'Targa Resources', 'Energy'), (467, 'TRMB', 'Trimble Inc.', 'Tech'), (468, 'TROW', 'T. Rowe Price', 'Finance'),
+    (469, 'TRV', 'Travelers Companies (The)', 'Finance'), (470, 'TSCO', 'Tractor Supply', 'Consumer'), (471, 'TSN', 'Tyson Foods', 'Consumer'),
+    (472, 'TT', 'Trane Technologies', 'Indust'), (473, 'TTD', 'Trade Desk (The)', 'Comm'), (474, 'TTWO', 'Take-Two Interactive', 'Comm'),
+    (475, 'TXT', 'Textron', 'Indust'), (476, 'TYL', 'Tyler Technologies', 'Tech'), (477, 'UAL', 'United Airlines Holdings', 'Indust'),
+    (478, 'UDR', 'UDR, Inc.', 'Finance'), (479, 'UHS', 'Universal Health Services', 'Health'), (480, 'ULTA', 'Ulta Beauty', 'Consumer'),
+    (481, 'UPS', 'United Parcel Service', 'Indust'), (482, 'URI', 'United Rentals', 'Indust'), (483, 'USB', 'U.S. Bancorp', 'Finance'),
+    (484, 'VEEV', 'Veeva Systems', 'Health'), (485, 'VICI', 'Vici Properties', 'Finance'), (486, 'VLO', 'Valero Energy', 'Energy'),
+    (487, 'VLTO', 'Veralto', 'Indust'), (488, 'VMC', 'Vulcan Materials Company', 'Indust'), (489, 'VRSK', 'Verisk Analytics', 'Indust'),
+    (490, 'VRSN', 'Verisign', 'Tech'), (491, 'VRT', 'Vertiv', 'Indust'), (492, 'VST', 'Vistra Corp.', 'Energy'),
+    (493, 'VTR', 'Ventas', 'Finance'), (494, 'VTRS', 'Viatris', 'Health'), (495, 'WAB', 'Wabtec', 'Indust'),
+    (496, 'WAT', 'Waters Corporation', 'Health'), (497, 'WBD', 'Warner Bros. Discovery', 'Comm'), (498, 'WDAY', 'Workday, Inc.', 'Tech'),
+    (499, 'WDC', 'Western Digital', 'Tech'), (500, 'WEC', 'WEC Energy Group', 'Energy'), (501, 'WELL', 'Welltower', 'Finance'),
+    (502, 'WM', 'Waste Management', 'Indust'), (503, 'WMB', 'Williams Companies', 'Energy'), (504, 'WRB', 'W. R. Berkley Corporation', 'Finance'),
+    (505, 'WSM', 'Williams-Sonoma, Inc.', 'Consumer'), (506, 'WST', 'West Pharmaceutical Services', 'Health'), (507, 'WTW', 'Willis Towers Watson', 'Finance'),
+    (508, 'WY', 'Weyerhaeuser', 'Finance'), (509, 'WYNN', 'Wynn Resorts', 'Consumer'), (510, 'XEL', 'Xcel Energy', 'Energy'),
+    (511, 'XYL', 'Xylem Inc.', 'Indust'), (512, 'YUM', 'Yum! Brands', 'Consumer'), (513, 'ZBH', 'Zimmer Biomet', 'Health'),
+    (514, 'ZBRA', 'Zebra Technologies', 'Tech'), (515, 'ZTS', 'Zoetis', 'Health'),
 ]
 
 TICKERS = [row[1] for row in UNIVERSE]
@@ -83,14 +226,6 @@ FRED_MACRO_SERIES = {
 DXY_YF_TICKER = 'DX-Y.NYB'
 VIX_YF_TICKER = '^VIX'
 
-# Free public RSS feeds (no API key). Any single feed dying just thins the wire,
-# handled per-feed in news_client.fetch_headlines.
-NEWS_RSS_FEEDS = [
-    ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),
-    ('CNBC Markets', 'https://www.cnbc.com/id/20910258/device/rss/rss.html'),
-    ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories'),
-]
-
 # Frontend period -> (yfinance period, yfinance interval)
 PERIOD_MAP = {
     '1D': ('1d', '5m'),
@@ -105,7 +240,11 @@ PERIOD_MAP = {
 }
 
 # Refresh intervals (seconds)
-QUOTES_REFRESH_SEC = 15
+# QUOTES_REFRESH_SEC is the sleep *between* cycles, not the cycle period -- a full bulk
+# download over the ~515-ticker universe takes ~60-70s on its own (measured), so the
+# effective feed cadence is closer to ~90-100s. That's still far fresher than the 30min
+# fundamentals cache, and honest given yfinance has no free real-time tier regardless.
+QUOTES_REFRESH_SEC = 30
 WORLD_REFRESH_SEC = 15
 FUNDAMENTALS_REFRESH_SEC = 30 * 60
 EARNINGS_REFRESH_SEC = 24 * 60 * 60
@@ -113,3 +252,20 @@ ECON_REFRESH_SEC = 60 * 60
 NEWS_REFRESH_SEC = 5 * 60
 
 HISTORY_CACHE_TTL_SEC = 60
+
+# News + alerts
+# NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
+# ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.
+NEWS_REFRESH_SEC = 10 * 60
+WIRE_REFRESH_SEC = 5 * 60      # broad market RSS wire -- a handful of feeds, fast
+NEWS_MAX_ITEMS = 200           # cap on merged/deduped feed returned per request
+ALERT_THRESHOLD_PCT = 3.0      # |day chg%| that surfaces a ticker as a price-move alert
+
+# Broad market wire -- free, no-key RSS feeds (verified live, standard RSS 2.0 structure)
+WIRE_FEEDS = [
+    ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),
+    ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories'),
+    ('CNBC', 'https://www.cnbc.com/id/100003114/device/rss/rss.html'),
+    ('Investing.com', 'https://www.investing.com/rss/news_25.rss'),
+    ('Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml'),
+]

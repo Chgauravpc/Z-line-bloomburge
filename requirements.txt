@@ -5,3 +5,4 @@ requests>=2.32
 pydantic>=2.9
 lxml>=5.3
 bcrypt>=4.0
+defusedxml>=0.7
