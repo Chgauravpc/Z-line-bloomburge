@@ -10,6 +10,20 @@ ZLCG Portal is a lightweight market terminal demo with a Vite frontend and a Fas
 - Storage: SQLite (`zlcg.db`, created automatically on first run) for accounts and encrypted messages
 - Messaging: end-to-end encrypted (Olm / Double Ratchet -- the same protocol lineage as Signal) via `@matrix-org/olm`, vendored into `static/vendor/`
 
+## Data Model
+
+The terminal ships with a curated equity universe in `server/config.py`:
+
+- The first 100 names are the fixed headline universe used by the terminal UI.
+- The remaining symbols extend coverage to the broader S&P 500-style universe.
+- Quote, fundamentals, earnings, world markets, and macro data are merged at runtime from the backend cache.
+
+## Refresh Cadence
+
+- Quotes refresh continuously in the background.
+- The quote loop waits 30 seconds between cycles, but the effective cadence is slower because the bulk download over the full universe takes time on top of the sleep interval.
+- Fundamentals and earnings refresh on longer intervals so the app stays responsive without unnecessary upstream traffic.
+
 ## Run locally
 
 1. Install Node.js dependencies (**required even to run the backend alone** -- `npm install` vendors the Olm encryption library's browser assets into `static/vendor/`, which the backend serves):

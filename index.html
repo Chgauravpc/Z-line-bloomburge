@@ -10,7 +10,7 @@
 </head>
 <body>
 <div id="zt-root">
-<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica with a 100-company universe, live simulated price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, and world markets, across 9 navigable tabs.</h2>
+<h2 class="zt-sr-only">ZLCG Capital Market Terminal — a Bloomberg Terminal replica covering most of the S&amp;P 500, with live price feed, portfolio &amp; risk analytics, sector heatmap, instant messaging, economic calendar with yield curve, earnings calendar, world markets, and a market news &amp; price-move alerts feed, across 10 navigable tabs.</h2>
 
 <div class="STICKYTOP">
 <div class="HDR">
@@ -32,6 +32,7 @@
   <div class="TAB" onclick="gp('econ')">7&middot;ECON</div>
   <div class="TAB" onclick="gp('earn')">8&middot;EARN</div>
   <div class="TAB" onclick="gp('world')">9&middot;WORLD</div>
+  <div class="TAB" onclick="gp('news')">10&middot;NEWS</div>
 </div>
 </div>
 
@@ -52,15 +53,25 @@
       <div class="det-toolbar">
         <button class="MB" id="mode-btn" onclick="toggleMode()">LINE</button>
         <div class="PB-row" id="period-row"></div>
+        <div class="ind-row">
+          <button class="PB ind-btn" data-ind="sma" onclick="toggleInd('sma')">SMA</button>
+          <button class="PB ind-btn" data-ind="ema" onclick="toggleInd('ema')">EMA</button>
+          <button class="PB ind-btn" data-ind="bb" onclick="toggleInd('bb')">BB</button>
+          <button class="PB ind-btn" data-ind="rsi" onclick="toggleInd('rsi')">RSI</button>
+          <button class="PB ind-btn" data-ind="macd" onclick="toggleInd('macd')">MACD</button>
+        </div>
       </div>
       <div class="det-body">
         <div class="det-stats" id="det-stats"></div>
         <div class="det-charts">
+          <div id="ind-legend" class="ind-legend"></div>
           <div style="position:relative;">
             <canvas id="dchart"></canvas>
             <div id="chart-tip" class="chart-tip"></div>
           </div>
           <canvas id="VCV"></canvas>
+          <canvas id="IND-RSI"></canvas>
+          <canvas id="IND-MACD"></canvas>
         </div>
       </div>
       <div class="det-depth">
@@ -151,6 +162,16 @@
       </div>
     </div>
 
+    <div class="PANEL" id="panel-news">
+      <div class="PTL">NEWS &amp; ALERTS <span class="sub">// market headlines + price-move alerts, tagged to your universe where matched</span></div>
+      <div class="news-alerts-wrap">
+        <div class="news-sub-head">PRICE-MOVE ALERTS <span class="sub" id="news-alert-thresh"></span></div>
+        <div class="news-alerts" id="news-alerts"></div>
+      </div>
+      <div class="news-sub-head">HEADLINES</div>
+      <div class="news-list" id="news-list"></div>
+    </div>
+
   </div>
 
   <div class="SIDEBAR">
@@ -169,7 +190,7 @@
 
 <div class="CMDBAR">
   <span class="cmd-prompt">bbg&gt;</span>
-  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | RISK | UNI"/>
+  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
   <span class="cmd-err" id="cmd-err"></span>
 </div>
 
@@ -183,6 +204,7 @@
   <button onclick="gp('earn')">F7 EARN</button>
   <button onclick="gp('world')">F8 WORLD</button>
   <button onclick="ldemo()">F9 DEMO</button>
+  <button onclick="gp('news')">F10 NEWS</button>
 </div>
 </div>
 
@@ -262,7 +284,12 @@
 #zt-root .det-charts{flex:1;min-width:0;}
 #zt-root #dchart{width:100%;height:260px;display:block;background:#000;border:1px solid #221500;}
 #zt-root #VCV{width:100%;height:50px;display:block;background:#000;border:1px solid #221500;border-top:none;}
+#zt-root #IND-RSI{width:100%;height:60px;display:none;background:#000;border:1px solid #221500;border-top:none;}
+#zt-root #IND-MACD{width:100%;height:60px;display:none;background:#000;border:1px solid #221500;border-top:none;}
 #zt-root .chart-tip{position:absolute;display:none;background:#0a0a0a;border:1px solid var(--amber);padding:4px 7px;font-size:10px;pointer-events:none;white-space:nowrap;z-index:5;}
+#zt-root .ind-row{display:flex;gap:3px;margin-left:10px;}
+#zt-root .ind-btn.on{background:#00ccff;color:#000;border-color:#00ccff;}
+#zt-root .ind-legend{font-size:9.5px;color:#aaa;margin:0 0 6px;display:flex;gap:14px;flex-wrap:wrap;min-height:12px;}
 
 #zt-root .det-depth{margin-top:14px;border-top:1px solid #402a00;padding-top:10px;}
 #zt-root .depth-hdr{color:var(--yellow);font-size:11px;font-weight:bold;margin-bottom:8px;}
@@ -329,8 +356,23 @@
 #zt-root .world-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;}
 #zt-root .world-head{color:var(--cyan);font-size:11px;margin-bottom:5px;border-bottom:1px solid #402a00;padding-bottom:4px;}
 
+#zt-root .news-sub-head{color:var(--cyan);font-size:11px;margin:14px 0 7px;border-bottom:1px solid #402a00;padding-bottom:4px;}
+#zt-root .news-alerts-wrap{margin-top:2px;}
+#zt-root .news-alerts{display:flex;flex-wrap:wrap;gap:7px;min-height:16px;}
+#zt-root .alert-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid #402a00;background:#0d0800;padding:4px 9px;font-size:11px;cursor:pointer;}
+#zt-root .alert-chip:hover{border-color:var(--amber);background:#1a0f00;}
+#zt-root .alert-chip .sym{color:var(--cyan);font-weight:bold;}
+#zt-root .news-empty{color:#666;font-size:11px;padding:4px 0;}
+#zt-root .news-list{max-height:520px;overflow:auto;border:1px solid #221500;}
+#zt-root .news-row{display:block;padding:9px 11px;border-bottom:1px solid #1a1a1a;text-decoration:none;color:inherit;cursor:pointer;}
+#zt-root .news-row:hover{background:#0d0800;}
+#zt-root .news-meta{display:flex;justify-content:space-between;gap:8px;font-size:9.5px;color:#777;margin-bottom:3px;}
+#zt-root .news-src{color:var(--amber-dim,#a85f00);letter-spacing:.03em;text-transform:uppercase;}
+#zt-root .news-title{font-size:12px;color:var(--ink,#e8dcc6);color:#ddd;line-height:1.4;}
+#zt-root .news-tag{display:inline-block;margin-left:8px;font-size:10px;padding:1px 6px;border:1px solid #333;white-space:nowrap;}
+
 #zt-root .TICKBAR{overflow:hidden;white-space:nowrap;height:24px;border-top:1px solid #402a00;border-bottom:1px solid #402a00;}
-#zt-root .TICKTRACK{display:inline-block;padding-left:100%;animation:ztscroll 85s linear infinite;}
+#zt-root .TICKTRACK{display:inline-block;padding-left:100%;animation:ztscroll 300s linear infinite;}
 @keyframes ztscroll{from{transform:translateX(0);}to{transform:translateX(-100%);}}
 #zt-root .tk-item{display:inline-block;padding:3px 14px;font-size:11px;border-right:1px solid #221500;}
 #zt-root .tk-item .s{color:#fff;font-weight:bold;margin-right:5px;}
@@ -392,7 +434,7 @@ async function fetchJSON(url, opts){
   return res.json();
 }
 
-// U/UT (100-company universe) and MKT (live price/bid/ask/vol) are populated from the
+// U/UT (S&P 500-scale universe) and MKT (live price/bid/ask/vol) are populated from the
 // backend (server/routers/universe.py, server/routers/feed.py) instead of generated here.
 var U = [], UT = {}, MKT = {};
 
@@ -404,6 +446,8 @@ async function loadUniverse(){
     UT[u.t] = u;
     if(!MKT[u.t]) MKT[u.t] = { sym:u.t, p:u.p, bid:u.p, ask:u.p, chg:u.chg, vol:0 };
   });
+  var ptl = document.querySelector('#panel-uni .PTL');
+  if(ptl) ptl.innerHTML = 'UNIVERSE &mdash; ' + U.length + ' COMPANIES <span class="sub">// click a row to open ticker detail</span>';
 }
 
 async function pollFeed(){
@@ -416,6 +460,7 @@ async function pollFeed(){
   if(document.getElementById('panel-det').classList.contains('on') && CS) renderDepth(CS);
   renderWatchlistSB();
   checkAlerts();
+  if(document.getElementById('panel-news').classList.contains('on')) loadAlerts().catch(function(e){ console.error('alerts poll failed', e); });
 }
 
 async function loadHistory(sym, period){
@@ -427,6 +472,104 @@ async function loadHistory(sym, period){
 
 var PERIODS = ['1D','5D','1M','3M','6M','YTD','1Y','5Y','MAX'];
 var CS=null, CP='1D', CMODE='LINE', wsOn=true, MCUR=null, PF=[], LAST_CHART=null;
+var IND = { sma:false, ema:false, bb:false, rsi:false, macd:false };
+
+function smaSeries(data, period){
+  var out = new Array(data.length).fill(null), sum = 0;
+  for(var i=0;i<data.length;i++){
+    sum += data[i].c;
+    if(i>=period) sum -= data[i-period].c;
+    if(i>=period-1) out[i] = sum/period;
+  }
+  return out;
+}
+function emaSeries(data, period){
+  var out = new Array(data.length).fill(null);
+  if(data.length < period) return out;
+  var k = 2/(period+1), sum = 0;
+  for(var i=0;i<period;i++) sum += data[i].c;
+  var prev = sum/period;
+  out[period-1] = prev;
+  for(var i=period;i<data.length;i++){ prev = data[i].c*k + prev*(1-k); out[i] = prev; }
+  return out;
+}
+function rsiSeries(data, period){
+  period = period||14;
+  var out = new Array(data.length).fill(null);
+  if(data.length <= period) return out;
+  var gains=0, losses=0;
+  for(var i=1;i<=period;i++){ var d=data[i].c-data[i-1].c; if(d>=0) gains+=d; else losses-=d; }
+  var avgGain=gains/period, avgLoss=losses/period;
+  out[period] = avgLoss===0?100:100-100/(1+avgGain/avgLoss);
+  for(var i=period+1;i<data.length;i++){
+    var d = data[i].c-data[i-1].c, g = d>0?d:0, l = d<0?-d:0;
+    avgGain = (avgGain*(period-1)+g)/period;
+    avgLoss = (avgLoss*(period-1)+l)/period;
+    out[i] = avgLoss===0?100:100-100/(1+avgGain/avgLoss);
+  }
+  return out;
+}
+function macdSeries(data, fast, slow, signal){
+  fast=fast||12; slow=slow||26; signal=signal||9;
+  var eFast = emaSeries(data, fast), eSlow = emaSeries(data, slow);
+  var macdLine = data.map(function(d,i){ return (eFast[i]!=null && eSlow[i]!=null) ? eFast[i]-eSlow[i] : null; });
+  var validIdx = []; macdLine.forEach(function(v,i){ if(v!=null) validIdx.push(i); });
+  var signalLine = new Array(data.length).fill(null);
+  if(validIdx.length >= signal){
+    var k = 2/(signal+1), sum = 0;
+    for(var j=0;j<signal;j++) sum += macdLine[validIdx[j]];
+    var prev = sum/signal;
+    signalLine[validIdx[signal-1]] = prev;
+    for(var j=signal;j<validIdx.length;j++){ prev = macdLine[validIdx[j]]*k + prev*(1-k); signalLine[validIdx[j]] = prev; }
+  }
+  var hist = data.map(function(d,i){ return (macdLine[i]!=null && signalLine[i]!=null) ? macdLine[i]-signalLine[i] : null; });
+  return {macd:macdLine, signal:signalLine, hist:hist};
+}
+function bbSeries(data, period, mult){
+  period=period||20; mult=mult||2;
+  var mid = smaSeries(data, period);
+  var upper = new Array(data.length).fill(null), lower = new Array(data.length).fill(null);
+  for(var i=0;i<data.length;i++){
+    if(mid[i]==null) continue;
+    var sumSq=0;
+    for(var j=i-period+1;j<=i;j++){ var d=data[j].c-mid[i]; sumSq+=d*d; }
+    var sd = Math.sqrt(sumSq/period);
+    upper[i] = mid[i]+mult*sd; lower[i] = mid[i]-mult*sd;
+  }
+  return {mid:mid, upper:upper, lower:lower};
+}
+function lastVal(arr){ if(!arr) return null; for(var i=arr.length-1;i>=0;i--){ if(arr[i]!=null) return arr[i]; } return null; }
+
+function toggleInd(name){
+  IND[name] = !IND[name];
+  var btn = document.querySelector('.ind-btn[data-ind="'+name+'"]');
+  if(btn) btn.classList.toggle('on', IND[name]);
+  document.getElementById('IND-RSI').style.display = IND.rsi ? 'block' : 'none';
+  document.getElementById('IND-MACD').style.display = IND.macd ? 'block' : 'none';
+  if(LAST_CHART) redrawChart();
+}
+window.toggleInd = toggleInd;
+
+function redrawChart(){
+  var data = LAST_CHART.data;
+  drawChart(data);
+  drawVolPanel(data);
+  if(IND.rsi) drawRSIPanel(data);
+  if(IND.macd) drawMACDPanel(data);
+  renderIndLegend();
+}
+
+function renderIndLegend(){
+  var el = document.getElementById('ind-legend');
+  if(!el) return;
+  var parts = [];
+  if(IND.sma && LAST_CHART.sma) parts.push('<span style="color:#ffcc00">SMA20 '+fnum(lastVal(LAST_CHART.sma.s20),2)+'</span><span style="color:#cc66ff">SMA50 '+fnum(lastVal(LAST_CHART.sma.s50),2)+'</span>');
+  if(IND.ema && LAST_CHART.ema) parts.push('<span style="color:#00ffcc">EMA12 '+fnum(lastVal(LAST_CHART.ema.e12),2)+'</span><span style="color:#ff66cc">EMA26 '+fnum(lastVal(LAST_CHART.ema.e26),2)+'</span>');
+  if(IND.bb && LAST_CHART.bb) parts.push('<span style="color:#00ccff">BB '+fnum(lastVal(LAST_CHART.bb.upper),2)+' / '+fnum(lastVal(LAST_CHART.bb.lower),2)+'</span>');
+  if(IND.rsi && LAST_CHART.rsi) parts.push('<span style="color:#00ccff">RSI(14) '+fnum(lastVal(LAST_CHART.rsi),1)+'</span>');
+  if(IND.macd && LAST_CHART.macd) parts.push('<span style="color:#00ccff">MACD '+fnum(lastVal(LAST_CHART.macd.macd),2)+'</span><span style="color:#ff8c00">SIG '+fnum(lastVal(LAST_CHART.macd.signal),2)+'</span>');
+  el.innerHTML = parts.join(' &nbsp; &nbsp; ');
+}
 
 // --- Watchlist: starred tickers, persisted client-side (no backend concept of "my list") ---
 var WATCHLIST = [];
@@ -502,10 +645,10 @@ function renderAlertsSB(){
 }
 
 function gp(name) {
-  ['uni','det','feed','risk','heat','msg','econ','earn','world']
+  ['uni','det','feed','risk','heat','msg','econ','earn','world','news']
     .forEach(p => { document.getElementById('panel-' + p).classList.toggle('on', p === name); });
   const tabs = document.querySelectorAll('#zt-root .TABS .TAB');
-  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8 };
+  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8, news:9 };
   tabs.forEach((t, i) => t.classList.toggle('on', i === idx[name]));
   if (name === 'feed') rf();
   if (name === 'heat') setTimeout(rhm, 60);
@@ -514,6 +657,11 @@ function gp(name) {
   if (name === 'econ') { renderEcon(); setTimeout(drawYC, 80); loadEcon().then(function(){ renderEcon(); drawYC(); }).catch(function(e){ console.error('econ load failed', e); }); }
   if (name === 'earn') renderEarn();
   if (name === 'world') { renderWorld(); loadWorld().catch(function(e){ console.error('world load failed', e); }); }
+  if (name === 'news') {
+    renderNews(); renderAlerts();
+    loadNews().catch(function(e){ console.error('news load failed', e); });
+    loadAlerts().catch(function(e){ console.error('alerts load failed', e); });
+  }
   if (name === 'det' && CS) setTimeout(() => dc2(CS, CP), 55);
 }
 window.gp = gp;
@@ -571,6 +719,9 @@ async function dc2(sym, period){
   if(!data.length) return;
   drawChart(data);
   drawVolPanel(data);
+  if(IND.rsi) drawRSIPanel(data);
+  if(IND.macd) drawMACDPanel(data);
+  renderIndLegend();
   renderDetStats(stock, data);
 }
 
@@ -644,18 +795,47 @@ function drawChart(data){
   ctx.clearRect(0,0,W,H);
   const PD = { l: 6*dpr, r: 56*dpr, t: 15*dpr, b: 30*dpr };
   const PW = W-PD.l-PD.r, PH = H-PD.t-PD.b;
-  const mn = Math.min.apply(null,data.map(function(d){return d.l;}));
-  const mx = Math.max.apply(null,data.map(function(d){return d.h;}));
+
+  var sma = IND.sma ? {s20:smaSeries(data,20), s50:smaSeries(data,50)} : null;
+  var ema = IND.ema ? {e12:emaSeries(data,12), e26:emaSeries(data,26)} : null;
+  var bb = IND.bb ? bbSeries(data,20,2) : null;
+  LAST_CHART.sma=sma; LAST_CHART.ema=ema; LAST_CHART.bb=bb;
+
+  var mn = Math.min.apply(null,data.map(function(d){return d.l;}));
+  var mx = Math.max.apply(null,data.map(function(d){return d.h;}));
+  [sma&&sma.s20, sma&&sma.s50, ema&&ema.e12, ema&&ema.e26, bb&&bb.upper, bb&&bb.lower].forEach(function(arr){
+    if(!arr) return;
+    arr.forEach(function(v){ if(v!=null){ if(v<mn) mn=v; if(v>mx) mx=v; } });
+  });
   const rng = (mx-mn)||1;
   const tx = i => PD.l + PW * (i / (data.length - 1 || 1));
   const ty = v => PD.t + PH * (1 - (v - mn) / rng);
   LAST_CHART.tx=tx; LAST_CHART.ty=ty; LAST_CHART.PD=PD; LAST_CHART.mn=mn; LAST_CHART.mx=mx;
+
+  function seriesLine(arr, color){
+    if(!arr) return;
+    ctx.strokeStyle=color; ctx.lineWidth=1.3*dpr; ctx.beginPath();
+    var started=false;
+    data.forEach(function(d,i){ if(arr[i]==null) return; var x=tx(i), y=ty(arr[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
+    ctx.stroke();
+  }
 
   ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=1; ctx.font=(10*dpr)+'px Courier New'; ctx.textAlign='left';
   for(var g=0; g<=4; g++){
     var y = PD.t + PH*g/4;
     ctx.beginPath(); ctx.moveTo(PD.l,y); ctx.lineTo(PD.l+PW,y); ctx.stroke();
     ctx.fillStyle='#00ccff'; ctx.fillText((mx-rng*g/4).toFixed(2), PD.l+PW+6*dpr, y+4*dpr);
+  }
+
+  if(bb){
+    ctx.beginPath();
+    var started=false;
+    data.forEach(function(d,i){ if(bb.upper[i]==null) return; var x=tx(i), y=ty(bb.upper[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
+    for(var bi=data.length-1;bi>=0;bi--){ if(bb.lower[bi]==null) continue; ctx.lineTo(tx(bi), ty(bb.lower[bi])); }
+    ctx.closePath(); ctx.fillStyle='rgba(0,204,255,.07)'; ctx.fill();
+    seriesLine(bb.upper, 'rgba(0,204,255,.5)');
+    seriesLine(bb.lower, 'rgba(0,204,255,.5)');
+    seriesLine(bb.mid, 'rgba(0,204,255,.3)');
   }
 
   var up = data[data.length-1].c >= data[0].c;
@@ -680,6 +860,8 @@ function drawChart(data){
       ctx.fillRect(x-cw/2, Math.min(yOpen,yClose), cw, Math.max(1,Math.abs(yClose-yOpen)));
     });
   }
+  if(sma){ seriesLine(sma.s20, '#ffcc00'); seriesLine(sma.s50, '#cc66ff'); }
+  if(ema){ seriesLine(ema.e12, '#00ffcc'); seriesLine(ema.e26, '#ff66cc'); }
   var last = data[data.length-1].c, ly = ty(last);
   ctx.setLineDash([4*dpr,3*dpr]); ctx.strokeStyle='rgba(255,255,0,.5)'; ctx.lineWidth=1*dpr;
   ctx.beginPath(); ctx.moveTo(PD.l,ly); ctx.lineTo(PD.l+PW,ly); ctx.stroke(); ctx.setLineDash([]);
@@ -712,6 +894,65 @@ function drawVolPanel(data){
     ctx.fillStyle = up? 'rgba(0,255,0,.55)':'rgba(255,0,0,.55)';
     ctx.fillRect(i*bw+1, H-h, Math.max(bw-2,1), h);
   });
+}
+
+function drawRSIPanel(data){
+  var canvas = document.getElementById('IND-RSI');
+  var dpr = window.devicePixelRatio||1;
+  var W = canvas.width = canvas.clientWidth*dpr, H = canvas.height = canvas.clientHeight*dpr;
+  var ctx = canvas.getContext('2d'); ctx.clearRect(0,0,W,H);
+  var rsi = rsiSeries(data,14);
+  LAST_CHART.rsi = rsi;
+  var PD = LAST_CHART.PD || { l: 6*dpr, r: 56*dpr };
+  var PW = W-PD.l-PD.r;
+  var ty = v => H * (1 - v/100);
+  [30,50,70].forEach(function(lvl){
+    var y = ty(lvl);
+    ctx.beginPath(); ctx.moveTo(PD.l,y); ctx.lineTo(PD.l+PW,y);
+    ctx.strokeStyle = lvl===50? '#1a1a1a':'rgba(255,140,0,.25)'; ctx.lineWidth=1; ctx.stroke();
+  });
+  ctx.beginPath();
+  var started=false;
+  data.forEach(function(d,i){ if(rsi[i]==null) return; var x=PD.l+PW*(i/(data.length-1||1)), y=ty(rsi[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
+  ctx.strokeStyle='#00ccff'; ctx.lineWidth=1.4*dpr; ctx.stroke();
+  ctx.fillStyle='#666'; ctx.font='bold '+(9*dpr)+'px Courier New'; ctx.textAlign='left';
+  ctx.fillText('RSI(14)', PD.l+4*dpr, 10*dpr);
+}
+
+function drawMACDPanel(data){
+  var canvas = document.getElementById('IND-MACD');
+  var dpr = window.devicePixelRatio||1;
+  var W = canvas.width = canvas.clientWidth*dpr, H = canvas.height = canvas.clientHeight*dpr;
+  var ctx = canvas.getContext('2d'); ctx.clearRect(0,0,W,H);
+  var m = macdSeries(data,12,26,9);
+  LAST_CHART.macd = m;
+  var PD = LAST_CHART.PD || { l: 6*dpr, r: 56*dpr };
+  var PW = W-PD.l-PD.r;
+  var vals = [];
+  m.macd.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
+  m.signal.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
+  m.hist.forEach(function(v){ if(v!=null) vals.push(Math.abs(v)); });
+  var rng = Math.max.apply(null, vals.concat([0.0001]));
+  var ty = v => H/2 - (v/rng)*(H/2-4*dpr);
+  ctx.strokeStyle='#1a1a1a'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(PD.l,ty(0)); ctx.lineTo(PD.l+PW,ty(0)); ctx.stroke();
+  var bw = PW/data.length;
+  data.forEach(function(d,i){
+    if(m.hist[i]==null) return;
+    var x = PD.l + PW*(i/(data.length-1||1));
+    var y0 = ty(0), y1 = ty(m.hist[i]);
+    ctx.fillStyle = m.hist[i]>=0? 'rgba(0,255,0,.5)':'rgba(255,0,0,.5)';
+    ctx.fillRect(x-bw*.35, Math.min(y0,y1), Math.max(bw*.7,1), Math.abs(y1-y0));
+  });
+  function seriesLine(arr, color){
+    ctx.strokeStyle=color; ctx.lineWidth=1.3*dpr; ctx.beginPath();
+    var started=false;
+    data.forEach(function(d,i){ if(arr[i]==null) return; var x=PD.l+PW*(i/(data.length-1||1)), y=ty(arr[i]); if(!started){ctx.moveTo(x,y);started=true;} else ctx.lineTo(x,y); });
+    ctx.stroke();
+  }
+  seriesLine(m.macd,'#00ccff');
+  seriesLine(m.signal,'#ff8c00');
+  ctx.fillStyle='#666'; ctx.font='bold '+(9*dpr)+'px Courier New'; ctx.textAlign='left';
+  ctx.fillText('MACD(12,26,9)', PD.l+4*dpr, 10*dpr);
 }
 (function(){
   var canvas = document.getElementById('dchart');
@@ -832,7 +1073,7 @@ document.getElementById('cmdin').addEventListener('keydown', function(e){
     return;
   }
   if(MKT[tokens[0]]){ os(tokens[0]); return; }
-  var map = {'FEED':'feed','3':'feed','HEAT':'heat','5':'heat','MSG':'msg','6':'msg','ECON':'econ','7':'econ','EARN':'earn','8':'earn','WORLD':'world','9':'world','RISK':'risk','PORT':'risk','4':'risk','UNI':'uni','1':'uni'};
+  var map = {'FEED':'feed','3':'feed','HEAT':'heat','5':'heat','MSG':'msg','6':'msg','ECON':'econ','7':'econ','EARN':'earn','8':'earn','WORLD':'world','9':'world','NEWS':'news','ALERTS':'news','10':'news','RISK':'risk','PORT':'risk','4':'risk','UNI':'uni','1':'uni'};
   if(tokens[0]==='2' && CS){ gp('det'); return; }
   if(map[tokens[0]]){ gp(map[tokens[0]]); return; }
   showCmdErr('INVALID SECURITY/COMMAND: "'+raw+'"');
@@ -1343,6 +1584,76 @@ function renderWorld(){
   document.getElementById('world-cry').innerHTML = wrows(WD.cry,2);
 }
 
+function escHtml(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
+function fmtAgo(iso){
+  if(!iso) return '';
+  var d = new Date(iso);
+  if(isNaN(d.getTime())) return '';
+  var s = Math.floor((Date.now()-d.getTime())/1000);
+  if(s<0) s=0;
+  if(s<60) return s+'s ago';
+  if(s<3600) return Math.floor(s/60)+'m ago';
+  if(s<86400) return Math.floor(s/3600)+'h ago';
+  return Math.floor(s/86400)+'d ago';
+}
+
+var NEWS = [], ALERTS = [], ALERT_THRESH_PCT = null;
+function newsPanelOpen(){
+  return document.getElementById('panel-news').classList.contains('on');
+}
+async function loadNews(){
+  NEWS = await fetchJSON('/api/news');
+  if(newsPanelOpen()) renderNews();
+}
+async function loadAlerts(){
+  var res = await fetch('/api/alerts');
+  if(!res.ok) throw new Error('request failed ('+res.status+'): /api/alerts');
+  ALERTS = await res.json();
+  var th = res.headers.get('X-Alert-Threshold-Pct');
+  if(th) ALERT_THRESH_PCT = parseFloat(th);
+  if(newsPanelOpen()) renderAlerts();
+}
+setInterval(function(){
+  if(newsPanelOpen()) loadNews().catch(function(e){ console.error('news poll failed', e); });
+}, 60000);
+
+function renderAlerts(){
+  var thresh = document.getElementById('news-alert-thresh');
+  if(thresh) thresh.textContent = '(|day chg%| ≥ '+(ALERT_THRESH_PCT==null?'?':ALERT_THRESH_PCT)+'%, from the same live feed as panel 3)';
+  var el = document.getElementById('news-alerts');
+  if(!ALERTS.length){ el.innerHTML = '<div class="news-empty">No tickers moving beyond the alert threshold right now.</div>'; return; }
+  el.innerHTML = ALERTS.map(function(a){
+    var cls = a.chg>0?'grn':a.chg<0?'red':'flt';
+    return '<div class="alert-chip" data-t="'+escHtml(a.t)+'"><span class="sym">'+escHtml(a.t)+'</span><span class="'+cls+'">'+(a.chg>0?'+':'')+a.chg.toFixed(2)+'%</span></div>';
+  }).join('');
+  Array.prototype.forEach.call(el.querySelectorAll('.alert-chip'), function(c){
+    c.addEventListener('click', function(){ os(c.getAttribute('data-t')); });
+  });
+}
+
+function renderNews(){
+  var el = document.getElementById('news-list');
+  if(!NEWS.length){ el.innerHTML = '<div class="news-empty" style="padding:12px;">Loading headlines&hellip; (the first per-ticker news sweep can take a few minutes on a fresh server start)</div>'; return; }
+  el.innerHTML = NEWS.map(function(n){
+    var tag = '';
+    if(n.tagTicker!=null && n.tagChg!=null){
+      var cls = n.tagChg>0?'grn':n.tagChg<0?'red':'flt';
+      tag = '<span class="news-tag '+cls+'">'+escHtml(n.tagTicker)+' '+(n.tagChg>0?'+':'')+n.tagChg.toFixed(2)+'%</span>';
+    }
+    var safeLink = (n.link && /^https?:\/\//i.test(n.link)) ? n.link : null;
+    var tagOpen = safeLink ? '<a class="news-row" href="'+escHtml(safeLink)+'" target="_blank" rel="noopener noreferrer">' : '<div class="news-row">';
+    var tagClose = safeLink ? '</a>' : '</div>';
+    return tagOpen+
+      '<div class="news-meta"><span class="news-src">'+escHtml(n.source)+'</span><span>'+fmtAgo(n.pubDate)+'</span></div>'+
+      '<div class="news-title">'+escHtml(n.title)+tag+'</div>'+
+      tagClose;
+  }).join('');
+}
+
 function renderSidebar(){
   var chgs = U.map(function(u){return (MKT[u.t]||{}).chg;}).filter(function(c){return c!=null;});
   var adv = chgs.filter(function(c){return c>0;}).length;
@@ -1374,6 +1685,7 @@ function renderSidebar(){
   });
 }
 
+var TICK_PX_PER_SEC = 40; // comfortable reading pace, independent of how many tickers are in the universe
 function renderTickBar(){
   var track = document.getElementById('ticktrack');
   var html = U.map(function(u){
@@ -1381,6 +1693,13 @@ function renderTickBar(){
     return '<span class="tk-item"><span class="s">'+u.t+'</span><span class="'+c+'">'+fnum(m.p,2)+' '+(chg>0?'▲':chg<0?'▼':'—')+' '+(chg>0?'+':'')+fnum(chg,2)+'%</span></span>';
   }).join('');
   track.innerHTML = html+html;
+  // The ztscroll keyframe translates the track by -100% of its own (padding+content)
+  // width per cycle, so duration must scale with that width -- a fixed duration
+  // looked fine at 100 tickers but sprinted once the universe grew to ~515, since
+  // the same seconds now had to cover ~5x the pixels.
+  if(track.scrollWidth > 0){
+    track.style.animationDuration = (track.scrollWidth / TICK_PX_PER_SEC) + 's';
+  }
 }
 
 var NEWS = [];
