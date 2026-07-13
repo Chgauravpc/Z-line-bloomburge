@@ -1702,17 +1702,20 @@ function renderTickBar(){
   }
 }
 
-var NEWS = [];
-function escHtml(s){ return s.replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
-async function loadNews(){
-  NEWS = await fetchJSON('/api/news');
-  renderNews();
+// The scrolling WIRE bar and the NEWS panel are separate surfaces over the same
+// /api/news payload, so they keep separate state and separate names -- both used to
+// be called NEWS/loadNews/renderNews, and whichever parsed last silently won.
+var NEWS_WIRE = [];
+async function loadNewsWire(){
+  NEWS_WIRE = await fetchJSON('/api/news');
+  renderNewsWire();
 }
-function renderNews(){
+function renderNewsWire(){
   var track = document.getElementById('newstrack');
-  if(!NEWS.length){ track.innerHTML = '<span class="nw-item">No headlines available</span>'; track.style.animationPlayState = 'paused'; return; }
-  var html = NEWS.map(function(n){
-    return '<span class="nw-item" data-url="'+escHtml(n.url)+'"><span class="src">'+escHtml(n.source)+'</span>'+escHtml(n.title)+'</span>';
+  if(!NEWS_WIRE.length){ track.innerHTML = '<span class="nw-item">No headlines available</span>'; track.style.animationPlayState = 'paused'; return; }
+  var html = NEWS_WIRE.map(function(n){
+    var safeLink = (n.link && /^https?:\/\//i.test(n.link)) ? n.link : '';
+    return '<span class="nw-item" data-url="'+escHtml(safeLink)+'"><span class="src">'+escHtml(n.source)+'</span>'+escHtml(n.title)+'</span>';
   }).join('');
   track.innerHTML = html+html;
   Array.prototype.forEach.call(track.querySelectorAll('.nw-item[data-url]'), function(el){
@@ -1730,7 +1733,7 @@ function renderNews(){
   track.style.animationDuration = duration + 's';
   track.style.animationPlayState = 'running';
 }
-setInterval(function(){ loadNews().catch(function(e){ console.error('news poll failed', e); }); }, 5*60*1000);
+setInterval(function(){ loadNewsWire().catch(function(e){ console.error('news wire poll failed', e); }); }, 5*60*1000);
 
 function tickClock(){
   var now = new Date();
@@ -1770,6 +1773,7 @@ async function boot(){
   }catch(e){ console.error('initial data load failed', e); }
   try{ await loadWorld(); }catch(e){ console.error('initial world load failed', e); }
   try{ await loadNews(); }catch(e){ console.error('initial news load failed', e); }
+  try{ await loadNewsWire(); }catch(e){ console.error('initial news wire load failed', e); }
 
   renderUni();
   renderSidebar();
