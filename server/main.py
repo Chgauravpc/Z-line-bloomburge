@@ -136,6 +136,7 @@ async def lifespan(app: FastAPI):
 
     if config.STREAM_ENABLED:
         tasks += stream_client.start(config.TICKERS)
+        tasks.append(asyncio.create_task(stream.broadcast_loop()))
 
     yield
     for task in tasks:

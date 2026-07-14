@@ -270,6 +270,11 @@ STREAM_ENABLED = True
 STREAM_SHARD_SIZE = 90
 STREAM_RECONNECT_MAX_SEC = 60
 
+# How often ticks are flushed to connected browsers, coalesced into a single frame. The
+# universe produces 200+ ticks/sec during regular hours; pushing each one individually
+# would be thousands of frames/sec for no visible gain. 250ms (4Hz) reads as continuous.
+STREAM_PUSH_MS = 250
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.
