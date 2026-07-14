@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Response
 
+from server import stream_client
 from server.cache import cache
 from server.config import ALERT_THRESHOLD_PCT, NEWS_MAX_ITEMS, UNIVERSE
 from server.models import AlertItem, NewsItem
@@ -20,7 +21,9 @@ def get_news(response: Response):
     as_of = cache.updated_at("news:ticker") or cache.updated_at("news:wire")
     response.headers["X-As-Of"] = as_of.isoformat() if as_of else ""
 
-    quotes = cache.get("quotes") or {}
+    # Read through the live overlay, so a headline's tagged price move is the current one
+    # rather than whatever the last poll happened to catch.
+    quotes = stream_client.merged_quotes()
 
     # id is link/title-based (see news_client._story_id), not ticker/feed-based,
     # so the same story reached via two tickers or carried by two outlets under
@@ -61,7 +64,7 @@ def get_news(response: Response):
 
 @router.get("/api/alerts", response_model=list[AlertItem])
 def get_alerts(response: Response):
-    quotes = cache.get("quotes") or {}
+    quotes = stream_client.merged_quotes()
     as_of = cache.updated_at("quotes")
     response.headers["X-As-Of"] = as_of.isoformat() if as_of else ""
     response.headers["X-Alert-Threshold-Pct"] = str(ALERT_THRESHOLD_PCT)

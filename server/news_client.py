@@ -19,6 +19,7 @@ from email.utils import parsedate_to_datetime
 import requests
 import yfinance as yf
 from defusedxml import ElementTree  # stdlib xml.etree is not safe against entity-expansion DoS
+from yfinance.exceptions import YFRateLimitError
 
 log = logging.getLogger("zlcg.news")
 
@@ -61,6 +62,8 @@ def parse_pubdate(value) -> datetime | None:
 def fetch_ticker_news(ticker: str) -> list[dict]:
     try:
         raw = yf.Ticker(ticker).news or []
+    except YFRateLimitError:
+        raise  # see yf_client.fetch_fundamentals -- caller backs off rather than caching a miss
     except Exception:
         log.warning("news fetch failed for %s", ticker, exc_info=True)
         return []

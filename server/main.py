@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
 import logging
+import time
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from yfinance.exceptions import YFRateLimitError
 
 from server import config, fred_client, news_client, stream_client, yf_client
 from server.cache import cache
@@ -37,18 +39,82 @@ async def refresh_quotes():
         cache.set("quotes", quotes)
 
 
+class _Throttle:
+    """Shared cooldown across a sweep's workers.
+
+    Yahoo rate-limits per client, not per request, so once one ticker comes back 429 the
+    others are about to as well. Backing off globally -- rather than letting each worker
+    discover the limit for itself -- is what stops a sweep burning through the rest of the
+    universe into a wall.
+    """
+
+    def __init__(self):
+        self._until = 0.0
+
+    async def wait(self):
+        delay = self._until - time.monotonic()
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    def back_off(self, seconds):
+        self._until = max(self._until, time.monotonic() + seconds)
+
+
+async def _sweep(key, fetch):
+    """Fill a per-ticker cache concurrently, publishing partial results as they land.
+
+    These sweeps used to run one ticker at a time and only cache.set() once all 515 had
+    returned. At a measured ~1.4s/ticker that is ~12 minutes of the terminal showing N/A
+    in every fundamentals column -- and because the write happened at the end, a sweep
+    that was merely slow was indistinguishable from one that had failed.
+
+    Three changes: publish the dict up front and fill it in place, so rows populate as
+    they arrive; run a bounded pool rather than single file; and treat a rate-limit as
+    something to wait out and retry, not as an answer to cache. Reusing the dict across
+    sweeps means a refresh never blanks data already on screen, and tickers still missing
+    are fetched first, so coverage climbs sweep over sweep instead of stalling wherever
+    the last one hit the limit.
+    """
+    store = cache.get(key)
+    if not isinstance(store, dict):
+        store = {}
+    cache.set(key, store)
+
+    # Gaps first: whatever a previous sweep was throttled out of gets the freshest budget.
+    # A rate-limited ticker now raises rather than writing a row, so simply being absent
+    # from the store is the signal that it still owes us data.
+    missing = [t for t in config.TICKERS if t not in store]
+    tickers = missing + [t for t in config.TICKERS if t in store]
+
+    sem = asyncio.Semaphore(config.FETCH_CONCURRENCY)
+    throttle = _Throttle()
+
+    async def one(ticker):
+        for attempt in range(config.FETCH_MAX_RETRIES):
+            async with sem:
+                await throttle.wait()
+                try:
+                    store[ticker] = await asyncio.to_thread(fetch, ticker)
+                    return
+                except YFRateLimitError:
+                    throttle.back_off(config.RATE_LIMIT_COOLDOWN_SEC * (attempt + 1))
+                except Exception:
+                    log.warning("%s fetch failed for %s", key, ticker)
+                    return
+        log.warning("%s still rate-limited for %s after %d attempts",
+                    key, ticker, config.FETCH_MAX_RETRIES)
+
+    await asyncio.gather(*(one(t) for t in tickers))
+    cache.set(key, store)  # bump updated_at now the sweep is complete
+    log.info("%s coverage %d/%d tickers", key, len(store), len(config.TICKERS))
+
+
 async def refresh_fundamentals():
-    result = {}
-    for t in config.TICKERS:
-        result[t] = await asyncio.to_thread(yf_client.fetch_fundamentals, t)
-    cache.set("fundamentals", result)
+    await _sweep("fundamentals", yf_client.fetch_fundamentals)
 
 
 async def refresh_earnings():
-    result = {}
-    for t in config.TICKERS:
-        result[t] = await asyncio.to_thread(yf_client.fetch_earnings, t)
-    cache.set("earnings", result)
+    await _sweep("earnings", yf_client.fetch_earnings)
 
 
 async def refresh_world():
@@ -96,10 +162,35 @@ async def refresh_econ():
 
 
 async def refresh_ticker_news():
-    result = []
-    for t in config.TICKERS:
-        result.extend(await asyncio.to_thread(news_client.fetch_ticker_news, t))
-    cache.set("news:ticker", result)
+    """Per-ticker news is the only source of *tagged* headlines -- routers/news.py tags a
+    story from its tickers list, and wire/RSS items always carry an empty one. So while
+    this 515-request sweep was still grinding (~12 min sequentially), every headline in
+    the terminal showed up untagged.
+    """
+    fresh: list = []
+    if not cache.get("news:ticker"):
+        # First fill: publish the list now so tags appear as they land rather than all at
+        # the end. Later sweeps keep the previous headlines visible and swap in below.
+        cache.set("news:ticker", fresh)
+
+    sem = asyncio.Semaphore(config.FETCH_CONCURRENCY)
+    throttle = _Throttle()
+
+    async def one(ticker):
+        for attempt in range(config.FETCH_MAX_RETRIES):
+            async with sem:
+                await throttle.wait()
+                try:
+                    fresh.extend(await asyncio.to_thread(news_client.fetch_ticker_news, ticker))
+                    return
+                except YFRateLimitError:
+                    throttle.back_off(config.RATE_LIMIT_COOLDOWN_SEC * (attempt + 1))
+                except Exception:
+                    log.warning("ticker news fetch failed for %s", ticker)
+                    return
+
+    await asyncio.gather(*(one(t) for t in config.TICKERS))
+    cache.set("news:ticker", fresh)
 
 
 async def refresh_wire_news():
