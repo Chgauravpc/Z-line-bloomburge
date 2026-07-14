@@ -233,6 +233,13 @@
 #zt-root .live-dot.off{background:#555;animation:none;}
 @keyframes ztpulse{0%,100%{opacity:1;}50%{opacity:.2;}}
 
+/* Tick flash. Cells are repainted in place from the live socket, so without this a price
+   can change with nothing to draw the eye to it. */
+#zt-root td.fl-up{animation:ztflup .45s ease-out;}
+#zt-root td.fl-dn{animation:ztfldn .45s ease-out;}
+@keyframes ztflup{from{background:rgba(0,255,0,.38);}to{background:transparent;}}
+@keyframes ztfldn{from{background:rgba(255,0,0,.38);}to{background:transparent;}}
+
 #zt-root .MKT-PILL{font-size:9.5px;font-weight:bold;padding:3px 8px;border:1px solid #444;color:#888;letter-spacing:.5px;}
 #zt-root .MKT-PILL.open{color:var(--green);border-color:var(--green);background:rgba(0,255,0,.08);}
 #zt-root .MKT-PILL.closed{color:#999;border-color:#555;background:rgba(255,255,255,.03);}
@@ -679,7 +686,7 @@ function renderUni(){
     var m = MKT[u.t] || {}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
     var range = (u.lo52==null||u.hi52==null) ? 'N/A' : u.lo52.toFixed(2)+' - '+u.hi52.toFixed(2);
     var starred = isWatched(u.t);
-    return '<tr data-t="'+u.t+'"><td class="wl-star'+(starred?' on':'')+'" data-star="'+u.t+'">'+(starred?'&#9733;':'&#9734;')+'</td><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
+    return '<tr id="ur-'+u.t+'" data-t="'+u.t+'"><td class="wl-star'+(starred?' on':'')+'" data-star="'+u.t+'">'+(starred?'&#9733;':'&#9734;')+'</td><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
       '<td><span style="color:'+SC[u.s]+'">'+u.s+'</span></td><td class="wht">'+fnum(m.p,2)+'</td>'+
       '<td class="'+c+'">'+(chg>0?'+':'')+fnum(chg,2)+'%</td><td>'+(u.mc==null?'N/A':fmtMc(u.mc))+'</td><td>'+fnum(u.pe,1)+'</td>'+
       '<td>'+fnum(u.div,2)+'</td><td>'+range+'</td><td>'+fnum(u.beta,2)+'</td></tr>';
@@ -985,19 +992,147 @@ function rf(){
   tbody.innerHTML = U.map(function(u){ return '<tr id="fr-'+u.t+'">'+frow(MKT[u.t]||{sym:u.t})+'</tr>'; }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.id.slice(3)); }); });
 }
+// This button used to only gate the polling loop despite being labelled WS. It now does
+// what it says: it opens and closes the live quote socket.
 function toggleWS(){
   wsOn = !wsOn;
   document.getElementById('ws-btn').textContent = 'WS: '+(wsOn?'ON':'OFF');
-  document.getElementById('live-dot').classList.toggle('off', !wsOn);
-  document.getElementById('live-label').textContent = wsOn?'LIVE':'PAUSED';
+  if(wsOn){
+    setLive(false, 'CONNECTING');
+    connectQuotes();
+  }else{
+    if(QWS_TIMER){ clearTimeout(QWS_TIMER); QWS_TIMER = null; }
+    stopPolling();
+    if(QWS){ var s = QWS; QWS = null; try{ s.close(); }catch(e){} }
+    setLive(false, 'PAUSED');
+  }
 }
 window.toggleWS = toggleWS;
 
-// Real quotes are polled from the backend (server/routers/feed.py, backed by a 15s
-// yfinance refresh loop) rather than simulated tick-by-tick -- yfinance isn't real-time,
-// so this cadence is the honest ceiling rather than an arbitrary throttle.
+// Quotes arrive live over /ws/quotes (server/routers/stream.py), which the backend feeds
+// from Yahoo's tick stream and coalesces into one frame every 250ms. HTTP polling of
+// /api/feed is kept as the fallback for whenever the socket isn't up -- the terminal must
+// never be worse than it was before the socket existed.
 var FEED_POLL_MS = 15000;
-setInterval(function(){ if(wsOn) pollFeed().catch(function(e){ console.error('feed poll failed', e); }); }, FEED_POLL_MS);
+var QWS = null, QWS_RETRY = 0, QWS_TIMER = null, POLL_TIMER = null;
+var TICK_DIRTY = {}, TICK_RAF = 0;
+
+function startPolling(){
+  if(POLL_TIMER) return;
+  POLL_TIMER = setInterval(function(){ pollFeed().catch(function(e){ console.error('feed poll failed', e); }); }, FEED_POLL_MS);
+}
+function stopPolling(){
+  if(!POLL_TIMER) return;
+  clearInterval(POLL_TIMER); POLL_TIMER = null;
+}
+function setLive(on, label){
+  document.getElementById('live-dot').classList.toggle('off', !on);
+  document.getElementById('live-label').textContent = label;
+}
+
+function connectQuotes(){
+  if(!wsOn || QWS) return;
+  var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  var ws = new WebSocket(proto+'//'+location.host+'/ws/quotes');
+  QWS = ws;
+
+  ws.onopen = function(){
+    QWS_RETRY = 0;
+    stopPolling();          // the socket supersedes the poll; don't do both
+    setLive(true, 'LIVE');
+  };
+  ws.onmessage = function(ev){
+    var msg;
+    try{ msg = JSON.parse(ev.data); }catch(e){ return; }
+    if(!msg || !msg.d) return;
+    // snapshot seeds every symbol on connect; 'q' frames carry only what moved.
+    for(var sym in msg.d){
+      var v = msg.d[sym];
+      applyTick(sym, v[0], v[1], msg.type === 'snapshot' ? v[2] : undefined);
+    }
+    scheduleRepaint();
+  };
+  ws.onclose = function(){
+    if(QWS === ws) QWS = null;
+    setLive(false, wsOn ? 'RECONNECTING' : 'PAUSED');
+    if(wsOn){ startPolling(); scheduleReconnect(); }
+  };
+  ws.onerror = function(){ try{ ws.close(); }catch(e){} };
+}
+
+function scheduleReconnect(){
+  if(QWS_TIMER || !wsOn) return;
+  var delay = Math.min(1000 * Math.pow(2, QWS_RETRY++), 30000);
+  QWS_TIMER = setTimeout(function(){ QWS_TIMER = null; connectQuotes(); }, delay);
+}
+
+function applyTick(sym, p, chg, vol){
+  var m = MKT[sym];
+  if(!m){ m = MKT[sym] = { sym:sym, p:p, bid:p, ask:p, chg:chg, vol:0 }; }
+  var prev = m.p;
+  m.p = p;
+  m.chg = chg;
+  if(vol !== undefined) m.vol = vol;
+  // Same synthetic spread the server applies in routers/feed.py -- a tick carries no
+  // bid/ask, so recompute it here rather than letting those columns go stale.
+  var sp = p * 0.0006 + 0.01;
+  m.bid = Math.round((p - sp/2) * 100) / 100;
+  m.ask = Math.round((p + sp/2) * 100) / 100;
+  if(prev != null && p !== prev) TICK_DIRTY[sym] = p > prev ? 1 : -1;
+}
+
+function scheduleRepaint(){
+  if(TICK_RAF) return;
+  TICK_RAF = requestAnimationFrame(function(){
+    TICK_RAF = 0;
+    repaintTicks();
+  });
+}
+
+// Patch only the rows that moved, in the panel that's actually on screen. Re-rendering
+// 515 rows of innerHTML several times a second would drop frames and blow away the
+// click handlers; every other surface (sidebar, tick bar, heatmap, risk) already reads
+// MKT on its own timer, so those come along for free.
+function repaintTicks(){
+  var dirty = TICK_DIRTY; TICK_DIRTY = {};
+  var onFeed = document.getElementById('panel-feed').classList.contains('on');
+  var onUni  = document.getElementById('panel-uni').classList.contains('on');
+  if(!onFeed && !onUni) return;
+
+  for(var sym in dirty){
+    var m = MKT[sym]; if(!m) continue;
+    var dir = dirty[sym];
+    var chg = m.chg, cls = chg>0?'grn':chg<0?'red':'flt';
+    if(onFeed){
+      var fr = document.getElementById('fr-'+sym);
+      if(fr){
+        var c = fr.children;                       // sym | px | bid | ask | chg | vol
+        c[1].textContent = fnum(m.p,2);
+        c[2].textContent = fnum(m.bid,2);
+        c[3].textContent = fnum(m.ask,2);
+        c[4].textContent = (chg>0?'+':'')+fnum(chg,2)+'%';
+        c[4].className = cls;
+        flash(c[1], dir);
+      }
+    }
+    if(onUni){
+      var ur = document.getElementById('ur-'+sym);
+      if(ur){
+        var u = ur.children;                       // star | rank | tkr | name | sector | px | chg
+        u[5].textContent = fnum(m.p,2);
+        u[6].textContent = (chg>0?'+':'')+fnum(chg,2)+'%';
+        u[6].className = cls;
+        flash(u[5], dir);
+      }
+    }
+  }
+}
+
+function flash(cell, dir){
+  cell.classList.remove('fl-up','fl-dn');
+  void cell.offsetWidth;                            // restart the animation on a re-tick
+  cell.classList.add(dir > 0 ? 'fl-up' : 'fl-dn');
+}
 
 var DEMO_PF = [
  { t: 'AAPL', sh: 150, co: 168.5 }, { t: 'NVDA', sh: 80,  co: 48.2  }, { t: 'MSFT', sh: 60,  co: 310   },
@@ -1781,6 +1916,7 @@ async function boot(){
   renderAlertsSB();
   renderTickBar();
   tickClock();
+  connectQuotes();   // live quotes; falls back to polling on its own if the socket fails
   setInterval(tickClock, 1000);
   setInterval(renderSidebar, 2400);
   setInterval(renderTickBar, 2000);

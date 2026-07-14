@@ -7,6 +7,7 @@ import logging
 
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 
 log = logging.getLogger("zlcg.yf")
 
@@ -98,6 +99,13 @@ def _num(v):
 def fetch_fundamentals(ticker: str) -> dict:
     try:
         info = yf.Ticker(ticker).get_info()
+    except YFRateLimitError:
+        # Deliberately *not* swallowed. Being rate-limited is not the same as having no
+        # fundamentals, but the blanket except below cached it as though it were: the
+        # ticker got an all-None row that never got retried, and 'div' even defaulted to
+        # 0.0, so a throttled fetch was indistinguishable from a real zero. The caller
+        # backs off and retries instead.
+        raise
     except Exception:
         log.warning("fundamentals fetch failed for %s", ticker, exc_info=True)
         info = {}
@@ -129,6 +137,8 @@ def fetch_earnings(ticker: str) -> dict:
     empty = {"eps": None, "epsE": None, "eDate": None, "eDatePast": False}
     try:
         df = yf.Ticker(ticker).get_earnings_dates(limit=8)
+    except YFRateLimitError:
+        raise  # see fetch_fundamentals -- the caller backs off rather than caching a miss
     except Exception:
         log.warning("earnings fetch failed for %s", ticker, exc_info=True)
         return empty

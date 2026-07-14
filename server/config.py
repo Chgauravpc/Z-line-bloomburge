@@ -254,6 +254,19 @@ QUOTES_REFRESH_SEC = 120
 # Hard cap on a single sweep, so a wedged fetch can't block every future refresh. Must
 # stay comfortably above the 60-70s a healthy sweep costs -- see refresh_quotes().
 QUOTES_TIMEOUT_SEC = 180
+
+# Parallelism for the per-ticker sweeps (fundamentals, earnings, ticker news), each of
+# which is one HTTP call per ticker across the whole universe. Sequentially that measures
+# ~1.4s/ticker -- 12 minutes a sweep, which is why those columns sat on N/A.
+#
+# Kept deliberately modest. Yahoo rate-limits per client and it does not take much: at 8
+# concurrent, a sweep gets ~75% of the way through the universe and then every remaining
+# ticker comes back 429. The aim is a sweep that finishes inside its own refresh interval,
+# not one that fetches as hard as possible. When we are throttled anyway, the sweep waits
+# out RATE_LIMIT_COOLDOWN_SEC and retries rather than caching the miss.
+FETCH_CONCURRENCY = 3
+FETCH_MAX_RETRIES = 4
+RATE_LIMIT_COOLDOWN_SEC = 30
 WORLD_REFRESH_SEC = 15
 FUNDAMENTALS_REFRESH_SEC = 30 * 60
 EARNINGS_REFRESH_SEC = 24 * 60 * 60
@@ -268,6 +281,11 @@ HISTORY_CACHE_TTL_SEC = 60
 STREAM_ENABLED = True
 STREAM_SHARD_SIZE = 90
 STREAM_RECONNECT_MAX_SEC = 60
+
+# How often ticks are flushed to connected browsers, coalesced into a single frame. The
+# universe produces 200+ ticks/sec during regular hours; pushing each one individually
+# would be thousands of frames/sec for no visible gain. 250ms (4Hz) reads as continuous.
+STREAM_PUSH_MS = 250
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
