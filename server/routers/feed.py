@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Response
 
+from server import stream_client
 from server.cache import cache
 from server.models import FeedItem
 
@@ -17,7 +18,7 @@ def _synthetic_bid_ask(p: float) -> tuple[float, float]:
 
 @router.get("/api/feed", response_model=list[FeedItem])
 def get_feed(response: Response):
-    quotes = cache.get("quotes") or {}
+    quotes = stream_client.merged_quotes()
     as_of = cache.updated_at("quotes")
     response.headers["X-As-Of"] = as_of.isoformat() if as_of else ""
 

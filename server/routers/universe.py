@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Response
 
+from server import stream_client
 from server.cache import cache
 from server.config import UNIVERSE
 from server.models import UniverseItem
@@ -9,7 +10,7 @@ router = APIRouter()
 
 @router.get("/api/universe", response_model=list[UniverseItem])
 def get_universe(response: Response):
-    quotes = cache.get("quotes") or {}
+    quotes = stream_client.merged_quotes()
     fundamentals = cache.get("fundamentals") or {}
     earnings = cache.get("earnings") or {}
     as_of = cache.updated_at("quotes")

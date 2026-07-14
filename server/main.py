@@ -7,10 +7,10 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from server import config, fred_client, news_client, yf_client
+from server import config, fred_client, news_client, stream_client, yf_client
 from server.cache import cache
 from server.db import init_db
-from server.routers import auth, econ, feed, history, keys, messages, news, universe, world
+from server.routers import auth, econ, feed, history, keys, messages, news, stream, universe, world
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -23,8 +23,15 @@ async def refresh_quotes():
     # under threads=True, so a rate-limited Yahoo can wedge this well past that -- cap
     # the whole cycle so a bad fetch just gets skipped (stale cache kept) instead of
     # blocking every future refresh forever.
+    #
+    # The cap has to sit *above* the normal cost of the call it guards. A full sweep of
+    # the 515-ticker universe measures 60-70s, so the previous 45s cap fired on every
+    # healthy cycle -- the quote cache never populated at all, which is what left the
+    # terminal showing N/A. QUOTES_TIMEOUT_SEC still bounds a wedged fetch; it just no
+    # longer kills a working one.
     quotes = await asyncio.wait_for(
-        asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS), timeout=45,
+        asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS),
+        timeout=config.QUOTES_TIMEOUT_SEC,
     )
     if quotes:
         cache.set("quotes", quotes)
@@ -126,6 +133,10 @@ async def lifespan(app: FastAPI):
     init_db()
     tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
     log.info("started %d background refresh loops", len(tasks))
+
+    if config.STREAM_ENABLED:
+        tasks += stream_client.start(config.TICKERS)
+
     yield
     for task in tasks:
         task.cancel()
@@ -143,6 +154,7 @@ app.include_router(news.router)
 app.include_router(auth.router)
 app.include_router(keys.router)
 app.include_router(messages.router)
+app.include_router(stream.router)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 

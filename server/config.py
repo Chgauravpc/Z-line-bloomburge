@@ -242,15 +242,32 @@ PERIOD_MAP = {
 # Refresh intervals (seconds)
 # QUOTES_REFRESH_SEC is the sleep *between* cycles, not the cycle period -- a full bulk
 # download over the ~515-ticker universe takes ~60-70s on its own (measured), so the
-# effective feed cadence is closer to ~90-100s. That's still far fresher than the 30min
-# fundamentals cache, and honest given yfinance has no free real-time tier regardless.
-QUOTES_REFRESH_SEC = 30
+# effective sweep cadence is closer to ~90-100s.
+#
+# Live prices no longer come from here: the tick stream (server/stream_client.py) carries
+# price and day-change, so this sweep is now only responsible for volume, previous close,
+# and covering symbols/hours the stream doesn't. That lets it run far less often, which
+# is the point -- HTTP polling is what gets us rate-limited by Yahoo (the symptom being
+# N/A prices), and the stream costs zero HTTP requests.
+QUOTES_REFRESH_SEC = 120
+
+# Hard cap on a single sweep, so a wedged fetch can't block every future refresh. Must
+# stay comfortably above the 60-70s a healthy sweep costs -- see refresh_quotes().
+QUOTES_TIMEOUT_SEC = 180
 WORLD_REFRESH_SEC = 15
 FUNDAMENTALS_REFRESH_SEC = 30 * 60
 EARNINGS_REFRESH_SEC = 24 * 60 * 60
 ECON_REFRESH_SEC = 60 * 60
 
 HISTORY_CACHE_TTL_SEC = 60
+
+# Live tick stream (server/stream_client.py)
+# Yahoo's streamer caps a single connection at ~100 symbols -- past that it silently drops
+# the overflow rather than erroring -- so the universe is split across several connections.
+# 90 leaves headroom under that cap and gives full coverage of the 515-ticker universe.
+STREAM_ENABLED = True
+STREAM_SHARD_SIZE = 90
+STREAM_RECONNECT_MAX_SEC = 60
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
