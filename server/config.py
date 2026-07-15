@@ -298,7 +298,7 @@ STREAM_PUSH_MS = 250
 # No API key is needed and the endpoint caps clients at ~10 req/sec (FETCH_CONCURRENCY=3 is
 # well under it). The data is US-Government-Work public domain -- freely redistributable.
 SEC_ENABLED = True
-SEC_USER_AGENT = "ZLCG Terminal contact@zlinecapital.example"
+SEC_USER_AGENT = "ZLCG Terminal zlinecapital@gmail.com"
 SEC_REFRESH_SEC = 24 * 60 * 60   # daily; as-filed facts only change when a 10-Q/10-K drops
 SEC_INSIDER_MAX = 15             # most-recent Form 4 filings parsed on demand per company
 
