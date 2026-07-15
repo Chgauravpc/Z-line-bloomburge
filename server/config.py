@@ -288,6 +288,20 @@ STREAM_RECONNECT_MAX_SEC = 60
 # would be thousands of frames/sec for no visible gain. 250ms (4Hz) reads as continuous.
 STREAM_PUSH_MS = 250
 
+# SEC EDGAR (server/sec_client.py)
+# As-filed fundamentals, earnings actuals, filings, and Form 4 insider activity. SEC data
+# changes on a quarterly/daily cadence, not per-second, so one daily sweep covers the whole
+# universe -- it reuses the same bounded _sweep() as the yfinance fundamentals loop.
+#
+# SEC_USER_AGENT is not cosmetic: data.sec.gov returns 403 without a User-Agent that
+# identifies the caller with a contact email. MUST be set to a real address before deploy.
+# No API key is needed and the endpoint caps clients at ~10 req/sec (FETCH_CONCURRENCY=3 is
+# well under it). The data is US-Government-Work public domain -- freely redistributable.
+SEC_ENABLED = True
+SEC_USER_AGENT = "ZLCG Terminal contact@zlinecapital.example"
+SEC_REFRESH_SEC = 24 * 60 * 60   # daily; as-filed facts only change when a 10-Q/10-K drops
+SEC_INSIDER_MAX = 15             # most-recent Form 4 filings parsed on demand per company
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.

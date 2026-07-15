@@ -87,6 +87,21 @@
           </div>
         </div>
       </div>
+      <div class="det-sec" id="det-sec">
+        <div class="sec-cols">
+          <div class="sec-col">
+            <div class="sec-hdr">FINANCIALS (AS-FILED) <span class="sub" id="sec-asof"></span></div>
+            <div id="sec-financials"></div>
+          </div>
+          <div class="sec-col">
+            <div class="sec-hdr">RECENT FILINGS</div>
+            <div id="sec-filings"></div>
+          </div>
+        </div>
+        <div class="sec-hdr">INSIDER ACTIVITY (FORM 4)</div>
+        <div id="sec-insider"></div>
+        <div class="sec-disclaimer" id="sec-disclaimer"></div>
+      </div>
     </div>
 
     <div class="PANEL" id="panel-feed">
@@ -288,6 +303,18 @@
 #zt-root .det-stats{width:200px;flex-shrink:0;font-size:11px;line-height:1.85;}
 #zt-root .det-stats .srow{display:flex;justify-content:space-between;border-bottom:1px dotted #331f00;padding:2px 0;}
 #zt-root .det-stats .slbl{color:#888;}
+#zt-root .det-sec{border-top:2px solid var(--amber);margin-top:8px;padding-top:8px;}
+#zt-root .sec-cols{display:flex;gap:18px;flex-wrap:wrap;}
+#zt-root .sec-col{flex:1;min-width:220px;font-size:11px;line-height:1.85;}
+#zt-root .sec-hdr{color:var(--cyan);font-size:10px;letter-spacing:1px;margin:8px 0 4px;}
+#zt-root .sec-frow{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dotted #331f00;padding:2px 0;font-size:11px;}
+#zt-root .sec-frow a{color:var(--amber);text-decoration:none;}
+#zt-root .sec-frow a:hover{color:var(--yellow);}
+#zt-root .sec-itbl{width:100%;border-collapse:collapse;font-size:11px;}
+#zt-root .sec-itbl th{color:#888;text-align:left;font-weight:normal;border-bottom:1px solid #402a00;padding:3px 6px;}
+#zt-root .sec-itbl td{padding:2px 6px;border-bottom:1px dotted #221500;}
+#zt-root .sec-empty{color:#666;font-size:11px;padding:4px 0;}
+#zt-root .sec-disclaimer{color:#775500;font-size:10px;margin-top:8px;font-style:italic;}
 #zt-root .det-charts{flex:1;min-width:0;}
 #zt-root #dchart{width:100%;height:260px;display:block;background:#000;border:1px solid #221500;}
 #zt-root #VCV{width:100%;height:50px;display:block;background:#000;border:1px solid #221500;border-top:none;}
@@ -422,6 +449,12 @@ if(!root) return;
 function fmtVol(n){ if(n>=1e9) return (n/1e9).toFixed(2)+'B'; if(n>=1e6) return (n/1e6).toFixed(2)+'M'; if(n>=1e3) return (n/1e3).toFixed(1)+'K'; return String(Math.round(n)); }
 function fmtMc(n){ return n>=1000? '$'+(n/1000).toFixed(2)+'T' : '$'+n.toFixed(0)+'B'; }
 function fnum(v, dec, na){ return (v===null||v===undefined||isNaN(v)) ? (na===undefined?'N/A':na) : v.toFixed(dec); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+// Live market cap & P/E derived from SEC's exact denominators (shares outstanding, trailing
+// EPS) x the streamed price, so they recompute on every tick instead of showing yfinance's
+// stale snapshot. Fall back to the yfinance figure where SEC has no coverage for the name.
+function liveMc(u, price){ return (u && u.shares && price) ? u.shares * price / 1e9 : (u ? u.mc : null); }
+function livePe(u, price){ return (u && u.epsTTM && u.epsTTM > 0 && price) ? price / u.epsTTM : (u ? u.pe : null); }
 var MN=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
 function fmtEDate(iso){
   if(!iso) return 'N/A';
@@ -686,9 +719,10 @@ function renderUni(){
     var m = MKT[u.t] || {}, chg = m.chg, c = chg>0?'grn':chg<0?'red':'flt';
     var range = (u.lo52==null||u.hi52==null) ? 'N/A' : u.lo52.toFixed(2)+' - '+u.hi52.toFixed(2);
     var starred = isWatched(u.t);
+    var mc = liveMc(u, m.p), pe = livePe(u, m.p);
     return '<tr id="ur-'+u.t+'" data-t="'+u.t+'"><td class="wl-star'+(starred?' on':'')+'" data-star="'+u.t+'">'+(starred?'&#9733;':'&#9734;')+'</td><td>'+u.r+'</td><td class="cyan">'+u.t+'</td><td>'+u.n+'</td>'+
       '<td><span style="color:'+SC[u.s]+'">'+u.s+'</span></td><td class="wht">'+fnum(m.p,2)+'</td>'+
-      '<td class="'+c+'">'+(chg>0?'+':'')+fnum(chg,2)+'%</td><td>'+(u.mc==null?'N/A':fmtMc(u.mc))+'</td><td>'+fnum(u.pe,1)+'</td>'+
+      '<td class="'+c+'">'+(chg>0?'+':'')+fnum(chg,2)+'%</td><td>'+(mc==null?'N/A':fmtMc(mc))+'</td><td>'+fnum(pe,1)+'</td>'+
       '<td>'+fnum(u.div,2)+'</td><td>'+range+'</td><td>'+fnum(u.beta,2)+'</td></tr>';
   }).join('');
   Array.prototype.forEach.call(tbody.querySelectorAll('tr'), function(tr){ tr.addEventListener('click', function(){ os(tr.getAttribute('data-t')); }); });
@@ -718,6 +752,7 @@ async function dc2(sym, period){
   // Depth only needs the live quote (MKT), not chart history -- render it up front so
   // a slow/failed history fetch (e.g. yfinance rate-limited) doesn't blank it too.
   renderDepth(sym);
+  renderSecSection(sym);   // SEC financials/filings/insider -- fire-and-forget, own fetch
   renderPeriodRow();
   document.getElementById('det-title').textContent = stock.t+' — '+stock.n+' ('+stock.s+')';
   var data;
@@ -730,6 +765,62 @@ async function dc2(sym, period){
   if(IND.macd) drawMACDPanel(data);
   renderIndLegend();
   renderDetStats(stock, data);
+}
+
+// SEC EDGAR detail: as-filed financials, recent filings, and Form 4 insider activity.
+// Own fetch (not tied to the chart), so a slow SEC call never blocks the price view; and
+// guarded on CS so a late response for a ticker the user already left is discarded.
+async function renderSecSection(sym){
+  var fin = document.getElementById('sec-financials'), fil = document.getElementById('sec-filings'),
+      ins = document.getElementById('sec-insider'), asof = document.getElementById('sec-asof'),
+      disc = document.getElementById('sec-disclaimer');
+  fin.innerHTML = fil.innerHTML = ins.innerHTML = '<div class="sec-empty">loading SEC data&hellip;</div>';
+  asof.textContent = ''; disc.textContent = '';
+  var d;
+  try{ d = await fetchJSON('/api/sec/'+encodeURIComponent(sym)); }
+  catch(e){ fin.innerHTML = fil.innerHTML = ins.innerHTML = '<div class="sec-empty">SEC data unavailable</div>'; return; }
+  if(CS !== sym) return;   // user navigated to another ticker while this was in flight
+
+  function money(v){ if(v==null) return 'N/A'; var a=Math.abs(v);
+    if(a>=1e12) return '$'+(v/1e12).toFixed(2)+'T'; if(a>=1e9) return '$'+(v/1e9).toFixed(2)+'B';
+    if(a>=1e6) return '$'+(v/1e6).toFixed(1)+'M'; return '$'+v.toFixed(0); }
+  function srow(l,v){ return '<div class="srow"><span class="slbl">'+l+'</span><span>'+v+'</span></div>'; }
+
+  var f = d.facts || {};
+  if(f.rev==null && f.eps==null && f.shares==null){
+    fin.innerHTML = '<div class="sec-empty">no SEC financials for this ticker</div>';
+  } else {
+    asof.textContent = f.asOf ? '// SEC EDGAR 10-Q/10-K · '+f.asOf : '// SEC EDGAR';
+    fin.innerHTML =
+      srow('REVENUE', money(f.rev)) + srow('NET INCOME', money(f.netIncome)) +
+      srow('EPS (DILUTED)', f.eps==null?'N/A':f.eps.toFixed(2)) +
+      srow('EPS TTM', f.epsTTM==null?'N/A':f.epsTTM.toFixed(2)) +
+      srow('SHARES OUT', f.shares==null?'N/A':(f.shares/1e9).toFixed(2)+'B') +
+      srow('ASSETS', money(f.assets)) + srow('LIABILITIES', money(f.liabilities)) +
+      srow('EQUITY', money(f.equity));
+  }
+
+  var fl = (d.filings || []).slice(0,12);
+  fil.innerHTML = fl.length ? fl.map(function(x){
+    return '<div class="sec-frow"><span class="cyan">'+esc(x.form)+'</span><span>'+esc(x.filingDate)+'</span>'+
+      '<a href="'+esc(x.url)+'" target="_blank" rel="noopener">open</a></div>'; }).join('')
+    : '<div class="sec-empty">no recent filings</div>';
+
+  var ip = d.insider || [];
+  if(!ip.length){
+    ins.innerHTML = '<div class="sec-empty">no recent Form 4 transactions</div>';
+  } else {
+    ins.innerHTML = '<table class="sec-itbl"><thead><tr><th>OWNER</th><th>DATE</th><th>TYPE</th>'+
+      '<th>SHARES</th><th>PRICE</th></tr></thead><tbody>'+
+      ip.slice(0,20).map(function(r){
+        var buy = r.ad==='A', typ = buy?'BUY':'SELL', cls = buy?'grn':'red';
+        return '<tr><td>'+esc(r.owner)+'</td><td>'+esc(r.date)+'</td><td class="'+cls+'">'+typ+'</td>'+
+          '<td>'+(r.shares==null?'—':Math.round(r.shares).toLocaleString())+'</td>'+
+          '<td>'+(r.price==null?'—':'$'+r.price.toFixed(2))+'</td></tr>'; }).join('')+
+      '</tbody></table>';
+  }
+  disc.textContent = '// source: SEC EDGAR — informational only, not investment advice; '+
+    'insiders file within 2 business days of a trade';
 }
 
 // Synthetic L2 ladder -- no free/legal source exposes real order-book depth, so this
@@ -783,8 +874,8 @@ function renderDetStats(stock, data){
     '<div class="srow"><span class="slbl">HIGH</span><span class="grn">'+hi.toFixed(2)+'</span></div>'+
     '<div class="srow"><span class="slbl">LOW</span><span class="red">'+lo.toFixed(2)+'</span></div>'+
     '<div class="srow"><span class="slbl">52WK</span><span>'+range52+'</span></div>'+
-    '<div class="srow"><span class="slbl">MCAP</span><span>'+(stock.mc==null?'N/A':fmtMc(stock.mc))+'</span></div>'+
-    '<div class="srow"><span class="slbl">P/E</span><span>'+fnum(stock.pe,1)+'</span></div>'+
+    '<div class="srow"><span class="slbl">MCAP</span><span>'+(liveMc(stock,m.p)==null?'N/A':fmtMc(liveMc(stock,m.p)))+'</span></div>'+
+    '<div class="srow"><span class="slbl">P/E</span><span>'+fnum(livePe(stock,m.p),1)+'</span></div>'+
     '<div class="srow"><span class="slbl">DIV</span><span>'+fnum(stock.div,2)+'</span></div>'+
     '<div class="srow"><span class="slbl">&beta;</span><span>'+fnum(stock.beta,2)+'</span></div>'+
     '<div class="srow"><span class="slbl">EPS / EST</span><span>'+fnum(stock.eps,2)+' / '+fnum(stock.epsE,2)+'</span></div>'+
@@ -1118,10 +1209,15 @@ function repaintTicks(){
     if(onUni){
       var ur = document.getElementById('ur-'+sym);
       if(ur){
-        var u = ur.children;                       // star | rank | tkr | name | sector | px | chg
+        var u = ur.children;                       // star|rank|tkr|name|sector|px|chg|mcap|pe
         u[5].textContent = fnum(m.p,2);
         u[6].textContent = (chg>0?'+':'')+fnum(chg,2)+'%';
         u[6].className = cls;
+        // Live market cap / P/E from SEC shares & TTM EPS x this tick's price -- only where
+        // SEC actually covers the name (else the columns keep their yfinance snapshot).
+        var ut = UT[sym];
+        if(ut && ut.shares) u[7].textContent = fmtMc(ut.shares * m.p / 1e9);
+        if(ut && ut.epsTTM > 0) u[8].textContent = fnum(m.p / ut.epsTTM, 1);
         flash(u[5], dir);
       }
     }
