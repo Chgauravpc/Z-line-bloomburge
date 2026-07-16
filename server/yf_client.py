@@ -139,6 +139,26 @@ def fetch_earnings(ticker: str) -> dict:
         df = yf.Ticker(ticker).get_earnings_dates(limit=8)
     except YFRateLimitError:
         raise  # see fetch_fundamentals -- the caller backs off rather than caching a miss
+    except KeyError as exc:
+        # Unlike the quote and info endpoints, this one has no API behind it: yfinance
+        # scrapes the earnings page, builds a frame out of whatever HTML came back, and only
+        # then selects the column. So a throttled response does not raise YFRateLimitError
+        # here -- it parses into a frame with no 'Earnings Date' column and dies selecting
+        # it, several layers inside the library. Verified: on a connection Yahoo is limiting,
+        # .calendar raises YFRateLimitError for the same ticker this raises KeyError for.
+        #
+        # The blanket except below then cached that as an empty row, and since _sweep treats
+        # a present row as answered, the ticker was never retried -- which is what left 291
+        # of 515 stuck at N/A while coverage cheerfully reported 515/515. Re-raise as the
+        # rate limit it actually is so the sweep backs off and picks the ticker up next
+        # pass. Bounded by FETCH_MAX_RETRIES, so a genuine parse failure here costs a few
+        # retries and is then left absent -- which is honest, and gets retried later,
+        # rather than a fabricated empty that sticks forever.
+        if "Earnings Date" in str(exc):
+            log.info("earnings scrape throttled for %s -- leaving it for the next sweep", ticker)
+            raise YFRateLimitError from exc  # takes no message; _sweep only reads the type
+        log.warning("earnings fetch failed for %s", ticker, exc_info=True)
+        return empty
     except Exception:
         log.warning("earnings fetch failed for %s", ticker, exc_info=True)
         return empty

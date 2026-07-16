@@ -9,10 +9,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import config, fred_client, news_client, stream_client, yf_client
+from server import config, fred_client, news_client, sec_client, stream_client, yf_client
 from server.cache import cache
 from server.db import init_db
-from server.routers import auth, econ, feed, history, keys, messages, news, stream, universe, world
+from server.routers import auth, econ, feed, history, keys, messages, news, sec, stream, universe, world
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -96,7 +96,7 @@ async def _sweep(key, fetch):
                 try:
                     store[ticker] = await asyncio.to_thread(fetch, ticker)
                     return
-                except YFRateLimitError:
+                except (YFRateLimitError, sec_client.SECRateLimitError):
                     throttle.back_off(config.RATE_LIMIT_COOLDOWN_SEC * (attempt + 1))
                 except Exception:
                     log.warning("%s fetch failed for %s", key, ticker)
@@ -115,6 +115,16 @@ async def refresh_fundamentals():
 
 async def refresh_earnings():
     await _sweep("earnings", yf_client.fetch_earnings)
+
+
+async def refresh_sec_facts():
+    # As-filed fundamentals from data.sec.gov. Same bounded/throttled sweep as the yfinance
+    # loops -- SEC just changes far less often (quarterly), so this runs daily.
+    await _sweep("sec:facts", sec_client.fetch_company_facts)
+
+
+async def refresh_sec_filings():
+    await _sweep("sec:filings", sec_client.fetch_recent_filings)
 
 
 async def refresh_world():
@@ -208,6 +218,13 @@ BACKGROUND_TASKS = [
     ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
 ]
 
+# SEC loops are registered separately in lifespan (only when SEC_ENABLED and the CIK map
+# loaded), so a SEC outage or a missing User-Agent can't stall the rest of the terminal.
+SEC_TASKS = [
+    ("sec_facts", config.SEC_REFRESH_SEC, refresh_sec_facts),
+    ("sec_filings", config.SEC_REFRESH_SEC, refresh_sec_filings),
+]
+
 
 async def _loop(name, interval, fn):
     while True:
@@ -229,6 +246,16 @@ async def lifespan(app: FastAPI):
         tasks += stream_client.start(config.TICKERS)
         tasks.append(asyncio.create_task(stream.broadcast_loop()))
 
+    if config.SEC_ENABLED:
+        # Load the ticker->CIK directory before starting the SEC loops -- every SEC endpoint
+        # is keyed by CIK. If it fails (e.g. blank User-Agent -> 403), skip the loops rather
+        # than spin them uselessly; the rest of the terminal is unaffected.
+        if await asyncio.to_thread(sec_client.load_cik_map):
+            tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in SEC_TASKS]
+            log.info("started %d SEC refresh loops", len(SEC_TASKS))
+        else:
+            log.warning("SEC CIK map empty -- SEC refresh loops not started")
+
     yield
     for task in tasks:
         task.cancel()
@@ -247,6 +274,7 @@ app.include_router(auth.router)
 app.include_router(keys.router)
 app.include_router(messages.router)
 app.include_router(stream.router)
+app.include_router(sec.router)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 
