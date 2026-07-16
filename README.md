@@ -72,3 +72,38 @@ secrecy). Known limitations, by design:
   guarantees hold regardless; this only affects protection against that specific
   active-MITM scenario.
 - This has not been through an independent security audit.
+
+## Z-Line Copilot — AI analyst in the terminal
+Adds an AI assistant to the ZLCG terminal, accessible from the `bbg>` command bar.
+
+### What it does
+- New terminal command: `AI <question>` (e.g. `AI what is the 10 year yield right now?`)
+- Answers appear in a new amber Copilot panel above the command bar
+  (close with the `[x]` button or `Esc`)
+- The backend calls Claude (Anthropic API) in an **agent loop with tools**:
+  the model can look up live data from our existing cache (`get_quote`,
+  `get_macro`) instead of guessing numbers, then answers in terminal style
+
+### Changes
+- **`server/routers/copilot.py`** (new) — `POST /api/copilot` endpoint, Claude
+  tool-runner loop, and cache-backed tools
+- **`server/main.py`** — register the copilot router
+- **`index.html`** — `AI` command branch in the command handler, copilot panel
+  (HTML/CSS), and `askCopilot` / panel show-hide functions
+- **`requirements.txt`** — add `anthropic`
+
+### Setup
+The endpoint reads the API key from the `ANTHROPIC_API_KEY` environment
+variable — **no key is stored in code or in this repo.**
+
+Without a key set, the feature degrades gracefully: `AI <question>` returns
+`COPILOT OFFLINE: no API key configured yet` — the full pipeline is testable
+with no account and no cost. Once a key is set (`setx ANTHROPIC_API_KEY ...`
+on Windows, then restart the server), live answers work with zero code changes.
+
+### How to test
+1. `pip install -r requirements.txt`
+2. `uvicorn server.main:app --reload`
+3. Open the terminal, type `AI hello` in the `bbg>` bar
+4. Expect the Copilot panel with the OFFLINE message (or a live answer if you
+   have a key configured)
