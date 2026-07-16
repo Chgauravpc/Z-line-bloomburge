@@ -17,8 +17,10 @@ public domain (usa.gov/publicdomain/label/1.0/), freely displayable and redistri
 """
 
 import logging
+import re
 import time
 from datetime import date
+from html import unescape
 
 import requests
 from defusedxml import ElementTree  # stdlib xml.etree is not safe against entity-expansion DoS
@@ -102,9 +104,52 @@ _EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
 
 
+def _supersede(points: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Collapse re-reports of the same period down to the value that is currently true.
+
+    XBRL does not hand back one value per period. A filer restates the same (start, end)
+    window in every later filing that shows it as a comparative, so a single concept
+    carries many points for one quarter -- each stamped with the accession and 'filed'
+    date it came from. Ordering by period end alone therefore picks an arbitrary one of
+    those, which is how a superseded figure reaches the screen.
+
+    Keeping max(filed) per period is the whole rule: the newest filing to speak about a
+    period is the one that supersedes the rest. Where the surviving value actually differs
+    from what an earlier filing claimed, that period was restated -- returned separately so
+    the UI can mark it rather than silently swapping the number.
+    """
+    by_period: dict[tuple, list[dict]] = {}
+    for p in points:
+        by_period.setdefault((p.get("start"), p["end"]), []).append(p)
+
+    kept, restated = [], []
+    for (_start, end), group in by_period.items():
+        group.sort(key=lambda p: (p.get("filed") or "", p.get("accn") or ""))
+        winner = group[-1]
+        kept.append(winner)
+        prior = [p for p in group[:-1] if p.get("val") != winner.get("val")]
+        if prior:
+            restated.append({
+                "start": _start,   # a quarter and a YTD window can share an end date
+                "end": end,
+                "from": prior[-1].get("val"),
+                "to": winner.get("val"),
+                "filed": winner.get("filed"),
+            })
+    kept.sort(key=lambda p: p["end"])
+    restated.sort(key=lambda r: r["end"])
+    return kept, restated
+
+
 def _concept_points(facts: dict, tags: tuple[str, ...], unit: str) -> list[dict]:
     """Return the datapoints for the first matching concept, searching both the us-gaap and
-    dei taxonomies. Points are sorted oldest-first by period end."""
+    dei taxonomies. Points are sorted oldest-first by period end, with each period reduced
+    to its latest-filed (non-superseded) value -- see _supersede."""
+    return _concept_series(facts, tags, unit)[0]
+
+
+def _concept_series(facts: dict, tags: tuple[str, ...], unit: str) -> tuple[list[dict], list[dict]]:
+    """_concept_points plus the restatement log for the same concept."""
     for taxonomy in ("us-gaap", "dei"):
         block = (facts.get(taxonomy) or {})
         for tag in tags:
@@ -113,9 +158,8 @@ def _concept_points(facts: dict, tags: tuple[str, ...], unit: str) -> list[dict]
                 continue
             pts = (concept.get("units") or {}).get(unit)
             if pts:
-                return sorted((p for p in pts if p.get("end") and p.get("val") is not None),
-                              key=lambda p: p["end"])
-    return []
+                return _supersede([p for p in pts if p.get("end") and p.get("val") is not None])
+    return [], []
 
 
 def _latest(points: list[dict]):
@@ -150,6 +194,19 @@ def _latest_flow(points: list[dict]):
     return _latest(_quarterly(points)) or _latest(points)
 
 
+def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
+    """Keep only revisions to periods we display, newest last. A period restated more than once
+    yields one entry -- the reader wants 'this number moved', not its edit history."""
+    if not ends:
+        return []
+    seen, out = set(), []
+    for r in restated:
+        if r["end"] in ends and r["end"] not in seen:
+            seen.add(r["end"])
+            out.append(r)
+    return out
+
+
 def _eps_ttm(points: list[dict]) -> float | None:
     """Trailing-twelve-month diluted EPS -- the denominator for the client-side live P/E.
     Prefer the most recent annual (~365-day) figure; else sum the last four true quarters."""
@@ -177,9 +234,9 @@ def fetch_company_facts(ticker: str) -> dict:
         return {}
     facts = data.get("facts") or {}
 
-    rev_pts = _concept_points(facts, _REV_TAGS, "USD")
+    rev_pts, rev_restated = _concept_series(facts, _REV_TAGS, "USD")
     ni_pts = _concept_points(facts, ("NetIncomeLoss",), "USD")
-    eps_pts = _concept_points(facts, _EPS_TAGS, "USD/shares")
+    eps_pts, eps_restated = _concept_series(facts, _EPS_TAGS, "USD/shares")
     share_pts = _concept_points(facts, _SHARE_TAGS, "shares")
     assets = _latest(_concept_points(facts, ("Assets",), "USD"))
     liab = _latest(_concept_points(facts, ("Liabilities",), "USD"))
@@ -204,6 +261,15 @@ def fetch_company_facts(ticker: str) -> dict:
         "equity": equity["val"] if equity else None,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
+        # Only flag a revision to a figure we actually put on screen. Scoping this tightly is
+        # what keeps the marker meaningful: a company's full history is full of benign
+        # re-statements -- above all retroactive split adjustments, which rewrite every past
+        # EPS (Apple's 2020 4-for-1 turns a filed 2.55 into 0.64) without anything being wrong.
+        # Superseding those is right; captioning them "restated" is not.
+        "restated": {
+            "rev": _restatements_for(rev_restated, {t["end"] for t in trend}),
+            "eps": _restatements_for(eps_restated, {eps["end"]} if eps else set()),
+        },
     }
     # A row is only useful if at least one primary metric came back.
     if not any(out[k] is not None for k in ("rev", "netIncome", "eps", "shares")):
@@ -217,34 +283,398 @@ def _archive_url(cik: str, accn: str, doc: str) -> str:
     return f"{_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}/{doc}"
 
 
-def fetch_recent_filings(ticker: str) -> list[dict]:
-    """The company's latest filings (all forms), newest-first. Powers the SEC filings feed in
-    the news panel and the detail-panel filings list; the Form 4 subset drives insider
-    activity. Empty list when there is no CIK or no data."""
+# The 8-K item code is the difference between "AAPL filed an 8-K" (noise) and "AAPL is
+# reporting earnings" / "AAPL's CFO just left" (signal). Only the codes worth a headline are
+# named; anything else falls through as its bare number rather than being dropped, since an
+# unlabelled item is still better than none.
+_8K_ITEMS = {
+    "1.01": "Material Agreement",
+    "1.03": "Bankruptcy",
+    "2.01": "Completion of Acquisition",
+    "2.02": "Results of Operations",
+    "2.05": "Exit/Disposal Costs",
+    "3.01": "Listing/Delisting Notice",
+    "4.01": "Auditor Change",
+    "4.02": "Non-Reliance on Prior Financials",
+    "5.02": "Director/Officer Change",
+    "5.07": "Shareholder Vote Results",
+    "7.01": "Reg FD Disclosure",
+    "8.01": "Other Events",
+}
+
+# Forms worth guaranteeing per company, whatever else the filer has been submitting.
+_KEY_FORMS = ("10-K", "10-Q", "8-K", "DEF 14A", "S-1")
+
+_RECENT_MAX = 40
+
+
+def _base_form(form: str) -> str:
+    """'10-K/A' -> '10-K'. Amendments are the same document restated, not a new kind."""
+    return form[:-2] if form.endswith("/A") else form
+
+
+def _key_form_slot(form: str) -> str | None:
+    """Which _KEY_FORMS bucket a form belongs to, ignoring the amendment suffix. 424B is a
+    family (424B2, 424B3, ...) rather than one form, so it matches by prefix."""
+    base = _base_form(form)
+    if base.startswith("424B"):
+        return "424B"
+    return base if base in _KEY_FORMS else None
+
+
+def _filing_row(cik: str, form: str, date: str, accn: str, doc: str,
+                report_date: str, accepted: str, items: str, desc: str) -> dict:
+    codes = [c.strip() for c in (items or "").split(",") if c.strip()]
+    return {
+        "form": form,
+        "baseForm": _base_form(form),
+        "isAmendment": form.endswith("/A"),
+        "filingDate": date,
+        # Second-precision; filingDate is only a day, so several filings share it. Ordering the
+        # news feed by day alone shuffles same-day filings arbitrarily.
+        "acceptedAt": accepted or None,
+        "reportDate": report_date or None,
+        "items": [{"code": c, "label": _8K_ITEMS.get(c)} for c in codes],
+        "desc": desc or None,
+        "accn": accn,
+        "primaryDocument": doc,
+        "url": _archive_url(cik, accn, doc) if doc else
+               f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&CIK={cik}",
+    }
+
+
+def _company_meta(data: dict) -> dict:
+    """Company profile carried by the same submissions.json we fetch for filings -- free.
+
+    sicDescription is the regulator's own industry label (config.UNIVERSE's sector is our
+    hardcoded guess); fiscalYearEnd is what explains an off-calendar quarter, e.g. Apple's
+    0926 means its Q1 is not the calendar Q1.
+    """
+    return {
+        "name": data.get("name"),
+        "sic": data.get("sic"),
+        "sicDescription": data.get("sicDescription"),
+        "fiscalYearEnd": data.get("fiscalYearEnd"),
+        "category": data.get("category"),
+        "entityType": data.get("entityType"),
+        "exchanges": data.get("exchanges") or [],
+        "stateOfIncorporation": data.get("stateOfIncorporation"),
+        "formerNames": [n.get("name") for n in (data.get("formerNames") or []) if n.get("name")],
+        "hasInsiderFilings": bool(data.get("insiderTransactionForIssuerExists")),
+    }
+
+
+def fetch_recent_filings(ticker: str) -> dict:
+    """One company's filing history and profile, from a single submissions.json request.
+
+    Returns {filings, keyForms, meta}:
+      * filings  -- newest ~40 of any form, for the news feed and detail list (the Form 4
+                    subset drives insider activity).
+      * keyForms -- newest 10-K/10-Q/8-K/DEF 14A/S-1/424B, guaranteed even when it falls
+                    outside that window. A heavy filer (JPM submits constantly) can push its
+                    10-K well past the newest 40, so scanning only the feed silently loses
+                    the annual report.
+      * meta     -- company profile, already in this response; see _company_meta.
+
+    Empty dict when there is no CIK or no data.
+    """
+    cik = _cik(ticker)
+    if not cik:
+        return {}
+    data = _get(f"{_SEC}/submissions/CIK{cik}.json")
+    if not isinstance(data, dict):
+        return {}
+    recent = ((data.get("filings") or {}).get("recent")) or {}
+    forms = recent.get("form") or []
+
+    def col(name):
+        # Every column in filings.recent is a parallel array; short/missing ones are padded so
+        # a filer that omits one (items is often absent) doesn't truncate the zip.
+        vals = recent.get(name) or []
+        return list(vals) + [""] * (len(forms) - len(vals))
+
+    rows = [
+        _filing_row(cik, form, date, accn, doc, rdate, acc, items, desc)
+        for form, date, accn, doc, rdate, acc, items, desc in zip(
+            forms, col("filingDate"), col("accessionNumber"), col("primaryDocument"),
+            col("reportDate"), col("acceptanceDateTime"), col("items"),
+            col("primaryDocDescription"))
+    ]
+
+    # filings.recent is already newest-first; scan it in order so the first hit per slot wins.
+    # An amendment supersedes the form it amends, and being newer it is seen first anyway.
+    key_forms: dict[str, dict] = {}
+    for r in rows:
+        slot = _key_form_slot(r["form"])
+        if slot and slot not in key_forms:
+            key_forms[slot] = r
+
+    return {"filings": rows[:_RECENT_MAX], "keyForms": key_forms, "meta": _company_meta(data)}
+
+
+def _submissions_for(ticker: str) -> dict:
+    """The daily sweep's submissions payload for a ticker, fetched fresh if the sweep hasn't
+    reached it yet. The on-demand parsers below all start from a filing, so they share this."""
+    from server.cache import cache  # local import avoids a cycle at module load
+    cached = (cache.get("sec:filings") or {}).get(ticker.upper())
+    if isinstance(cached, dict) and cached.get("filings"):
+        return cached
+    return fetch_recent_filings(ticker) or {}
+
+
+def _filings_for(ticker: str) -> list[dict]:
+    return _submissions_for(ticker).get("filings") or []
+
+
+def _key_form(ticker: str, *slots: str) -> dict | None:
+    """Newest filing for the first of `slots` the company actually has (e.g. 10-K, else 10-Q)."""
+    key_forms = _submissions_for(ticker).get("keyForms") or {}
+    for slot in slots:
+        if key_forms.get(slot):
+            return key_forms[slot]
+    return None
+
+
+def _accn_dir(cik: str, accn: str) -> str:
+    return f"{_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}"
+
+
+# --- segment revenue (as-filed, from the rendered statements) -------------------------------
+
+# companyfacts is dimensionless -- every datapoint is start/end/val/accn/fy/fp/form/filed/frame
+# with no segment axis -- so revenue by product or geography cannot come from the XBRL API at
+# all. It has to be read out of the filing. Rather than resolve dimensions against contexts in
+# the multi-MB inline-XBRL instance, we use the statements SEC has already rendered: every
+# filing ships a FilingSummary.xml indexing small per-statement R#.htm tables, and the
+# disaggregation table is one ~20KB fetch away. Same numbers, a fraction of the work.
+_SEG_REPORT_RE = re.compile(r"disaggregat|segment|geograph", re.I)
+# Every topic appears three times in FilingSummary -- as the prose Note, as its Tables, and as
+# the Details that actually hold the numbers. MenuCategory says which is which, so the choice
+# is structural rather than a guess at the title. "Narrative (Details)" is prose despite the
+# category, and the reports below are real tables of the wrong thing (assets, reconciliations).
+_SEG_REJECT_RE = re.compile(
+    r"narrative|additional info|long-lived|reconcil|unearned revenue|deferred revenue"
+    r"|identifiable assets|total assets", re.I)
+# Rank the surviving Details reports: the product/service split is the one worth showing, then
+# anything revenue-shaped, then a bare segment table.
+_SEG_SCORE = ((re.compile(r"disaggregat", re.I), 3),
+              (re.compile(r"revenue|net sales", re.I), 2),
+              (re.compile(r"segment", re.I), 1))
+_SCALE_RE = re.compile(r"\$?\s*in\s+(thousand|million|billion)s?", re.I)
+_SCALES = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
+_TAG_RE = re.compile(r"<[^>]+>")
+_ROW_RE = re.compile(r"<tr[^>]*>(.*?)</tr>", re.S | re.I)
+_CELL_RE = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.S | re.I)
+_NUM_RE = re.compile(r"^\(?\$?\s*-?[\d,]+(?:\.\d+)?\)?$")
+# R-file column headers are period end-dates, always rendered "Sep. 27, 2025".
+_DATE_RE = re.compile(r"^[A-Z][a-z]{2}\.?\s+\d{1,2},\s+\d{4}$")
+
+_SEG_MAX_ROWS = 24
+
+
+# A segment is a business ("iPhone", "Intelligent Cloud"). These are the things that sit in the
+# same column and are not: period captions, table furniture, and XBRL's own bracketed labels.
+_NOT_SEGMENT_RE = re.compile(
+    r"^\W*$|\[|table continued|months ended|year ended|fiscal year|^total$|^\d|:$"
+    r"|^see |^\(|footnote", re.I)
+
+
+def _is_segment_name(label: str) -> bool:
+    return bool(label) and len(label) <= 60 and not _NOT_SEGMENT_RE.search(label) \
+        and not _DATE_RE.match(label)
+
+
+def _segment_label(label: str) -> str:
+    """A cell sitting on several XBRL axes renders every member, pipe-separated ("Walmart U.S. |
+    Operating Segments"). Only the leading member names the business; the rest is the axis it
+    was reported on."""
+    return label.split("|")[0].strip()
+
+
+def _text(html_fragment: str) -> str:
+    return unescape(_TAG_RE.sub(" ", html_fragment)).replace("\xa0", " ").strip()
+
+
+def _num(cell: str) -> float | None:
+    """Parse an R-file money cell. Accounting negatives are parenthesised, not signed."""
+    c = cell.strip()
+    if not c or not _NUM_RE.match(c):
+        return None
+    neg = c.startswith("(") and c.endswith(")")
+    c = c.strip("()").replace("$", "").replace(",", "").strip()
+    try:
+        v = float(c)
+    except ValueError:
+        return None
+    return -v if neg else v
+
+
+def _segment_report_url(cik: str, accn: str) -> str | None:
+    """Find the rendered disaggregation/segment table in a filing's report index."""
+    xml = _get(f"{_accn_dir(cik, accn)}/FilingSummary.xml", json=False)
+    if not xml:
+        return None
+    try:
+        root = ElementTree.fromstring(xml)
+    except Exception:
+        return None
+    best, best_score = None, 0
+    for rep in root.findall(".//Report"):
+        short = (rep.findtext("ShortName") or "")
+        fname = (rep.findtext("HtmlFileName") or "").strip()
+        if not fname or (rep.findtext("MenuCategory") or "") != "Details":
+            continue
+        if not _SEG_REPORT_RE.search(short) or _SEG_REJECT_RE.search(short):
+            continue
+        score = next((s for pat, s in _SEG_SCORE if pat.search(short)), 0)
+        if score > best_score:
+            best, best_score = f"{_accn_dir(cik, accn)}/{fname}", score
+    return best
+
+
+def _parse_segment_table(html: str) -> dict:
+    """Read an R-file table into {periods, scale, rows}.
+
+    Layout: a header row of period end-dates, then for each segment a bare label row followed
+    by its value row(s). The label carries no values and the values carry no label, so the
+    segment name has to be held across rows rather than read off one.
+    """
+    scale = 1.0
+    m = _SCALE_RE.search(_text(html[:4000]))
+    if m:
+        # The table header states the unit once ("$ in Millions"); the cells are bare numbers.
+        # Miss it and every figure is out by a factor of a million.
+        scale = _SCALES[m.group(1).lower()]
+
+    periods: list[str] = []
+    rows: list[dict] = []
+    current: str | None = None
+
+    for raw in _ROW_RE.findall(html):
+        cells = [_text(c) for c in _CELL_RE.findall(raw)]
+        cells = [c for c in cells if c]
+        if not cells:
+            continue
+        values = [_num(c) for c in cells[1:]]
+        has_values = any(v is not None for v in values)
+
+        # The header spans two rows -- a colspan caption ("12 Months Ended") above the actual
+        # column dates -- so the dates are what we key on, not row position. Being an
+        # all-dates row it also has no label column, unlike every row beneath it.
+        if not periods and all(_DATE_RE.match(c) for c in cells):
+            periods = cells
+            continue
+        if not has_values:
+            label = cells[0]
+            # A bare label row is either a segment name or boilerplate ("... [Line Items]").
+            if len(cells) == 1 and _is_segment_name(label):
+                current = _segment_label(label)
+            continue
+        if current and re.search(r"net sales|revenue|total", cells[0], re.I):
+            vals = [v * scale if v is not None else None for v in values]
+            if any(v for v in vals):  # a segment reported as all-zero/None is a parse miss
+                rows.append({"segment": current, "values": vals})
+            current = None
+
+    # A name seen twice means we latched onto a caption that repeats down the table rather than
+    # a business, so the row after it is the same figure again -- keep the first, drop the echo.
+    deduped, seen = [], set()
+    for r in rows:
+        if r["segment"] not in seen:
+            seen.add(r["segment"])
+            deduped.append(r)
+    return {"periods": periods, "rows": deduped[:_SEG_MAX_ROWS]}
+
+
+def fetch_segments(ticker: str) -> dict:
+    """Revenue broken out by product/service or geography, from the newest 10-K (else 10-Q).
+
+    On-demand, not swept: it costs two requests and only changes quarterly. Returns {} when
+    the filer has no matching rendered report -- coverage is inherently partial, since filers
+    name and shape these statements however they like. (The fallback for a miss would be
+    resolving dimensions in the raw inline-XBRL instance; not worth it for the tail.)
+    """
+    cik = _cik(ticker)
+    if not cik:
+        return {}
+    filing = _key_form(ticker, "10-K", "10-Q")
+    if not filing:
+        return {}
+    url = _segment_report_url(cik, filing["accn"])
+    if not url:
+        return {}
+    html = _get(url, json=False)
+    if not html:
+        return {}
+    out = _parse_segment_table(html)
+    if not out.get("rows"):
+        return {}
+    out["form"] = filing["form"]
+    out["filingDate"] = filing.get("filingDate")
+    out["url"] = filing.get("url")
+    return out
+
+
+# --- subsidiaries (Exhibit 21 of the 10-K) -------------------------------------------------
+
+# The accession's index.json lists filenames but types them by icon ("text.gif"), so it cannot
+# tell an exhibit apart from the filing. The index-headers document carries the real SGML
+# <TYPE>/<FILENAME> pairs -- but escaped, as &lt;TYPE&gt;, because it renders the header as
+# visible text. It has to be unescaped before matching or nothing is found.
+_EX21_DOC_RE = re.compile(
+    r"<TYPE>(EX-21[^\s<]*).*?<FILENAME>\s*([^\s<]+)", re.S | re.I)
+_EX21_MAX = 60
+_JURIS_RE = re.compile(r"^[A-Za-z .,'()\-/&]+$")
+
+
+def _exhibit21_url(cik: str, accn: str) -> str | None:
+    txt = _get(f"{_accn_dir(cik, accn)}/{accn}-index-headers.html", json=False)
+    if not txt:
+        return None
+    m = _EX21_DOC_RE.search(unescape(txt))
+    return f"{_accn_dir(cik, accn)}/{m.group(2)}" if m else None
+
+
+def _parse_exhibit21(html: str) -> list[dict]:
+    """Pull subsidiary name/jurisdiction pairs out of an Ex-21.
+
+    There is no schema here -- Ex-21 is prose, and filers render it as a two-column table, a
+    three-column table, or a plain list. We only trust the table shape, and only when a row
+    looks like (name, jurisdiction); anything else returns nothing rather than inventing rows.
+    """
+    out = []
+    for raw in _ROW_RE.findall(html):
+        cells = [_text(c) for c in _CELL_RE.findall(raw)]
+        cells = [c for c in cells if c]
+        if len(cells) < 2:
+            continue
+        name, juris = cells[0], cells[1]
+        if len(name) < 2 or len(name) > 120 or _NUM_RE.match(name):
+            continue
+        if re.search(r"subsidiar|jurisdiction|entity|name of", name, re.I):
+            continue  # header row
+        if not _JURIS_RE.match(juris) or len(juris) > 60:
+            continue
+        out.append({"name": name, "jurisdiction": juris})
+        if len(out) >= _EX21_MAX:
+            break
+    return out
+
+
+def fetch_exhibit21(ticker: str) -> list[dict]:
+    """Subsidiaries from the newest 10-K's Exhibit 21. On-demand; [] when absent or
+    unparseable (many filers' exhibits are free text, which we deliberately do not guess at)."""
     cik = _cik(ticker)
     if not cik:
         return []
-    data = _get(f"{_SEC}/submissions/CIK{cik}.json")
-    if not isinstance(data, dict):
+    filing = _key_form(ticker, "10-K")
+    if not filing:
         return []
-    recent = ((data.get("filings") or {}).get("recent")) or {}
-    forms = recent.get("form") or []
-    dates = recent.get("filingDate") or []
-    accns = recent.get("accessionNumber") or []
-    docs = recent.get("primaryDocument") or []
-    out = []
-    for form, date, accn, doc in zip(forms, dates, accns, docs):
-        out.append({
-            "form": form,
-            "filingDate": date,
-            "accn": accn,
-            "primaryDocument": doc,
-            "url": _archive_url(cik, accn, doc) if doc else
-                   f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&CIK={cik}",
-        })
-        if len(out) >= 40:
-            break
-    return out
+    url = _exhibit21_url(cik, filing["accn"])
+    if not url:
+        return []
+    html = _get(url, json=False)
+    return _parse_exhibit21(html) if html else []
 
 
 # --- insider transactions (Form 4) ---------------------------------------------------------
@@ -317,11 +747,7 @@ def fetch_insider_form4(ticker: str, limit: int) -> list[dict]:
     cik = _cik(ticker)
     if not cik:
         return []
-    from server.cache import cache  # local import avoids a cycle at module load
-    filings = (cache.get("sec:filings") or {}).get(ticker)
-    if not filings:
-        filings = fetch_recent_filings(ticker)
-    form4s = [f for f in filings if f.get("form") == "4"][:limit]
+    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
 
     out = []
     for f in form4s:

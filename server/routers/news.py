@@ -19,6 +19,15 @@ _SEC_FORMS = {"8-K", "10-Q", "10-K", "4", "6-K", "S-1", "SC 13D", "SC 13G"}
 SEC_NEWS_QUOTA = 25   # slots reserved for the freshest SEC filings (see get_news)
 
 
+def _filing_title(ticker: str, f: dict) -> str:
+    """'AAPL filed 8-K' says almost nothing -- an 8-K covers everything from a new credit
+    agreement to the CFO resigning. The item code is what carries the news, so name it when the
+    filer gave us one we recognise."""
+    title = f"{ticker} filed {f['form']}"
+    labels = [i["label"] for i in f.get("items") or [] if i.get("label")]
+    return f"{title} — {labels[0]}" if labels else title
+
+
 def _sec_filing_items() -> list[dict]:
     """Recent SEC filings as news items -- ground-truth ticker-tagged (we queried by ticker),
     so they flow through the same live-price tagging as yfinance per-ticker items. Bounded to
@@ -29,20 +38,22 @@ def _sec_filing_items() -> list[dict]:
     # filings still float to the top and stale ones fall off.
     cutoff = (date.today() - timedelta(days=30)).isoformat()
     out = []
-    for t, filings in by_ticker.items():
-        for f in filings:
-            if f.get("form") not in _SEC_FORMS:
+    for t, subs in by_ticker.items():
+        for f in (subs or {}).get("filings") or []:
+            if f.get("baseForm") not in _SEC_FORMS:
                 continue
             if (f.get("filingDate") or "") < cutoff:
                 continue
-            title = f"{t} filed {f['form']}"
+            title = _filing_title(t, f)
             out.append({
                 "id": _story_id(f.get("url"), title),
                 "title": title,
                 "summary": None,
                 "link": f.get("url"),
                 "source": "SEC EDGAR",
-                "pubDate": f.get("filingDate"),
+                # acceptedAt is second-precision where filingDate is only a day; without it
+                # every same-day filing sorts identically and the newest is not on top.
+                "pubDate": f.get("acceptedAt") or f.get("filingDate"),
                 "tickers": [t],
             })
     return out
