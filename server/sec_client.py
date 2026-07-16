@@ -21,6 +21,7 @@ import re
 import time
 from datetime import date
 from html import unescape
+from urllib.parse import quote
 
 import requests
 from defusedxml import ElementTree  # stdlib xml.etree is not safe against entity-expansion DoS
@@ -96,9 +97,63 @@ def _cik(ticker: str) -> str | None:
     return _CIK.get(ticker.upper())
 
 
+# Tickers we have already tried to repair, so the fallback below costs at most one lookup per
+# ticker per process (and nothing at all for the ~514/515 whose mapping is fine).
+_CIK_REPAIRED: set[str] = set()
+_ATOM_CIK_RE = re.compile(r"CIK=(\d{1,10})")
+
+
+def _edgar_cik_by_ticker(ticker: str) -> str | None:
+    """Ask EDGAR's company search which CIK actually files 10-Ks under this ticker.
+
+    company_tickers.json is a flat snapshot of who *holds* a ticker; this endpoint is derived
+    from the filings themselves, so it answers the question we actually care about -- who
+    reports the financials. Constraining to type=10-K is what makes it authoritative for our
+    purposes: an entity filing annual reports under a ticker is the operating company behind
+    it, whatever the mapping file says. Returns None for an unknown ticker or any failure.
+    """
+    txt = _get(f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&ticker={quote(ticker)}"
+               "&type=10-K&dateb=&owner=include&count=1&output=atom", json=False)
+    if not isinstance(txt, str):
+        return None
+    m = _ATOM_CIK_RE.search(txt)
+    return m.group(1).zfill(10) if m else None
+
+
+def _repair_cik(ticker: str, current: str) -> str:
+    """Re-resolve a ticker whose mapped CIK turned out to hold no financial history.
+
+    A holding-company reorganisation transfers the ticker to a brand-new entity, and SEC's
+    company_tickers.json follows it there -- but the filing history stays with the operating
+    company under its old CIK. XOM is the live example: the file maps it to CIK 2115436
+    ("ExxonMobil Holdings Corp", incorporated 2026-07, carrying only a fee-disclosure
+    taxonomy) while every statement ever filed sits under CIK 34088. Nothing about that
+    entity is wrong -- it really does hold the ticker -- so the mapping cannot be second
+    guessed up front; it only reveals itself as wrong when the data comes back empty.
+
+    Repairs _CIK in place, so the sweep that notices first fixes the ticker for every other
+    SEC path (filings, segments, Ex-21, insider) rather than each rediscovering it. Returns
+    the CIK to use -- the original when there is nothing better, so a failed lookup is a
+    no-op rather than a regression.
+    """
+    t = ticker.upper()
+    if t in _CIK_REPAIRED:
+        return _CIK.get(t) or current
+    _CIK_REPAIRED.add(t)
+    found = _edgar_cik_by_ticker(t)
+    if not found or found == current:
+        return current
+    log.info("SEC CIK remapped for %s: %s -> %s (mapped entity files no financials)",
+             t, current, found)
+    _CIK[t] = found
+    return found
+
+
 # --- company facts (fundamentals + earnings actuals) ---------------------------------------
 
-# Revenue and EPS are reported under several XBRL tags depending on the filer; try in order.
+# Revenue and EPS are reported under several XBRL tags depending on the filer. Order is a
+# preference, not a priority: see _concept_series, which picks whichever of these the filer is
+# still using rather than the first one that happens to exist.
 _REV_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
 _EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
@@ -142,23 +197,45 @@ def _supersede(points: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def _concept_points(facts: dict, tags: tuple[str, ...], unit: str) -> list[dict]:
-    """Return the datapoints for the first matching concept, searching both the us-gaap and
-    dei taxonomies. Points are sorted oldest-first by period end, with each period reduced
-    to its latest-filed (non-superseded) value -- see _supersede."""
+    """Return the datapoints for the best matching concept, searching both the us-gaap and
+    dei taxonomies -- see _concept_series for which of `tags` wins. Points are sorted
+    oldest-first by period end, with each period reduced to its latest-filed
+    (non-superseded) value -- see _supersede."""
     return _concept_series(facts, tags, unit)[0]
 
 
 def _concept_series(facts: dict, tags: tuple[str, ...], unit: str) -> tuple[list[dict], list[dict]]:
-    """_concept_points plus the restatement log for the same concept."""
+    """_concept_points plus the restatement log for the same concept.
+
+    Taking the first tag that exists is wrong, because filers migrate between tags and the
+    abandoned one stays in companyfacts forever. XOM is the live example: it reported revenue
+    as RevenueFromContractWithCustomerExcludingAssessedTax until 2023 and as Revenues since,
+    and both are present -- so first-match pins the terminal to a series that went stale three
+    years ago. Stale-but-plausible is the dangerous failure here: an empty panel reads as
+    missing data, whereas a 2023 figure under a 2026 heading reads as current.
+
+    So within a taxonomy, prefer the tag the filer is actually still using (newest period),
+    falling back to _REV_TAGS order only to break ties. Tags are alternative measures of the
+    same concept rather than parts of it -- Revenues includes income the contract-revenue tag
+    excludes -- so this picks exactly one and never merges them, which would put a step change
+    in the trend at the migration date. us-gaap still wins over dei outright.
+    """
     for taxonomy in ("us-gaap", "dei"):
         block = (facts.get(taxonomy) or {})
-        for tag in tags:
+        best_key = best_pts = None
+        for rank, tag in enumerate(tags):
             concept = block.get(tag)
             if not concept:
                 continue
-            pts = (concept.get("units") or {}).get(unit)
-            if pts:
-                return _supersede([p for p in pts if p.get("end") and p.get("val") is not None])
+            pts = [p for p in ((concept.get("units") or {}).get(unit) or [])
+                   if p.get("end") and p.get("val") is not None]
+            if not pts:
+                continue
+            key = (max(p["end"] for p in pts), -rank)
+            if best_key is None or key > best_key:
+                best_key, best_pts = key, pts
+        if best_pts:
+            return _supersede(best_pts)
     return [], []
 
 
@@ -229,10 +306,23 @@ def fetch_company_facts(ticker: str) -> dict:
     cik = _cik(ticker)
     if not cik:
         return {}
-    data = _get(f"{_SEC}/api/xbrl/companyfacts/CIK{cik}.json")
-    if not isinstance(data, dict):
+
+    def _facts_for(c):
+        d = _get(f"{_SEC}/api/xbrl/companyfacts/CIK{c}.json")
+        return d.get("facts") or {} if isinstance(d, dict) else None
+
+    facts = _facts_for(cik)
+    # No us-gaap taxonomy means we are reading an entity that files no financial statements --
+    # the signature of a stale ticker->CIK mapping after a holdco reorganisation. Re-resolve
+    # and retry once; see _repair_cik. Costs nothing for a company whose facts loaded.
+    if facts is not None and "us-gaap" not in facts:
+        fixed = _repair_cik(ticker, cik)
+        if fixed != cik:
+            better = _facts_for(fixed)
+            if better:
+                facts = better
+    if facts is None:
         return {}
-    facts = data.get("facts") or {}
 
     rev_pts, rev_restated = _concept_series(facts, _REV_TAGS, "USD")
     ni_pts = _concept_points(facts, ("NetIncomeLoss",), "USD")
@@ -382,6 +472,16 @@ def fetch_recent_filings(ticker: str) -> dict:
     if not cik:
         return {}
     data = _get(f"{_SEC}/submissions/CIK{cik}.json")
+    # Every entity's submissions record lists the tickers it trades under, so this response
+    # can confirm its own mapping for free. Ours being absent means company_tickers.json put
+    # us on the wrong entity (see _repair_cik) -- worth catching here as well as in
+    # fetch_company_facts, because the two sweeps run concurrently and whichever notices
+    # first spares the other a day of serving the wrong company's filings.
+    if isinstance(data, dict) and ticker.upper() not in {
+            str(x).upper() for x in (data.get("tickers") or [])}:
+        fixed = _repair_cik(ticker, cik)
+        if fixed != cik:
+            data = _get(f"{_SEC}/submissions/CIK{fixed}.json") or data
     if not isinstance(data, dict):
         return {}
     recent = ((data.get("filings") or {}).get("recent")) or {}
