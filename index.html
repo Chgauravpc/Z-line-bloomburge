@@ -94,12 +94,24 @@
             <div id="sec-financials"></div>
           </div>
           <div class="sec-col">
-            <div class="sec-hdr">RECENT FILINGS</div>
+            <div class="sec-hdr">RECENT FILINGS <span class="sub" id="sec-keyforms"></span></div>
             <div id="sec-filings"></div>
           </div>
         </div>
+        <div class="sec-blk" id="sec-profile-blk">
+          <div class="sec-hdr">PROFILE</div>
+          <div id="sec-profile"></div>
+        </div>
+        <div class="sec-blk" id="sec-segments-blk">
+          <div class="sec-hdr">SEGMENT REVENUE <span class="sub" id="sec-seg-src"></span></div>
+          <div id="sec-segments"></div>
+        </div>
         <div class="sec-hdr">INSIDER ACTIVITY (FORM 4)</div>
         <div id="sec-insider"></div>
+        <div class="sec-blk" id="sec-subs-blk">
+          <div class="sec-hdr">SUBSIDIARIES <span class="sub">// 10-K EX-21</span></div>
+          <div id="sec-subs"></div>
+        </div>
         <div class="sec-disclaimer" id="sec-disclaimer"></div>
       </div>
     </div>
@@ -301,8 +313,11 @@
 #zt-root .PB-row{display:flex;flex-wrap:wrap;}
 #zt-root .det-body{display:flex;gap:14px;}
 #zt-root .det-stats{width:200px;flex-shrink:0;font-size:11px;line-height:1.85;}
-#zt-root .det-stats .srow{display:flex;justify-content:space-between;border-bottom:1px dotted #331f00;padding:2px 0;}
-#zt-root .det-stats .slbl{color:#888;}
+/* Label-left/value-right row. Deliberately NOT scoped to a parent block: it was once
+   .det-stats-only, so when the SEC panel reused the markup every row rendered with its label
+   butted against its value ("NET INCOME$29.58B"). Any block that emits .srow gets the layout. */
+#zt-root .srow{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dotted #331f00;padding:2px 0;}
+#zt-root .slbl{color:#888;}
 #zt-root .det-sec{border-top:2px solid var(--amber);margin-top:8px;padding-top:8px;}
 #zt-root .sec-cols{display:flex;gap:18px;flex-wrap:wrap;}
 #zt-root .sec-col{flex:1;min-width:220px;font-size:11px;line-height:1.85;}
@@ -315,6 +330,25 @@
 #zt-root .sec-itbl td{padding:2px 6px;border-bottom:1px dotted #221500;}
 #zt-root .sec-empty{color:#666;font-size:11px;padding:4px 0;}
 #zt-root .sec-disclaimer{color:#775500;font-size:10px;margin-top:8px;font-style:italic;}
+/* Segment/Ex-21 coverage is partial by nature (filers shape those statements freely), so
+   these blocks stay hidden unless the parse actually produced rows -- an empty frame reads
+   as a bug where absence is normal. */
+#zt-root .sec-blk{display:none;}
+#zt-root .sec-blk.on{display:block;}
+#zt-root .sec-hdr .sub{color:#775500;letter-spacing:0;margin-left:6px;}
+#zt-root .sec-restated{color:var(--cyan);cursor:help;margin-left:4px;}
+#zt-root .sec-kf{color:var(--amber);text-decoration:none;margin-left:6px;}
+#zt-root .sec-kf:hover{color:var(--yellow);}
+#zt-root .sec-item{color:var(--cyan);}
+#zt-root .sec-amd{color:#775500;margin-left:4px;}
+#zt-root .sec-stbl{width:100%;border-collapse:collapse;font-size:11px;}
+#zt-root .sec-stbl th{color:#888;text-align:right;font-weight:normal;border-bottom:1px solid #402a00;padding:3px 6px;}
+#zt-root .sec-stbl th:first-child{text-align:left;}
+#zt-root .sec-stbl td{padding:2px 6px;border-bottom:1px dotted #221500;text-align:right;}
+#zt-root .sec-stbl td:first-child{text-align:left;color:var(--amber);}
+#zt-root .sec-subs{columns:3;font-size:11px;color:#aaa;}
+#zt-root .sec-subs div{break-inside:avoid;padding:1px 0;}
+#zt-root .sec-subs .jur{color:#666;}
 #zt-root .det-charts{flex:1;min-width:0;}
 #zt-root #dchart{width:100%;height:260px;display:block;background:#000;border:1px solid #221500;}
 #zt-root #VCV{width:100%;height:50px;display:block;background:#000;border:1px solid #221500;border-top:none;}
@@ -773,9 +807,13 @@ async function dc2(sym, period){
 async function renderSecSection(sym){
   var fin = document.getElementById('sec-financials'), fil = document.getElementById('sec-filings'),
       ins = document.getElementById('sec-insider'), asof = document.getElementById('sec-asof'),
-      disc = document.getElementById('sec-disclaimer');
+      disc = document.getElementById('sec-disclaimer'), kf = document.getElementById('sec-keyforms'),
+      prof = document.getElementById('sec-profile'), seg = document.getElementById('sec-segments'),
+      segSrc = document.getElementById('sec-seg-src'), subs = document.getElementById('sec-subs');
   fin.innerHTML = fil.innerHTML = ins.innerHTML = '<div class="sec-empty">loading SEC data&hellip;</div>';
-  asof.textContent = ''; disc.textContent = '';
+  asof.textContent = ''; disc.textContent = ''; kf.textContent = '';
+  ['sec-profile-blk','sec-segments-blk','sec-subs-blk'].forEach(function(id){
+    document.getElementById(id).classList.remove('on'); });
   var d;
   try{ d = await fetchJSON('/api/sec/'+encodeURIComponent(sym)); }
   catch(e){ fin.innerHTML = fil.innerHTML = ins.innerHTML = '<div class="sec-empty">SEC data unavailable</div>'; return; }
@@ -785,24 +823,78 @@ async function renderSecSection(sym){
     if(a>=1e12) return '$'+(v/1e12).toFixed(2)+'T'; if(a>=1e9) return '$'+(v/1e9).toFixed(2)+'B';
     if(a>=1e6) return '$'+(v/1e6).toFixed(1)+'M'; return '$'+v.toFixed(0); }
   function srow(l,v){ return '<div class="srow"><span class="slbl">'+l+'</span><span>'+v+'</span></div>'; }
+  function show(id){ document.getElementById(id).classList.add('on'); }
 
   var f = d.facts || {};
+  // A restated period is marked rather than silently swapped -- the figure shown is the
+  // latest-filed one, and the badge carries what it used to say.
+  var rst = f.restated || {};
+  function mark(list){
+    if(!list || !list.length) return '';
+    var r = list[list.length-1];
+    return '<span class="sec-restated" title="restated '+esc(r.filed||'')+': was '+
+      (r.from==null?'—':r.from)+'">&#8635;</span>';
+  }
+
   if(f.rev==null && f.eps==null && f.shares==null){
     fin.innerHTML = '<div class="sec-empty">no SEC financials for this ticker</div>';
   } else {
     asof.textContent = f.asOf ? '// SEC EDGAR 10-Q/10-K · '+f.asOf : '// SEC EDGAR';
     fin.innerHTML =
-      srow('REVENUE', money(f.rev)) + srow('NET INCOME', money(f.netIncome)) +
-      srow('EPS (DILUTED)', f.eps==null?'N/A':f.eps.toFixed(2)) +
+      srow('REVENUE', money(f.rev) + mark(rst.rev)) + srow('NET INCOME', money(f.netIncome)) +
+      srow('EPS (DILUTED)', (f.eps==null?'N/A':f.eps.toFixed(2)) + mark(rst.eps)) +
       srow('EPS TTM', f.epsTTM==null?'N/A':f.epsTTM.toFixed(2)) +
       srow('SHARES OUT', f.shares==null?'N/A':(f.shares/1e9).toFixed(2)+'B') +
       srow('ASSETS', money(f.assets)) + srow('LIABILITIES', money(f.liabilities)) +
       srow('EQUITY', money(f.equity));
   }
 
+  // Key forms are pulled out of the full history, not the recent list -- a heavy filer's 10-K
+  // can sit far outside the newest filings, so this strip is the only place it surfaces.
+  var kfd = d.keyForms || {};
+  kf.innerHTML = ['10-K','10-Q','DEF 14A'].filter(function(k){ return kfd[k]; })
+    .map(function(k){ return '<a class="sec-kf" href="'+esc(kfd[k].url)+'" target="_blank" '+
+      'rel="noopener" title="filed '+esc(kfd[k].filingDate||'')+'">'+esc(k)+'</a>'; }).join('');
+
+  var m = d.meta || {};
+  if(m.sicDescription || m.fiscalYearEnd){
+    var fy = m.fiscalYearEnd ? m.fiscalYearEnd.slice(0,2)+'/'+m.fiscalYearEnd.slice(2) : null;
+    prof.innerHTML =
+      srow('INDUSTRY (SIC)', esc(m.sicDescription||'N/A')) +
+      // Off-calendar year-ends are why a filer's "Q1" is not the calendar Q1 (Apple: 09/26).
+      srow('FISCAL YEAR END', fy ? esc(fy) : 'N/A') +
+      srow('FILER STATUS', esc(m.category||'N/A')) +
+      srow('EXCHANGES', esc((m.exchanges||[]).join(', ')||'N/A')) +
+      (m.formerNames && m.formerNames.length ? srow('FORMERLY', esc(m.formerNames.join(', '))) : '');
+    show('sec-profile-blk');
+  }
+
+  var sg = d.segments || {}, srows = sg.rows || [];
+  if(srows.length){
+    segSrc.textContent = '// '+(sg.form||'')+' '+(sg.filingDate||'');
+    seg.innerHTML = '<table class="sec-stbl"><thead><tr><th>SEGMENT</th>'+
+      (sg.periods||[]).map(function(p){ return '<th>'+esc(p)+'</th>'; }).join('')+
+      '</tr></thead><tbody>'+ srows.map(function(r){
+        return '<tr><td>'+esc(r.segment)+'</td>'+
+          r.values.map(function(v){ return '<td>'+money(v)+'</td>'; }).join('')+'</tr>'; }).join('')+
+      '</tbody></table>';
+    show('sec-segments-blk');
+  }
+
+  var ex = d.exhibit21 || [];
+  if(ex.length){
+    subs.innerHTML = '<div class="sec-subs">'+ ex.map(function(r){
+      return '<div>'+esc(r.name)+' <span class="jur">'+esc(r.jurisdiction)+'</span></div>'; }).join('')+'</div>';
+    show('sec-subs-blk');
+  }
+
   var fl = (d.filings || []).slice(0,12);
   fil.innerHTML = fl.length ? fl.map(function(x){
-    return '<div class="sec-frow"><span class="cyan">'+esc(x.form)+'</span><span>'+esc(x.filingDate)+'</span>'+
+    var items = (x.items||[]).filter(function(i){ return i.label; });
+    var lbl = items.length ? ' <span class="sec-item">'+esc(items[0].label)+'</span>' : '';
+    var amd = x.isAmendment ? '<span class="sec-amd">AMD</span>' : '';
+    return '<div class="sec-frow"><span><span class="cyan">'+esc(x.form)+'</span>'+amd+lbl+'</span>'+
+      '<span>'+esc(x.filingDate)+'</span>'+
       '<a href="'+esc(x.url)+'" target="_blank" rel="noopener">open</a></div>'; }).join('')
     : '<div class="sec-empty">no recent filings</div>';
 
