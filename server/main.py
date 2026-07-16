@@ -282,3 +282,7 @@ app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name
 @app.get("/", include_in_schema=False)
 def serve_index():
     return FileResponse(BASE_DIR / "index.html")
+
+
+from server.routers import auth, econ, copilot
+app.include_router(copilot.router)

@@ -235,6 +235,13 @@
 </div>
 </div>
 
+<div id = "copilot-panel">
+  <div id = "copilot-hdr"> Z-LINE COPILOT 
+    <span onclick ="hideCopilot()" style= "cursor:pointer;float:right">[x]</span>
+  </div>
+  <div id= "copilot-body"></div>
+</div>
+
 <style>
 #zt-root{
   --amber:#ff8c00; --yellow:#ffff00; --green:#00ff00; --red:#ff0000; --cyan:#00ccff; --dimlbl:#443300; --vdim:#221100;
@@ -472,6 +479,14 @@
   #zt-root .world-grid{grid-template-columns:1fr 1fr;}
   #zt-root .macro-grid{grid-template-columns:1fr 1fr;}
 }
+
+#copilot-panel{display:none; position:fixed; bottom:70px; left:12px; right:12px; max-height: 40vh;
+background: #000; border: 1px solid #ff8c00;
+z-index:50; font-family: 'Courier New', monospace;}
+#copilot-panel.show{display:block;}
+#copilot-hdr{color:#ffff00; font-weight: bold; font-size: 12px; padding: 6px 9px; border-bottom:1px solid #221500}
+#copilot-body{color: #ff8c00; font-size: 12px; padding: 8px 10px; white-space: pre-wrap; overflow-y:auto; max-height: calc(40vh - 34px);}
+
 </style>
 
 <script src="/vendor/olm.js"></script>
@@ -1371,6 +1386,12 @@ function rpx(){
 
 document.getElementById('cmdin').addEventListener('keydown', function(e){
   if(e.key !== 'Enter') return;
+  var typed = this.value.trim();
+  if (typed.toUpperCase().startsWith("AI ")){
+    this.value = '';
+    askCopilot(typed.slice(3).trim());
+    return;
+  }
   var raw = this.value.trim().toUpperCase().replace(/<GO>$/,'').trim();
   this.value='';
   if(!raw) return;
@@ -1408,6 +1429,35 @@ function showCmdErr(msg){
   showCmdErr._t = setTimeout(function(){ el.classList.remove('show'); }, 3000);
 }
 
+function showCopilotPanel(text){
+  document.getElementById("copilot-body").textContent = text; 
+  document.getElementById('copilot-panel').classList.add("show");
+  // Nothing in the reply will be interpreted as HTML. 
+}
+function hideCopilot(){
+  document.getElementById("copilot-panel").classList.remove("show");
+}
+
+  window.hideCopilot = hideCopilot;
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Escape') hideCopilot();
+  });
+
+async function askCopilot(question){
+  if(!question){ showCmdErr("USAGE: AI <your question>"); return;}
+  showCopilotPanel("THINKING...");
+  try{
+    const res = await fetch('/api/copilot', {
+      method: "POST",
+      headers: {"Content-Type" : "application/json"},
+      body: JSON.stringify({question: question})
+    });
+    const data = await res.json();
+    showCopilotPanel(data.answer);
+  } catch(err){
+    showCopilotPanel('COPILOT ERROR:' + err.message)
+  }
+}
 function squarify(items, x, y, w, h, tot) {
   if (!items.length) return [];
   const rects = []; let rem = [...items], cx = x, cy = y, cw = w, ch = h;
