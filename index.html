@@ -332,6 +332,10 @@
    as a bug where absence is normal. */
 #zt-root .sec-blk{display:none;}
 #zt-root .sec-blk.on{display:block;}
+/* The srow layout was scoped to .det-stats, so every srow under .det-sec -- financials, and
+   now profile -- rendered with its label butted against its value ("NET INCOME$29.58B"). */
+#zt-root .det-sec .srow{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dotted #331f00;padding:2px 0;}
+#zt-root .det-sec .slbl{color:#888;}
 #zt-root .sec-hdr .sub{color:#775500;letter-spacing:0;margin-left:6px;}
 #zt-root .sec-restated{color:var(--cyan);cursor:help;margin-left:4px;}
 #zt-root .sec-kf{color:var(--amber);text-decoration:none;margin-left:6px;}
