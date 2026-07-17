@@ -27,6 +27,10 @@ def get_quote(ticker: str) -> str:
 
 @beta_tool
 def get_macro() -> str:
+   """ Get the current macro backdrop: 10Y and 2Y Treasury yields, VIX, and the dollar index.
+   Call this for any question about rates, volatility, the dollar, or overall market conditions."""
+   # beta_tool builds the tool's description from this docstring, and the description is what
+   # Claude reads to decide whether to call the tool. Without one the description ships empty.
    out = {}
    for key in ("yield:10Y", "yield:2Y", "vix", "dxy"):
       out[key] = cache.get(key)
@@ -50,7 +54,7 @@ def ask(body: AskBody):
       tools = [get_quote, get_macro], 
       system = (
          "You are Z-Line Copilot, the AI analyst inside the ZLCG market terminal. "
-         "Use the tools for any live market data -never guess numbers"
+         "Use the tools for any live market data -- never guess numbers. "
          "Be terse and precise, like a Bloomberg function."
       ),
       messages = [{"role" : "user", "content" : body.question}], 
