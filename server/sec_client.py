@@ -154,7 +154,16 @@ def _repair_cik(ticker: str, current: str) -> str:
 # Revenue and EPS are reported under several XBRL tags depending on the filer. Order is a
 # preference, not a priority: see _concept_series, which picks whichever of these the filer is
 # still using rather than the first one that happens to exist.
-_REV_TAGS = ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet")
+#
+# RevenuesNetOfInterestExpense is how banks and brokers report their top line -- for them it is
+# *the* headline revenue figure, and none of the general tags below is a substitute. Without it
+# JPM/MS/WFC/GS fell back to a Revenues series each had abandoned years earlier (JPM's stopped
+# in 2014), so the panel showed an 11-year-old quarter beside a current net income: $24.25B of
+# revenue against $16.49B of net income, a 68% margin no bank has ever earned. It is listed
+# first because it only exists for financials, and where it exists it is the right answer --
+# but ordering is nearly moot here, since a filer using it has abandoned the others.
+_REV_TAGS = ("RevenuesNetOfInterestExpense", "RevenueFromContractWithCustomerExcludingAssessedTax",
+             "Revenues", "SalesRevenueNet")
 _EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
 
