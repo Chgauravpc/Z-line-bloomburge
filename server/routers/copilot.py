@@ -20,9 +20,10 @@ class AskBody(BaseModel):
 def get_quote(ticker: str) -> str:
    #Something claude is allowed to call while answering
    """ Get the live cached quote for a ticker symbol, e.g. AAPL"""
-   quotes = cache.get("quotes")
-
-   str(quotes.get(ticker.upper(), "no data for this ticker"))
+   # `or {}`: the quotes sweep may not have run yet, and cache.get returns None on a cold
+   # cache -- .get() on that raises AttributeError inside the tool loop.
+   quotes = cache.get("quotes") or {}
+   return str(quotes.get(ticker.upper(), "no data for this ticker"))
 
 @beta_tool
 def get_macro() -> str:
