@@ -1,0 +1,291 @@
+Understanding the API Endpoints
+Before using the API, it helps to understand how the data is organized and what each endpoint expects. This starts with the Data-Assets endpoint, which provides the foundation for exploring, retrieving, and using FERC data — the same data found in the Data Catalog.
+
+☆
+Data-Assets Endpoint
+Provides core metadata of available FERC data assets and their respective datasets. A single data asset can contain multiple datasets, including their respective IDs to interact with all other endpoints.
+
+Note: Dataset IDs may change over time, so please ensure that the correct ID is being referenced when retrieving data.
+
+Dataset Endpoints
+With a dataset ID in hand, you can use the following endpoints to access the dataset and its supporting information. This includes endpoint responses for metadata, full records, and column definitions to help you understand and use the data correctly.
+
+1
+Details
+Provides additional metadata for a specific dataset, including the number of records, associated industry, last updated timestamp, and email of the designated point of contact.
+
+2
+Data
+Provides the full dataset data, returning the same number of records as specified in the Details endpoint.
+
+Note: There is currently no ability to return a filtered subset of this data.
+
+3
+Dictionary
+Provides data dictionary details for a dataset, including column names, descriptions, and data type.
+
+Note: Data dictionaries do not exist for every dataset.
+Steps for Identifying and Retrieving Required Data:
+To retrieve data from the details, data, and dictionary endpoints, start by visiting the Data-Assets endpoint. The data assets endpoint serves as your central catalog, providing comprehensive metadata for all available datasets. Here, you will find the unique identifier (dataset ID) associated with each available dataset on Data.FERC.gov. This ID is essential for further queries.
+
+Authorization Process
+After registration for an API key is completed, a unique 40-character key is sent to the email address used during sign-up. To activate access, open the API Endpoints page and select the Authorize button. Entering the key in the designated field will grant access to all FERC endpoints once validated. For any issues encountered during this process, please review our Help and support .
+
+Instructions for Navigating API Endpoints
+The following section outlines a clear method for identifying dataset information within the endpoint structure. It explains where key identifiers appear and how they are applied throughout related requests. After entering your API key, begin your search at the Data-Assets endpoint to identify the available datasets and their corresponding IDs. Once you have located the desired dataset, use its ID as a parameter for the Details, Data, and Dictionary endpoints. The below diagram shows where to find the dataset ID in the Data-Assets endpoint response body:
+
+Data-Assets Response
+...
+The JSON structure above demonstrates how data assets are organized and mapped to various unique identifiers, where a top-level array holds key information including data asset IDs, descriptions, and additional metadata to clearly define the type and purpose of each data asset. Within every data asset, a nested array provides a deeper level of detail, containing dataset IDs along with all relevant information required to verify and confirm that the correct dataset is being referenced for any given use case.
+
+Once you have located the desired dataset, use its ID to access its corresponding metadata, data contents, and data dictionary through the Details, Data, and Dictionary endpoints respectively.
+To continue with the above example, you can retrieve the dataset details by using the following:
+
+Dataset ID Parameter Entry
+...
+By replacing the ID with the actual identifier, you can retrieve the specific dataset information in the Details, Data, and Dictionary endpoints. Keep in mind that these IDs are subject to change and the official ID will always be reflected in the Data-Assets endpoint.
+
+API Code Snippet
+We have provided ready-to-use code snippets for every endpoint in the API. Examples are available in Python, JavaScript, Java, curl (bash), and curl (cmd), each preconfigured with the correct query structure for retrieving FERC data.
+
+Access to these samples requires completing the authorization process first. After authorization, open the desired endpoint, select Try it out, and then click on execute button as shown in the diagram below. Once the request runs, the response section expands to display the available code snippets, with the Python example shown by default. Any preferred code snippet can then be copied directly into a project.
+
+code snippet image
+More information on API key usage, supported use cases, and limitations can be found in the 
+To successfully access the Data.FERC.gov API, your API key must be included with every request you make.
+
+Important: Keep your API key private and secure. Sharing your key or exposing it in public repositories can compromise your account and may result in service disruption or throttling.
+
+There are two supported methods to do so:
+
+Using an HTTP Header
+This is the recommended method for passing your API key, as it keeps your key out of the URL and helps maintain better security and logging practices. You include a custom header named X-Api-Key in your API request, with the value set to your API key.
+
+Example request (GET) using curl:
+curl -X GET "https://api.data.ferc.gov/v1/dataset/0/details/" -H "X-Api-key:[YOUR_API_KEY]"
+Replace [YOUR_API_KEY] with your actual API key.
+https://api.data.ferc.gov/v1/dataset/0/details/ is the endpoint you are accessing in this example, and it will be different based on the information you’re looking for.
+The -X GET flag specifies a GET request (which is the default for curl, but included here for clarity).
+The -H flag add the API key header.
+Using a GET Query Parameter:
+Alternatively, you can include your API key as a parameter appended directly to the API endpoint URL using standard HTTP parameters in the query string. This method may be useful for quick testing but is less secure as the key becomes visible in URLs and logs.
+How it works: Appending “?api_key=[YOUR_API_KEY] “to the resource URL.
+
+Example request (GET) using curl using a query parameter:
+curl -X GET "https://api.data.ferc.gov/v1/dataset/0/details/?api_key=[YOUR-API-KEY]"
+Replace [YOUR_API_KEY] with your actual API key.
+Use environment variables or secured storage for our key in production systems.
+Web Service Rate Limits
+FERC imposes limits on the number of API requests you are allowed to make with your API key. The default rate limit for each user is 1,000 requests per hour and is reset on a rolling basis. Exceeding these limits will lead to your FERC API key being temporarily blocked from making further requests. If you need higher rate limits, please contact support.
+
+You can programmatically check your current rate limit and usage details by inspecting the X-RateLimit-Limit and X-RateLimit-Remaining HTTP response headers. For example, since the API has the default hourly limit of 1,000 requests, after making 2 requests, you will receive these HTTP headers in response to the second request:
+
+X-Ratelimit-Limit: 1000
+X-Ratelimit-Limit: 998
+
+ur API provides the necessary services to access data programmatically. You first need to utilize the Data-Assets endpoint to obtain the dataset ID before you can call the Details, Data, and Dictionary endpoints. The dataset ID is required to retrieve the respective dataset information.
+
+Please note that executing the endpoints directly on this page will only return the first 100 rows, whereas you can expect the full dataset when executing them from the browser or your application. You can get a better understanding of our APIs by reviewing our documentaiton.
+
+Data-Assets
+
+
+GET
+/data-assets/
+Fetch metadata information on the data asset and its associated Datasets.
+
+
+Details
+
+
+GET
+/dataset/{id}/details/
+Fetch metadata, data asset, row count, and column information.
+
+
+Data
+
+
+GET
+/dataset/{id}/data/
+Fetch the actual dataset rows
+
+
+Dictionary
+
+
+GET
+/dataset/{id}/dictionary/
+Fetch column descriptions and definitions from available data.
+
+Data Catalog
+Search across FERC's growing collection of open data assets and datasets.
+Listing 1 - 41 of 41 results
+
+Relevance
+Number of results per page:
+All
+Annual Charges
+DATA ASSET
+The Annual Charges data asset contains information pertaining to charges that are assessed to recover costs incurred by the Commission in the performance of its regulatory responsibilities.
+Industry: Hydropower, Oil, Natural Gas, Electric
+Administrative Hydropower Actual
+DATASET
+This table contains data related to ACTUAL administrative hydropower annual charges; including their project number, licensee name, project type, capacity, generation and the annual charge.
+Data Asset: Annual Charges|Industry: Hydropower
+Administrative Hydropower Estimate
+DATASET
+This table contains data related to ESTIMATED administrative hydropower annual charges; including their project number, licensee name, project type, capacity, generation and the annual charge.
+Data Asset: Annual Charges|Industry: Hydropower
+Administrative Hydropower Fixed Charges (Actual)
+DATASET
+This table contains data related to ACTUAL FIXED administrative hydropower annual charges; including their project number, licensee name, project type, and their fixed annual charge.
+Data Asset: Annual Charges|Industry: Hydropower
+Administrative Hydropower Fixed Charges (Estimate)
+DATASET
+This table contains data related to ESTIMATED FIXED administrative hydropower annual charges; including their project number, licensee name, project type, and their fixed annual charge.
+Data Asset: Annual Charges|Industry: Hydropower
+Electric Assessment Table
+DATASET
+Electric Annual Charges Assessment
+Data Asset: Annual Charges|Industry: Electric
+Electric Debit/Credit Calculations
+DATASET
+Electric Annual Charges Debit/Credit Assessment
+Data Asset: Annual Charges|Industry: Electric
+Gas Assessments
+DATASET
+Gas Annual Charges Assessment
+Data Asset: Annual Charges|Industry: Natural Gas
+Gas Debit/Credit Calculations
+DATASET
+Gas Annual Charges Debit/Credit Assessment
+Data Asset: Annual Charges|Industry: Natural Gas
+Oil Assessment Table
+DATASET
+Oil Annual Charges Assessment
+Data Asset: Annual Charges|Industry: Oil
+Oil Debit/Credit Calculations
+DATASET
+Oil Annual Charges Debit/Credit Assessment
+Data Asset: Annual Charges|Industry: Oil
+Other Federal Agencies Cost Assessment
+DATASET
+This table contains data related to the other federal agency (OFA) annual charges; including their project number, licensee name, project type, capacity, generation and the OFA annual charge.
+Data Asset: Annual Charges|Industry: Hydropower
+Company Registration
+DATA ASSET
+The Commission’s Company Registration Program contains a list of regulated or jurisdictional and non-regulated or non-jurisdictional entities that are required to make filings with the Commission. These filings may include tariff records and other financial and informational forms required by the Commission’s various regulatory programs. The Company Registration database contains the entity’s identification number and their essential information including the regulatory program they are subject to, the forms they may file with the Commission, and registered individuals that may make filings on behalf of the entity.
+Industry: Electric, Hydropower, Natural Gas, Oil
+FERC Company Identifier Listing
+DATASET
+The Commission’s regulations require regulated or jurisdictional entities and some non-regulated or non-jurisdictional entities to obtain Company Identifier (CID) numbers in order to make required filings with the Commission including tariff filings and various required forms. Each regulatory program requires a unique CID number.
+Data Asset: Company Registration|Industry: Electric, Hydropower, Natural Gas, Oil
+FERC Form 556: Certification of Qualifying Facility Status
+DATA ASSET
+The FERC Form 556 data asset contains information for certification of qualifying facility status under the Public Utility Regulatory Policies Act of 1978 (PURPA).
+Industry: Electric
+Affiliated Small Power Production QFs
+DATASET
+Any affiliated small power production QFs located less than 10 miles from the electrical generating equipment of the facility that use the same energy resource and are held (with at least a 5 percent equity interest) by any of the entities identified in lines 5a or 5b or their affiliates.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+Bottoming-Cycle Thermal Host
+DATASET
+Identification and description of each thermal host and each bottoming-cycle cogeneration process engaged in by each host.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+Direct Ownership
+DATASET
+All direct owners of the facility holding at least 10 percent equity interest or, if none, the two direct owners with the largest equity interest in the facility.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+FERC Form 556
+DATASET
+The Form 556 is required to certify as a qualifying facility (QF) under the Public Utility Regulatory Policies Act of 1978 (PURPA). An owner or operator of a generating facility with a maximum net power production capacity of greater than 1 MW (1000 kW) may obtain QF status by either submitting a self-certification or applying for and obtaining a Commission certification of QF status, and must do so by completing and electronically filing a Form 556 with the Commission. The Form 556 collects information regarding the facility’s power capacity, equipment, energy input and/or output, ownership, location, and affiliated QFs.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+Topping-Cycle Thermal Host
+DATASET
+Identification and description of each thermal host and the annual average rate of thermal output made available to each host for each use.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+Upstream (Indirect) Ownership
+DATASET
+All upstream (i.e., indirect) owners of the facility that both (1) hold at least 10 percent equity interest in the facility, and (2) are electric utilities or holding companies.
+Data Asset: FERC Form 556: Certification of Qualifying Facility Status|Industry: Electric
+FERC Information Collections Management
+DATA ASSET
+This data asset contains management information about FERC's approved and proposed information collections. It also includes the renewal and update activities for FERCs collections, as well as Paperwork Reduction Act and Regulatory Flexibility activities related to rulemakings activities.
+Industry: NONE
+Information Collections - Approved
+DATASET
+This dataset contains the active OMB-approved information collections at FERC.
+Data Asset: FERC Information Collections Management|Industry: NONE
+Form No. 552 - Download Data
+DATA ASSET
+This form collects aggregated annual natural gas transactional information on sales and purchases at a fixed-price, physical basis price or index price for delivery in the next-day or next-month market from market participants that buy or sell more than 2.2 TBtus in a calendar year. This form is considered to be a non-confidential public use form.
+Industry: Natural Gas
+Form 552 Master Table
+DATASET
+Database of Page 1 (Identification of Respondent) Database and Page 4 (Purchase and Sales Information) of Annual Report of Natural Gas Transactions Form (FERC No. 552)
+Data Asset: Form No. 552 - Download Data|Industry: Natural Gas
+Form 552 Page 3
+DATASET
+Database of Page 3 (Schedule of Reporting Companies and Price Index Reporting) of Annual Report of Natural Gas Transactions Form (FERC No. 552)
+Data Asset: Form No. 552 - Download Data|Industry: Natural Gas
+Market-Based Rate Database
+DATA ASSET
+The MBR data asset mirrors data submitted by sellers with MBR authorization or seeking MBR authorization to the MBR Relational Database through the MBR Portal (website).
+Industry: Electric, Natural Gas
+Entities to Entities
+DATASET
+Basic information about a seller's Ultimate Upstream Affiliates. The term Ultimate Upstream Affiliate is defined in 18 CFR 35.36.
+Data Asset: Market-Based Rate Database|Industry: Electric
+Entities to Gen Assets
+DATASET
+Basic information about a seller's electric generation assets.
+Data Asset: Market-Based Rate Database|Industry: Electric
+Entities to PPAs
+DATASET
+Basic information about a seller's long-term, firm agreements for the purchase or sale of energy or capacity.
+Data Asset: Market-Based Rate Database|Industry: Electric
+Entities to Vertical Assets
+DATASET
+Basic information about assets relevant to a seller's vertical market power analysis, including transmission, intrastate natural gas transportation, intrastate natural gas storage or distribution, and physical coal supply sources or transportation.
+Data Asset: Market-Based Rate Database|Industry: Electric, Natural Gas
+Gen Assets
+DATASET
+Information on generator assets distinct from the EIA table, created in the MBR Portal (website).
+Data Asset: Market-Based Rate Database|Industry: Electric
+Indicative Market Share Screens
+DATASET
+Basic information pertaining to a seller's Market Share data.
+Data Asset: Market-Based Rate Database|Industry: Electric
+Indicative Pivotal Supplier Screens
+DATASET
+Basic information pertaining to the seller's Pivotal Supplier data.
+Data Asset: Market-Based Rate Database|Industry: Electric
+MBR Authorizations
+DATASET
+Basic information about a seller's market-based rate authorization, including the docket number in which it was first granted market-based rate authority and the associated tariff effective date.
+Data Asset: Market-Based Rate Database|Industry: Electric
+MBR Category Status
+DATASET
+A seller's category status designation in each of the six market-based rate regions. Category 1 and Category 2 sellers are defined in 18 C.F.R. § 35.36.
+Data Asset: Market-Based Rate Database|Industry: Electric
+MBR Mitigations
+DATASET
+Basic information related to any mitigation on a seller's market-based rate authority, including the balancing authority area or market where its market-based rate authority is mitigated, a narrative description of the mitigation, and the effective date of the tariff in which the mitigation was implemented. Sellers whose market-based rate authority is not mitigated in any balancing authority area or market are not required to make a submission to this table.
+Data Asset: Market-Based Rate Database|Industry: Electric
+MBR Operating Reserves
+DATASET
+Basic information about sellers authorized to make third-party sales of operating reserves to a public utility that is purchasing ancillary services to satisfy its own open access transmission tariff requirements to offer ancillary services to its own customers. See Order No. 784.
+Data Asset: Market-Based Rate Database|Industry: Electric
+MBR Self Limitations
+DATASET
+Basic information related to any voluntary limitations on a seller's market-based rate authority. If a seller has limited its market-based rate authority, it should use this table to identify the balancing authority areas, markets, or regions in which it is authorized to transact at market-based rates. Sellers who have not limited their market-based rate authority in any way do not need to make a submission to this table.
+Data Asset: Market-Based Rate Database|Industry: Electric
+NEPA Schedule for Pending Infrastructure Projects
+DATA ASSET
+NEPA Schedule for Pending Infrastructure Projects contains target and actual dates of final NEPA document completion for pending infrastructure projects.
+Industry: Hydropower, Natural Gas
+NEPA Schedule for Pending Infrastructure Projects
+DATASET
+NEPA Schedule for Pending Infrastructure Projects contains target and actual dates of final NEPA document completion for pending infrastructure projects.
+Data Asset: NEPA Schedule for Pending Infrastructure Projects|Industry: Hydropower, Natural Gas

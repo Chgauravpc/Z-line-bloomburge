@@ -9,10 +9,13 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import config, fred_client, news_client, sec_client, stream_client, yf_client
+from server import (config, ferc_client, ferc_project, ferc_store, fred_client,
+                    news_client, sec_client, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
-from server.routers import auth, econ, feed, history, keys, messages, news, sec, stream, universe, world
+from server.ferc_store import init_ferc_db
+from server.routers import (auth, copilot, econ, feed, ferc, history, keys, messages, news,
+                            sec, stream, universe, world)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -127,6 +130,56 @@ async def refresh_sec_filings():
     await _sweep("sec:filings", sec_client.fetch_recent_filings)
 
 
+async def refresh_ferc():
+    """Sync the FERC bulk datasets, then re-project them into the curated tables.
+
+    Deliberately NOT built on _sweep(). _sweep fans out per ticker over an API that answers
+    per-company questions; the FERC API has no filtering at all ("no ability to return a
+    filtered subset"), so the unit of work is a whole dataset, and there are ~5 of them
+    rather than 515. A serial loop is the right shape and stays far inside the documented
+    1,000 requests/hour.
+
+    Everything lands on disk, so a failure mid-cycle leaves the previous data intact and
+    the next cycle picks up where this one stopped.
+    """
+    if not ferc_client.available():
+        log.warning("FERC enabled but FERC_API_KEY is unset -- skipping sync")
+        return
+
+    resolved = await asyncio.to_thread(ferc_client.sync_catalog)
+    if not resolved:
+        log.warning("FERC catalog empty -- nothing to sync this cycle")
+        return
+
+    for name in ferc_project.V1_DATASETS:
+        dataset_id = resolved.get(name)
+        if not dataset_id:
+            # A dataset named in V1_DATASETS but missing from the catalog means FERC
+            # renamed or withdrew it. Loud, because resolution is by name.
+            log.warning("FERC dataset %r not present in the catalog -- name may have "
+                        "changed; check /data-assets/", name)
+            continue
+        try:
+            await asyncio.to_thread(ferc_client.sync_dataset, name, dataset_id)
+        except ferc_client.FERCRateLimitError:
+            log.warning("FERC rate limited on %r -- stopping this cycle, will resume next",
+                        name)
+            return
+        except Exception:
+            log.exception("FERC sync failed for %r", name)
+
+    await asyncio.to_thread(ferc_project.project_all)
+
+    # One small cache key for a status strip; the detail panel reads SQLite directly.
+    with ferc_store.get_ferc_db_readonly() as conn:
+        cache.set("ferc:coverage", {
+            "entities": conn.execute("SELECT COUNT(*) c FROM ferc_entities").fetchone()["c"],
+            "mapped": conn.execute("SELECT COUNT(*) c FROM v_company").fetchone()["c"],
+            "asOf": conn.execute(
+                "SELECT MAX(last_pulled_at) m FROM datasets").fetchone()["m"],
+        })
+
+
 async def refresh_world():
     symbols = [s for _, s in
                config.WORLD_INDICES + config.WORLD_FX + config.WORLD_COMMODITIES + config.WORLD_CRYPTO]
@@ -225,6 +278,12 @@ SEC_TASKS = [
     ("sec_filings", config.SEC_REFRESH_SEC, refresh_sec_filings),
 ]
 
+# FERC is registered separately too, gated on FERC_ENABLED and a present API key, so a
+# missing key leaves the rest of the terminal untouched.
+FERC_TASKS = [
+    ("ferc", config.FERC_REFRESH_SEC, refresh_ferc),
+]
+
 
 async def _loop(name, interval, fn):
     while True:
@@ -239,6 +298,15 @@ async def _loop(name, interval, fn):
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # Separate database, separate init: ferc.db is migrated independently of zlcg.db so a
+    # FERC schema problem cannot stop the terminal's auth/messaging from coming up.
+    if config.FERC_ENABLED:
+        try:
+            version = await asyncio.to_thread(init_ferc_db)
+            log.info("ferc.db ready at schema version %d", version)
+        except Exception:
+            log.exception("ferc.db init failed -- FERC features disabled this run")
+
     tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
     log.info("started %d background refresh loops", len(tasks))
 
@@ -255,6 +323,14 @@ async def lifespan(app: FastAPI):
             log.info("started %d SEC refresh loops", len(SEC_TASKS))
         else:
             log.warning("SEC CIK map empty -- SEC refresh loops not started")
+
+    if config.FERC_ENABLED:
+        if ferc_client.available():
+            tasks += [asyncio.create_task(_loop(name, interval, fn))
+                      for name, interval, fn in FERC_TASKS]
+            log.info("started %d FERC refresh loops", len(FERC_TASKS))
+        else:
+            log.warning("FERC_ENABLED but FERC_API_KEY is unset -- FERC loops not started")
 
     yield
     for task in tasks:
@@ -275,6 +351,8 @@ app.include_router(keys.router)
 app.include_router(messages.router)
 app.include_router(stream.router)
 app.include_router(sec.router)
+app.include_router(copilot.router)
+app.include_router(ferc.router)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 
@@ -282,7 +360,3 @@ app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name
 @app.get("/", include_in_schema=False)
 def serve_index():
     return FileResponse(BASE_DIR / "index.html")
-
-
-from server.routers import auth, econ, copilot
-app.include_router(copilot.router)

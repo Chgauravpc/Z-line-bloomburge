@@ -1,0 +1,7 @@
+# Development/test dependencies only -- NOT needed to run the server.
+# Kept separate from requirements.txt so the runtime dependency set stays minimal.
+#
+#   pip install -r requirements-dev.txt
+#   pytest -q
+-r requirements.txt
+pytest>=8.0
