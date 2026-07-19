@@ -215,6 +215,52 @@ TICKER_PREFIXES = {
     "NWE": ("northwestern energy", "northwestern corporation"),
     "OTTR": ("otter tail",),
     "TLN": ("talen energy", "susquehanna nuclear", "montour", "brandon shores"),
+
+    # --- oil, gas and midstream (added 2026-07-19) --------------------------------------
+    # This map was built for electric utility holdcos, so the whole hydrocarbon side of the
+    # index was unmapped: XOM showed "no FERC data" while six ExxonMobil entities sat in
+    # the CID registry with ticker NULL. FERC's jurisdiction is wider than power -- it sets
+    # interstate oil pipeline rates under the ICA and gas pipeline rates under the NGA --
+    # so these companies have a genuine FERC nexus.
+    #
+    # COVERAGE IS UNEVEN, and the split is informative rather than a defect. Measured on
+    # the loaded data after mapping:
+    #   XOM  6 entities, 11 units, 1,110 MW      OXY  2 entities, 11 units, 1,792 MW
+    #   CVX  3 entities,  9 units,   639 MW      DVN  1 entity,    2 units,   176 MW
+    #   COP/PSX/MPC: registry + MBR only, no generation
+    #   VLO/WMB/OKE/KMI/TRGP: registry identity only
+    # The pure-midstream names appear only in the CID registry because the MBR datasets
+    # describe power SELLERS -- an interstate gas pipeline is FERC-regulated under the NGA
+    # but sells no electricity, so it has no market-based rate authority to disclose. The
+    # refiners are the opposite: Baton Rouge, Beaumont and LaBarge are refinery and
+    # gas-processing sites with large on-site cogeneration, which is real generating
+    # capacity that genuinely belongs to Exxon.
+    #
+    # So a KMI panel showing only an entity block is correct and complete, not broken.
+    #
+    # Prefixes here are deliberately narrow. Substring matching on a company nickname is
+    # how you end up asserting a false corporate relationship, and three near-misses in
+    # this very slice prove it:
+    #   * 'mobil'   would swallow "Mobile Energy, LLC" and "The Mobile Grid" -- unrelated.
+    #   * 'devon'   would swallow "Devonshire Energy LLC" and "Devon Power LLC" -- the
+    #               latter is an NRG plant in Connecticut, not Devon Energy.
+    #   * 'williams' would swallow "Williamsburg Energy Storage" and, worse,
+    #               "Mountrail-Williams Electric Cooperative" -- a member-owned co-op.
+    # The trailing space in "williams " is load-bearing for exactly that reason.
+    "XOM": ("exxonmobil", "exxon ", "mobil pipe line", "mobil eugene island"),
+    "CVX": ("chevron",),
+    "COP": ("conocophillips",),
+    "PSX": ("phillips 66",),
+    # "marathon" alone is ambiguous: Marathon Oil (MRO, absorbed by COP in 2024) and
+    # Marathon Petroleum are different companies that shared the name for a decade.
+    "MPC": ("marathon petroleum", "marathon pipe line", "marathon offshore pipeline"),
+    "VLO": ("valero",),
+    "WMB": ("williams ",),
+    "OKE": ("oneok",),
+    "KMI": ("kinder morgan",),
+    "TRGP": ("targa",),
+    "OXY": ("occidental",),
+    "DVN": ("devon energy",),
 }
 
 

@@ -54,6 +54,38 @@ def test_unmappable_names_return_none():
     assert ferc_project.ticker_for(None) is None
 
 
+def test_hydrocarbon_names_map_to_their_ticker():
+    """FERC is not only an electricity regulator -- it sets interstate oil pipeline rates
+    under the ICA and gas pipeline rates under the NGA. The map was originally built from
+    electric holdcos only, so XOM reported "no FERC data" while six ExxonMobil entities sat
+    in the CID registry unmapped."""
+    assert ferc_project.ticker_for("ExxonMobil Pipeline Company LLC") == "XOM"
+    assert ferc_project.ticker_for("Mobil Pipe Line Company") == "XOM"
+    assert ferc_project.ticker_for("Kinder Morgan Louisiana Pipeline LLC") == "KMI"
+    assert ferc_project.ticker_for("ONEOK Gas Storage, L.L.C.") == "OKE"
+    assert ferc_project.ticker_for("Phillips 66 Pipeline LLC") == "PSX"
+    assert ferc_project.ticker_for("Devon Energy Production Company, LP") == "DVN"
+
+
+def test_lookalike_names_are_not_claimed_by_a_ticker():
+    """The expensive failure mode of prefix matching.
+
+    Every name here is a real FERC registrant that a loose prefix would have swallowed,
+    attributing an unrelated company's assets to an S&P 500 issuer. Mapping "Devon Power"
+    to DVN would put an NRG plant in Connecticut on Devon Energy's balance sheet, and
+    "Mountrail-Williams Electric Cooperative" is member-owned -- claiming it for WMB
+    asserts a corporate relationship that does not exist.
+    """
+    for name in ("Mobile Energy, LLC",                       # not ExxonMobil
+                 "The Mobile Grid",                          # not ExxonMobil
+                 "Devonshire Energy LLC",                    # not Devon Energy
+                 "Devon Power LLC",                          # NRG, Connecticut
+                 "GenConn Devon LLC",                        # GenConn JV
+                 "Williamsburg Energy Storage, LLC",         # not Williams
+                 "Mountrail-Williams Electric Cooperative"):  # member-owned co-op
+        assert ferc_project.ticker_for(name) is None, f"{name} must not be claimed"
+
+
 def test_sibling_subsidiaries_map_to_same_parent_but_stay_distinct_rows(db):
     """Duke Energy Carolinas / Progress / Florida are ~93% string-similar and are DIFFERENT
     regulated entities with different rate bases in different states.
