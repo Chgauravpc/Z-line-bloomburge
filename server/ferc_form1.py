@@ -44,33 +44,64 @@ log = logging.getLogger("zlcg.ferc.form1")
 PUDL_VERSION = "pudl:nightly"
 
 # Candidate PUDL tables carrying respondent identity, newest naming convention first.
+# VERIFIED 2026-07-19 against the nightly build: the first entry is the one that exists.
+# The `respondent_id`-style names below it are pre-2023 PUDL and are kept only so an old
+# local copy still loads -- none of them are present in a current build.
 RESPONDENT_TABLES = (
+    "core_pudl__assn_ferc1_pudl_utilities",
     "core_ferc1__yearly_respondent_id",
     "out_ferc1__yearly_respondent_id",
     "respondent_id_ferc1",
     "utilities_ferc1",
 )
 
-# metric -> (candidate tables, candidate value columns). Each metric is resolved
-# independently, so one unavailable metric does not block the others.
+# metric -> (candidate tables, candidate value columns, required filters).
+#
+# --- WHY FILTERS EXIST -----------------------------------------------------------------
+# VERIFIED 2026-07-19. The first draft of this map assumed one column per metric, e.g. a
+# `total_operating_revenues` column on the income statement table. That is not how PUDL
+# models Form 1. These are LONG tables: the income statement carries ONE value column,
+# `dollar_value`, and a tag column, `income_type`, whose 60+ values include revenues,
+# every expense line, AND calculated subtotals. Summing it ungrouped adds revenue to
+# expenses to subtotals and produces a number with no meaning. `utility_plant_summary` has
+# the same shape via `utility_plant_asset_type` / `ending_balance`.
+#
+# Each table is also reported once per `utility_type` -- 'electric', 'gas', 'common', and
+# a 'total' rollup -- so omitting that filter double-counts every combination utility.
+# 'total' is the whole respondent, which is what a holdco-level figure should be: PG&E
+# 2023 reads $28.3B total against $21.0B electric-only, the difference being its gas
+# business.
+#
+# Filters are REQUIRED, not best-effort. If a declared filter column is missing from the
+# resolved table, the metric is skipped -- because the failure mode of applying the filter
+# loosely is a plausible-looking wrong number, which is far worse than a missing one.
+# With the filters applied, (utility, year) is unique: verified 0 duplicate groups.
 METRICS = {
     "total_revenue": (
         ("out_ferc1__yearly_income_statements_sched114",
          "core_ferc1__yearly_income_statements_sched114",
          "income_statement_ferc1"),
-        ("total_operating_revenues", "operating_revenues", "revenues"),
+        ("dollar_value",),
+        {"income_type": "operating_revenues", "utility_type": "total"},
     ),
     "net_utility_plant": (
         ("out_ferc1__yearly_utility_plant_summary_sched200",
          "core_ferc1__yearly_utility_plant_summary_sched200",
          "utility_plant_summary_ferc1"),
-        ("utility_plant_net", "net_utility_plant", "total_utility_plant"),
+        ("ending_balance",),
+        {"utility_plant_asset_type": "utility_plant_net", "utility_type": "total"},
     ),
+    # all_plants unions steam, hydro, pumped storage and small plants. The earlier
+    # steam-only table undercounts any utility with meaningful hydro or renewables, and
+    # does so silently -- it returns a number, just the wrong one. Here SUM is correct
+    # and intended: the grain is one row per plant, so the sum is the fleet.
     "total_capacity_mw": (
-        ("out_ferc1__yearly_steam_plants_sched402",
+        ("out_ferc1__yearly_all_plants",
+         "out_ferc1__yearly_steam_plants_sched402",
          "core_ferc1__yearly_steam_plants_sched402",
          "plants_steam_ferc1"),
-        ("capacity_mw", "total_capacity_mw", "installed_capacity_mw"),
+        ("capacity_mw",),
+        {},
     ),
 }
 
@@ -130,7 +161,7 @@ def map_respondents(respondents: dict) -> dict:
 
 def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
     """Pull one metric. Returns [(ticker, respondent_id, year, metric, value, units)]."""
-    tables, value_cols = METRICS[metric]
+    tables, value_cols, filters = METRICS[metric]
     table = _first_present(_tables(pudl_conn), tables)
     if not table:
         log.warning("metric %s: no source table found; tried %s", metric, ", ".join(tables))
@@ -145,11 +176,23 @@ def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
                     metric, table, sorted(cols))
         return []
 
+    # A filter column that is not there means this table does not have the shape the
+    # filter was written against. Refuse rather than aggregating across the dimension we
+    # meant to pin -- see the METRICS comment.
+    missing = [c for c in filters if c not in cols]
+    if missing:
+        log.warning("metric %s: table %s lacks filter column(s) %s -- skipping rather "
+                    "than summing across the unfiltered dimension",
+                    metric, table, ", ".join(missing))
+        return []
+
     units = "MW" if metric.endswith("_mw") else "USD"
     out = []
+    where = [f"{value_col} IS NOT NULL"] + [f"{c} = ?" for c in filters]
+    params = list(filters.values())
     query = (f"SELECT {id_col}, {year_col}, SUM({value_col}) FROM {table} "
-             f"WHERE {value_col} IS NOT NULL GROUP BY {id_col}, {year_col}")
-    for rid, year, value in pudl_conn.execute(query):
+             f"WHERE {' AND '.join(where)} GROUP BY {id_col}, {year_col}")
+    for rid, year, value in pudl_conn.execute(query, params):
         ticker = id_to_ticker.get(rid)
         if not ticker:
             continue
@@ -162,6 +205,41 @@ def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
 
     log.info("metric %s: %d rows from %s.%s", metric, len(out), table, value_col)
     return out
+
+
+def consolidate(facts: list[tuple]) -> list[tuple]:
+    """Roll per-respondent facts up to one row per (ticker, year, metric).
+
+    Form 1 is filed by OPERATING COMPANY, not by holdco. Duke Energy files as eight
+    separate respondents (Carolinas, Progress, Florida, Indiana, Ohio, Kentucky, and two
+    merchant LLCs); Alliant files as Wisconsin Power and Light plus Interstate Power. Our
+    universe is tickers, so many respondents map to one ticker.
+
+    form1_facts is keyed (ticker, report_year, metric), so without this step the upsert
+    resolved a ticker with N subsidiaries by LAST WRITE WINS -- discarding 5,186 of 8,533
+    facts on a real load and reporting one arbitrary subsidiary's revenue as the company's.
+    That is a wrong number wearing the costume of a right one, which is the failure mode
+    this pipeline exists to avoid.
+
+    SUM is the correct rollup for all three metrics: revenue, net utility plant, and
+    capacity are additive across legal entities. Note this is a SUM OF REGULATED
+    SUBSIDIARIES, not a consolidated GAAP total -- there is no intercompany elimination,
+    and unregulated affiliates file no Form 1 at all. Another reason it must never be
+    rendered beside the SEC 10-K figures (T-11).
+
+    respondent_id is retained only where exactly one respondent contributed; for a rollup
+    it is NULL, because naming one of eight would misattribute the total to it.
+    """
+    agg: dict = {}
+    for ticker, rid, year, metric, value, units in facts:
+        key = (ticker, year, metric)
+        if key in agg:
+            prev_value, prev_rid, prev_units = agg[key]
+            agg[key] = (prev_value + value, None, prev_units)
+        else:
+            agg[key] = (value, rid, units)
+
+    return [(t, rid, y, m, v, u) for (t, y, m), (v, rid, u) in agg.items()]
 
 
 def load(pudl_db_path, db_path=None, dry_run=False) -> dict:
@@ -184,9 +262,13 @@ def load(pudl_db_path, db_path=None, dry_run=False) -> dict:
     finally:
         pudl_conn.close()
 
+    raw_count = len(facts)
+    facts = consolidate(facts)
+
     summary = {
         "respondents": len(respondents),
         "mapped": len(id_to_ticker),
+        "respondent_facts": raw_count,
         "facts": len(facts),
         "tickers": sorted({f[0] for f in facts}),
     }
@@ -258,7 +340,7 @@ def main(argv=None):
     ferc_store.init_ferc_db()
     summary = load(args.pudl_db, dry_run=args.dry_run)
     print(f"respondents={summary['respondents']} mapped={summary['mapped']} "
-          f"facts={summary['facts']}")
+          f"respondent_facts={summary['respondent_facts']} facts={summary['facts']}")
     print("tickers:", ", ".join(summary["tickers"]) or "(none)")
     return 0
 
