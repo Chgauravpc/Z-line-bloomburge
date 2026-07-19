@@ -245,7 +245,7 @@
 
 <div class="CMDBAR">
   <span class="cmd-prompt">bbg&gt;</span>
-  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
+  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AI what is DUK's P/E? | AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
   <span class="cmd-err" id="cmd-err"></span>
 </div>
 
@@ -260,6 +260,12 @@
   <button onclick="gp('world')">F8 WORLD</button>
   <button onclick="ldemo()">F9 DEMO</button>
   <button onclick="gp('news')">F10 NEWS</button>
+  <!-- The copilot had no entry point anywhere in the UI: no button, no menu, and it was
+       missing from the command-bar placeholder too, so the only way to reach the most
+       expensive feature here was to already know the `AI ` prefix existed. This primes
+       the command line rather than opening a separate input, so there is one place
+       questions get typed and the prefix is taught by showing it. -->
+  <button onclick="startAI()" id="fk-ai">F11 AI &#9733;</button>
 </div>
 </div>
 
@@ -498,6 +504,11 @@
 #zt-root .FKBAR{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;}
 #zt-root .FKBAR button{background:#0a0a0a;border:1px solid var(--amber);color:var(--amber);font-family:'Courier New',monospace;font-size:10.5px;padding:5px 9px;cursor:pointer;}
 #zt-root .FKBAR button:hover{background:#221500;color:var(--yellow);}
+/* The AI button is deliberately the odd one out. The other ten switch panels; this one
+   is the only entry to a feature that was previously unreachable without insider
+   knowledge, so it gets the yellow treatment to read as an action rather than a tab. */
+#zt-root .FKBAR button#fk-ai{border-color:var(--yellow);color:var(--yellow);}
+#zt-root .FKBAR button#fk-ai:hover{background:#2a2200;}
 
 @media (max-width:900px){
   #zt-root .BODY{flex-direction:column;}
@@ -508,8 +519,13 @@
   #zt-root .macro-grid{grid-template-columns:1fr 1fr;}
 }
 
-#copilot-panel{display:none; position:fixed; bottom:70px; left:12px; right:12px; max-height: 40vh;
+/* Anchored to the TOP. It used to sit at bottom:70px, directly above the command bar,
+   which put the answer in the one region the user's eyes had just left and let a long
+   reply run off the bottom of a short window. Top-anchored, the answer lands in the
+   reading position and grows downward into empty space. */
+#copilot-panel{display:none; position:fixed; top:12px; left:12px; right:12px; max-height: 40vh;
 background: #000; border: 1px solid #ff8c00;
+box-shadow: 0 4px 18px rgba(0,0,0,.85);
 z-index:50; font-family: 'Courier New', monospace;}
 #copilot-panel.show{display:block;}
 #copilot-hdr{color:#ffff00; font-weight: bold; font-size: 12px; padding: 6px 9px; border-bottom:1px solid #221500}
@@ -1569,9 +1585,24 @@ function hideCopilot(){
   document.getElementById("copilot-panel").classList.remove("show");
 }
 
+// Primes the command line with the prefix and puts the caret after it, so the user types
+// only the question. Teaches `AI ` by demonstration -- after using the button once, the
+// prefix is visible in the bar they already type everything else into.
+function startAI(){
+  var el = document.getElementById('cmdin');
+  if(!el) return;
+  el.value = 'AI ';
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
+  window.startAI = startAI;
   window.hideCopilot = hideCopilot;
   document.addEventListener('keydown', function(e){
     if(e.key === 'Escape') hideCopilot();
+    // F11 would otherwise toggle browser fullscreen, which is why it has to be claimed
+    // explicitly -- the other F-keys in that bar are labels, not bindings.
+    if(e.key === 'F11'){ e.preventDefault(); startAI(); }
   });
 
 async function askCopilot(question){
