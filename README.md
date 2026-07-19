@@ -21,38 +21,41 @@ The terminal ships with a curated equity universe in `server/config.py`:
 ## Refresh Cadence
 
 - Quotes refresh continuously in the background.
-- The quote loop waits 30 seconds between cycles, but the effective cadence is slower because the bulk download over the full universe takes time on top of the sleep interval.
+- The quote loop waits `QUOTES_REFRESH_SEC` (120s) *between* cycles, so the effective cadence is that sleep plus the sweep itself -- a full 524-ticker sweep measures 45-90s when healthy.
 - Fundamentals and earnings refresh on longer intervals so the app stays responsive without unnecessary upstream traffic.
 
 ## Run locally
 
-1. Install Node.js dependencies (**required even to run the backend alone** -- `npm install` vendors the Olm encryption library's browser assets into `static/vendor/`, which the backend serves):
+**Python and Git are the only prerequisites. Node is not required.** `static/vendor/olm.js`
+and `olm.wasm` are committed to this repository, so there is nothing to vendor. (An earlier
+version of this README said `npm install` was "required even to run the backend alone" --
+that was never true of the committed tree and blocked first-time setup for no reason.)
+
+1. Install Python dependencies (3.10+; 3.13 in use):
 
    ```bash
-   npm install
-   cp node_modules/@matrix-org/olm/olm.js node_modules/@matrix-org/olm/olm.wasm static/vendor/
+   python -m venv .venv
+   .venv/bin/pip install -r requirements.txt      # .venv/Scripts/pip on Windows
    ```
 
-2. Install Python dependencies:
-
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. Start the backend:
+2. Start the backend:
 
    ```bash
    uvicorn server.main:app --reload
    ```
 
-4. Build or preview the frontend:
+   Then open <http://127.0.0.1:8000>. The terminal is served from `index.html`; there is
+   no build step. **Expect an empty grid for the first 45-120 seconds** while the first
+   sweeps land -- see `docs/RUNBOOK.md`.
 
-   ```bash
-   npm run build
-   npm run preview
-   ```
+## Documentation
 
-The FastAPI app serves `index.html` at `/`, and API routes live under `/api/*`.
+Engineering documentation lives in [`docs/`](docs/): architecture, verified upstream data
+contracts, database schema, and an operational runbook.
+
+The FastAPI app serves `index.html` at `/`, and API routes live under `/api/*`. There is no
+frontend build or preview step -- `index.html` is a single vanilla-JS file served as a
+static asset.
 
 ## Messaging (MSG tab)
 

@@ -1,0 +1,273 @@
+# Architecture
+
+## 1. What this system is
+
+A single-process market terminal. A FastAPI server aggregates several public data sources
+into an in-memory cache, serves them over a JSON API, and renders them in one static HTML
+file styled as a Bloomberg-like console.
+
+Two things break that simple description, and both are deliberate:
+
+1. **Encrypted messaging.** There is a real user/session/E2EE layer backed by SQLite
+   (Olm, via `vendor/olm.js`). The server stores ciphertext and public keys only.
+2. **FERC regulatory data.** Everything else is a read-through cache of a live API. FERC
+   is an *accumulating record*, so it has its own database and its own ingestion pipeline.
+
+## 2. Process model
+
+One uvicorn process. One event loop. Inside it:
+
+```
+                     ┌──────────────────── uvicorn / FastAPI ────────────────────┐
+                     │                                                           │
+  HTTP request ─────►│  routers/*.py  ──reads──►  cache (plain dict)             │
+                     │       │                          ▲                        │
+                     │       │                          │ writes                 │
+                     │       │                    background loops               │
+                     │       │                    (asyncio tasks)                │
+                     │       │                          │                        │
+                     │       │                          ▼                        │
+                     │       └──reads──►  zlcg.db  /  ferc.db   (SQLite)         │
+                     └───────────────────────────────────────────────────────────┘
+```
+
+**The concurrency rule that makes this safe:** background loops are the *only* writers to
+the cache; request handlers only read. Because everything runs on one event loop, and
+neither side awaits in the middle of a mutation, a plain dict needs no lock.
+
+Blocking work (`yfinance`, `requests`) is pushed to a threadpool via
+`asyncio.to_thread`, never awaited inline. `routers/copilot.py` is a sync `def` on
+purpose — FastAPI runs sync handlers in the threadpool, so a slow LLM call cannot stall
+the loop that streams quotes.
+
+## 3. Module map
+
+### Core
+| Module | Lines | Responsibility |
+|---|---|---|
+| `main.py` | 362 | Lifespan, background loop registry, refresh functions |
+| `config.py` | 412 | All tunables and the 524-ticker universe. No secrets. |
+| `cache.py` | 34 | The dict, plus `updated_at` timestamps used for staleness headers |
+| `db.py` | 76 | `zlcg.db` connection helper |
+| `auth.py` | 76 | bcrypt hashing, session cookie issue/verify |
+| `models.py` | 107 | Pydantic response models |
+
+### Data clients (one per upstream)
+| Module | Lines | Upstream |
+|---|---|---|
+| `yf_client.py` | 215 | yfinance — quotes, fundamentals, earnings, history |
+| `stream_client.py` | 171 | yfinance WebSocket — live ticks, sharded |
+| `sec_client.py` | 869 | SEC EDGAR — CIK map, company facts, filings |
+| `fred_client.py` | 71 | FRED — treasury yields, macro series |
+| `news_client.py` | 173 | RSS wires + per-ticker news |
+| `ferc_client.py` | 473 | `api.data.ferc.gov` bulk datasets |
+| `llm.py` | 168 | OpenRouter chat-completions + hand-rolled tool loop |
+
+### FERC pipeline (see §6)
+| Module | Lines | Responsibility |
+|---|---|---|
+| `ferc_store.py` | 376 | `ferc.db` — migrations, upserts, queries |
+| `ferc_project.py` | 555 | Raw rows → curated tables; the ticker map |
+| `ferc_form1.py` | 349 | PUDL → `form1_facts` (CLI, not a loop) |
+
+### Routers
+21 routes across 13 files. Full list in [RUNBOOK.md](RUNBOOK.md).
+
+## 4. The cache
+
+`cache.py` defines a class named `TTLCache` that **has no TTL and no eviction**. The name
+is a lie inherited from an earlier design. It is a dict plus a timestamp per key.
+
+This is correct for the workload — the key set is fixed and small (about a dozen keys,
+each holding a dict of ~524 tickers), and background loops overwrite each key wholesale on
+a fixed cadence. There is nothing to evict. But **do not add user-controlled keys to it**;
+it would become an unbounded memory leak with no eviction path.
+
+Keys in use: `quotes`, `fundamentals`, `earnings`, `world`, `econ`, `news:ticker`,
+`news:wire`, `sec:facts`, `sec:filings`, `ferc:coverage`, `yield:10Y`, `yield:2Y`, `vix`,
+`dxy`.
+
+**A cold cache is not a cold system for FERC.** A restart loses the FERC summary key for
+one interval and loses no FERC data, because the data lives in `ferc.db`. That distinction
+is the entire reason the persistence layer exists.
+
+## 5. Background refresh loops
+
+Registered in `main.py:264-285`, started in `lifespan`.
+
+| Loop | Interval | Notes |
+|---|---|---|
+| `quotes` | 120 s | Bulk sweep of 524 tickers; takes 45–90 s when healthy |
+| `fundamentals` | 30 min | Market cap, P/E, dividend, 52w range, beta |
+| `earnings` | 24 h | EPS estimates and next earnings date |
+| `world` | 15 s | Indices, FX, commodities, crypto |
+| `econ` | 60 min | FRED yields and macro |
+| `ticker_news` | 10 min | Per-ticker news, ~515 tickers |
+| `wire_news` | 5 min | Broad RSS wires |
+| `sec_facts` | 24 h | Registered separately, gated on `SEC_ENABLED` + CIK map |
+| `sec_filings` | 24 h | Same gate |
+| `ferc` | 24 h | Registered separately, gated on `FERC_ENABLED` + API key |
+
+`_loop` (`main.py:288`) catches every exception, logs it, and sleeps the interval. **One
+failing source cannot stop another.** SEC and FERC loops are registered conditionally so a
+missing key leaves the rest of the terminal untouched.
+
+### The interval is a sleep, not a period
+`QUOTES_REFRESH_SEC = 120` is the sleep *between* cycles. A full cycle is therefore
+`sweep_duration + 120s`. This matters for the timeout below.
+
+### Known failure mode: timeout below cost
+`refresh_quotes` wraps the sweep in `asyncio.wait_for(..., QUOTES_TIMEOUT_SEC)`.
+`main.py:32-36` records that this cap was once set to 45 s against a 60–70 s healthy
+sweep, so **every healthy cycle was cancelled and the quote cache never populated at
+all.** It is now 180 s.
+
+The same shape can recur: under sustained polling, yfinance throttles, the sweep slows past
+180 s, gets cancelled, and retries straight back into the throttle. Measured on
+2026-07-19: 0 failures on a fresh process, 3 failures in 9 cycles after ~1 hour.
+See [RUNBOOK.md](RUNBOOK.md) §Degradation.
+
+**Rule when tuning any of these caps: the timeout must sit above the measured cost of the
+call it guards, not above a guess.**
+
+## 6. The FERC pipeline
+
+The one part of the system that is not a read-through cache.
+
+```
+  api.data.ferc.gov
+        │
+        │  ferc_client.py — resolve dataset id BY NAME, check row_count, pull rows
+        ▼
+  dataset_rows  (raw JSON, content-hashed)          ← ferc.db
+        │
+        │  ferc_project.py — parse columns, apply semantics, map tickers
+        ▼
+  ferc_entities / entity_affiliates /
+  mbr_authorizations / gen_assets                   ← ferc.db
+        │
+        │  routers/ferc.py — query views
+        ▼
+  GET /api/ferc/{ticker}  →  index.html panel
+
+  data.catalyst.coop (manual download)
+        │
+        │  ferc_form1.py — CLI, on demand
+        ▼
+  form1_facts                                       ← ferc.db
+```
+
+### Why raw rows are landed before projection
+
+The projection layer encodes assumptions about column names and meaning. **On first
+contact with the live API, nearly every one of those assumptions was wrong.** Because the
+raw rows were already in `dataset_rows`, each correction was a re-run of
+`ferc_project.py` against local data — no re-fetching, no rate limit, seconds per
+iteration. Landing raw first is what made a wrong data model cheap to fix.
+
+Do not remove `dataset_rows` to save space. It is the reason the pipeline is repairable.
+
+### Why a separate database file
+
+`ferc.db` is not tables in `zlcg.db`. Three independent reasons:
+
+1. **Writer contention.** SQLite allows one writer per file. A bulk load holds it for
+   seconds; `sessions` writes on every authenticated request would hit `SQLITE_BUSY`.
+2. **Different durability classes.** `zlcg.db` holds password hashes and E2EE key
+   material and is irreplaceable. `ferc.db` is 100% rebuildable — you should feel free to
+   delete it.
+3. **Blast radius.** A future text-to-SQL agent pointed at `ferc.db` is structurally
+   unable to reach password hashes. That is a security property of the file split, not of
+   any query filter.
+
+### Migrations
+
+`PRAGMA user_version`, append-only, `ferc_store.py:55`. Migration *N* moves the schema
+from version *N−1* to *N*. Currently at **version 3**.
+
+**Never edit a shipped migration** — a database that already ran it will not re-run it. To
+fix a bad migration, append another. `init_ferc_db()` refuses to start if the database
+version is *higher* than the build knows about (`ferc_store.py:324`), which prevents a
+rollback from silently corrupting newer data.
+
+## 7. The LLM layer
+
+`llm.py` talks to OpenRouter with plain `requests`. The `openai` SDK was rejected: it adds
+a dependency and a second HTTP stack with its own retry semantics, and removes the test
+seam. The only seam needed is "patch the module-level `_session`". Net dependency change
+from dropping `anthropic`: **−1**.
+
+**The tool loop is hand-rolled** because Anthropic's `tool_runner`/`until_done` has no
+OpenAI-shape equivalent. The failure-prone part is message accumulation: the assistant
+message containing `tool_calls` must be appended *verbatim* before the tool results, and
+each result must carry its matching `tool_call_id`. Get either wrong and the next request
+fails with an opaque 400. `tests/test_llm_loop.py` pins this contract.
+
+`max_rounds` replaces `until_done()` deliberately — an unbounded loop against a metered
+API is an unbounded bill.
+
+Two non-obvious behaviours:
+- **HTTP 200 can still be an error.** OpenRouter returns `{"error": ...}` in a 200 body on
+  upstream provider failure. Status code alone is insufficient.
+- **The key is read at call time**, never at import. This keeps a future per-user key a
+  one-function change rather than a rewrite.
+
+### Tool schemas are prompt text
+`routers/copilot.py` hand-writes JSON schemas whose `description` fields are what the
+model reads to decide whether a tool can answer a question. An understated description is
+a silent capability loss. This already happened: `get_quote` advertised only "the live
+cached quote" after being widened to return fundamentals, so the copilot refused P/E
+questions it had the data to answer. `tests/test_copilot_tools.py` now asserts every
+schema description matches its function docstring.
+
+## 8. Frontend
+
+`index.html` — one file, no build step, no framework, no bundler. Vanilla JS with global
+state (`MKT`, `PF`, `CS`). Served as a static file by FastAPI.
+
+The command bar (`bbg>`) dispatches on the first token: `BUY`, `ALERT`, `WATCH`,
+`UNWATCH`, `DEMO`, panel names, and `AI ` for the copilot. Anything unrecognised is
+treated as a ticker lookup.
+
+Function-key bar F1–F10 switch panels; **F11 opens the copilot** by priming the command
+line with `AI `. The copilot had no UI entry point at all until 2026-07-19 — it was
+reachable only by knowing the prefix existed.
+
+**Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
+`p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every
+poll. The FERC tables use full names (`legal_name`, `capacity_mw`) because those are read
+by a model writing SQL. Do not unify these conventions; they optimise for different
+readers.
+
+## 9. Security posture
+
+| Concern | Handling |
+|---|---|
+| Passwords | bcrypt, `auth.py` |
+| Sessions | Opaque token in an HttpOnly cookie, row in `sessions`; destroyed on logout |
+| Username enumeration | Login returns 401 for both bad password and unknown user |
+| Message content | E2EE via Olm; the server stores ciphertext only and cannot read it |
+| One-time keys | Consumed exactly once, then claims return `null` |
+| Cross-user reads | Message history is scoped to the session user; a third party gets `[]` |
+| SQL injection | Parameterised everywhere; an injection string in a ticker path returns 200 with an empty result |
+| API keys | Environment only, read at call time, never written to disk. `.env*` gitignored |
+| XSS in LLM output | Rendered with `textContent`, never `innerHTML` |
+
+All verified 2026-07-19; see [RUNBOOK.md](RUNBOOK.md) §Audit.
+
+**Not yet addressed:** the LLM key is server-side and shared, so the OpenRouter rate limit
+is per-account, not per-user. Free-tier models may route through providers that log
+prompts — user questions are sent, so this needs a privacy disclosure or a no-training
+tier before any public launch.
+
+## 10. Design decisions worth preserving
+
+1. **Land raw before projecting.** Makes a wrong data model cheap to fix. §6.
+2. **Resolve FERC dataset IDs by name, every run.** FERC states IDs change over time.
+   A hardcoded ID is a silent wrong-data bug, not an error.
+3. **Separate databases by durability class.** §6.
+4. **Read keys at call time, not import time.** Keeps per-user keys a small change.
+5. **Timeouts above measured cost.** §5.
+6. **Fail loudly rather than aggregate wrongly.** Throughout the FERC and PUDL layers, a
+   missing column skips the metric with a warning instead of summing across the dimension
+   it meant to pin. A missing number is recoverable; a plausible wrong number is not.

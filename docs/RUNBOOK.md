@@ -1,0 +1,275 @@
+# Runbook
+
+Operating, diagnosing, and recovering the ZLCG terminal.
+
+---
+
+## 1. Running it
+
+### Prerequisites
+Python 3.10+ (3.13 in use). **No Node, no npm** — ignore any README text claiming
+otherwise; `vendor/olm.js` is a committed static asset.
+
+```bash
+python -m venv .venv
+.venv/Scripts/pip install -r requirements-dev.txt   # includes runtime deps
+```
+
+**On Windows, always use `.venv/Scripts/python.exe` explicitly.** A system `python` on
+PATH may be 3.9, which fails at import on `X | None` union syntax. Also pass
+`PYTHONIOENCODING=utf-8` for any script that prints FERC data — the console defaults to
+cp1252 and will raise `UnicodeDecodeError` on legitimate content.
+
+### Environment
+
+Both keys are read from the environment **at call time**, never written to disk. `.env`
+and `.env.*` are gitignored.
+
+| Variable | Required for | Notes |
+|---|---|---|
+| `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
+| `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
+| `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
+
+```bash
+set -a && source .env && set +a          # bash
+.venv/Scripts/python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+```
+
+Open <http://127.0.0.1:8000>.
+
+### Feature gates in `config.py`
+
+`FERC_ENABLED` and `SEC_ENABLED` are **Python constants, not read from the environment.**
+This has already caused a live incident: FERC returned empty through the server while
+working under `TestClient`, because `FERC_ENABLED` was still `False`. If a whole subsystem
+is silently absent, check these first.
+
+---
+
+## 2. Expected startup behaviour
+
+**A cold terminal looks broken for the first 45–120 seconds. This is normal.**
+
+| Elapsed | State |
+|---|---|
+| 0–45 s | `0/524` priced. Grid is empty. |
+| ~45–90 s | `524/524` priced in one step — the sweep fills the cache wholesale. |
+| ~2 min | Fundamentals land: P/E, market cap, dividend, 52w. |
+| ~2–4 min | SEC facts and filings land (524/524 coverage). |
+
+This is the single most common false alarm. Measured on 2026-07-19, an audit run at t+45 s
+reported P/E coverage of **275/524** and `facts=False`; the same audit after the sweeps
+completed reported **524/524** and `facts=True`. **Nothing was wrong.** Do not diagnose
+anything until the log shows `refreshed quotes`, `refreshed fundamentals`, and
+`sec:facts coverage`.
+
+### Market-closed behaviour is not a fault
+
+On a weekend or outside session hours:
+- `/api/stream/health` shows `symbols_live: 0`, `ticks: 0` — correct; nothing is trading.
+- Quote values are identical between sweeps — the cache timestamp advances while values do
+  not. The pipe works; nothing is flowing.
+
+To distinguish "frozen because closed" from "frozen because broken", check the `X-As-Of`
+response header on `/api/universe`. If it is advancing, ingestion is healthy regardless of
+whether values change.
+
+---
+
+## 3. Health checks
+
+```bash
+curl -s localhost:8000/api/stream/health          # shards, ticks, reconnects
+curl -sI localhost:8000/api/universe | grep -i as-of
+grep -c "refreshed quotes"          server.log    # successes
+grep -c "refresh loop quotes failed" server.log   # failures
+grep "refresh loop .* failed" server.log | sort | uniq -c
+```
+
+Healthy fresh process: **0 loop failures, 0 stream reconnects.**
+
+Full feature audit — 61 checks across every route, both WebSockets, and frontend assets:
+```bash
+.venv/Scripts/python.exe -m pytest -q             # 70 unit tests, offline
+```
+
+---
+
+## 4. Known failure modes
+
+### 4.1 Degradation over a long session — **the main operational risk**
+
+yfinance throttles per client under sustained polling. Measured 2026-07-19:
+
+| | Fresh process | After ~1 hour |
+|---|---:|---:|
+| Quote sweep failures | 0 | **3 of 9** |
+| Stream reconnects | 0 | **63** |
+
+**Mechanism:** yfinance slows under throttle → the sweep exceeds `QUOTES_TIMEOUT_SEC`
+(180 s) → `asyncio.wait_for` cancels it → `_loop` sleeps 120 s → retries straight back into
+the same throttle. A feedback loop.
+
+**Symptom:** prices stop updating during market hours; roughly a third of refreshes vanish
+silently. Mass `possibly delisted; no price data found` in the log for tickers that are
+plainly listed is throttling wearing a misleading error message.
+
+**Immediate mitigation:** restart the process. Reliability resets to 0 failures.
+
+**Proper fix (not yet implemented):** back off after a sweep timeout instead of retrying
+into the throttle.
+
+**Related historical bug**, recorded at `main.py:32-36`: `QUOTES_TIMEOUT_SEC` was once 45 s
+against a 60–70 s healthy sweep, so *every* healthy cycle was cancelled and the quote cache
+never populated at all. **Any timeout must sit above the measured cost of the call it
+guards.**
+
+### 4.2 Copilot returns `COPILOT ERROR`
+
+Three distinct causes:
+
+| Log line | Cause | Action |
+|---|---|---|
+| `openrouter request failed (ConnectionError)` | Transient network blip | Retry. **Not** retried automatically — known gap. |
+| `LLMRateLimitError` / in-band `COPILOT BUSY` | 50 req/day free tier exhausted | Wait, or make the one-time $10 purchase for 1,000/day. |
+| `This model is unavailable for free` | Free model slug withdrawn without notice | Change `LLM_MODEL` in `config.py`. |
+
+`COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
+expected state, reported in-band with HTTP 200 by design.
+
+### 4.3 FERC panel empty for every ticker
+1. `FERC_ENABLED` is `False` in `config.py` (§1).
+2. `FERC_API_KEY` unset — logged as `FERC enabled but FERC_API_KEY is unset`.
+3. `ferc.db` missing — the router returns 200 with empty arrays, by design. Rebuild per
+   [SCHEMA.md](SCHEMA.md) §3.
+
+### 4.4 FERC panel empty for ONE ticker
+
+Usually correct, not a bug. Check first:
+
+```sql
+SELECT legal_name, ticker FROM ferc_entities WHERE lower(legal_name) LIKE '%company%';
+```
+
+- Rows exist with `ticker IS NULL` → **mapping gap.** Add a prefix to
+  `ferc_project.TICKER_PREFIXES`, re-run `project_entities()`. This is how XOM was fixed.
+- No rows at all → the company has no FERC nexus. AAPL returning nothing is correct.
+- Entities but no fleet → correct for midstream. See [DATA-CONTRACTS.md](DATA-CONTRACTS.md)
+  §3.3.
+
+**Before adding a prefix, check what else it would claim.** See DATA-CONTRACTS §3.2 —
+`devon` catches an NRG plant, `williams` catches a member-owned co-op.
+
+### 4.5 FERC dataset silently loads wrong data
+The one genuinely dangerous FERC failure. Dataset IDs move; resolution is by name every
+run. If a resolved id differs from `datasets.dataset_id`, it is logged loudly. If a name
+in `V1_DATASETS` is missing from the catalog, FERC renamed or withdrew it — also logged
+loudly. **Never "fix" either by hardcoding an id.**
+
+### 4.6 `has_more: true` in a FERC pull
+Logged at ERROR. The pull was truncated; because absent rows are soft-retained, the data
+looks healthy. Re-run the sync. If it persists, the dataset has outgrown the single-request
+model and needs a different strategy.
+
+---
+
+## 5. Recovery
+
+| Situation | Action | Data loss |
+|---|---|---|
+| Cache poisoned / weird values | Restart the process | None — everything re-fetches |
+| Long-session degradation | Restart the process | None |
+| `ferc.db` corrupt or suspect | Delete it, rebuild per [SCHEMA.md](SCHEMA.md) §3 | None — fully rebuildable |
+| Bad FERC projection logic | Fix, re-run `project_all()` | None — raw rows already local, **no re-fetch** |
+| Bad migration shipped | **Append a new migration.** Never edit a shipped one. | — |
+| `zlcg.db` lost | **Unrecoverable.** Users, sessions and E2EE key material are gone. | **Total** |
+
+**`zlcg.db` is the only file in this system that cannot be regenerated. Back it up.**
+
+---
+
+## 6. Routes
+
+| Route | Method | Auth | Purpose |
+|---|---|:--:|---|
+| `/` | GET | | `index.html` |
+| `/api/universe` | GET | | 524 tickers + all overlays. `X-As-Of` header. |
+| `/api/feed` | GET | | Feed panel (F2) |
+| `/api/alerts` | GET | | Movers |
+| `/api/news` | GET | | Wire + ticker news (F10) |
+| `/api/econ` | GET | | Yields, macro (F6) |
+| `/api/world` | GET | | Indices, FX, commodities, crypto (F8) |
+| `/api/history/{ticker}` | GET | | Chart series |
+| `/api/sec/{ticker}` | GET | | Filings + company facts |
+| `/api/ferc/{ticker}` | GET | | Entities, affiliates, fleet, Form 1 |
+| `/api/stream/health` | GET | | Shard/tick diagnostics |
+| `/api/copilot` | POST | | LLM. **Always 200**; failures in-band. |
+| `/api/auth/register` | POST | | 409 on duplicate |
+| `/api/auth/login` | POST | | 401 for bad password *and* unknown user |
+| `/api/auth/logout` | POST | ✓ | Destroys the session row |
+| `/api/auth/me` | GET | ✓ | 401 when unauthenticated |
+| `/api/keys/publish` | POST | ✓ | camelCase: `identityCurve25519`, `oneTimeKeys[]` |
+| `/api/keys/count` | GET | ✓ | Unclaimed OTK count |
+| `/api/keys/claim/{user}` | GET | ✓ | Consumes one OTK; `null` when exhausted |
+| `/api/users` | GET | ✓ | Excludes self |
+| `/api/messages/send` | POST | ✓ | `recipientUsername`, `msgType`, `ciphertext` |
+| `/api/messages/history/{user}` | GET | ✓ | Scoped to session user |
+| `/ws/messages` | WS | ✓ | Live push; closes 4401 unauthenticated |
+
+**Schemas are camelCase.** Guessing snake_case yields 422 — this cost one full audit cycle.
+
+### Command bar
+`AI <question>` · `<TICKER>` · `BUY <T> <shares> <cost>` · `ALERT <T> > <price>` ·
+`WATCH`/`UNWATCH <T>` · `DEMO` · panel names.
+F1–F10 switch panels; **F11 opens the copilot** by priming the command line with `AI `.
+
+---
+
+## 7. Audit results — 2026-07-19
+
+Cold boot of commit `828fd74`. **57 checks, all passing.**
+
+(The audit script initially reported 4 E2EE failures. Those were the *script's* bug — it
+guessed snake_case field names against camelCase endpoints. Re-tested with correct schemas:
+15/15. The 4 bad checks are excluded from the count rather than counted as passes.)
+
+| Area | Result |
+|---|---|
+| Market data (10 routes) | 10/10 |
+| SEC + FERC overlays | 5/5 |
+| Copilot | 1/1 |
+| Auth + session security | 8/8 |
+| E2EE messaging + WebSocket | 15/15 |
+| Isolation / injection / edge cases | 6/6 |
+| Frontend assets | 9/9 |
+| Unit tests | 70/70 |
+
+Field coverage on 524 tickers: price, market cap, P/E, dividend, 52w range **100%**;
+beta/EPS 98.5%; revenue 97.3%. SEC 524/524 CIK coverage.
+
+Security specifically verified: session dies on logout; no username-existence leak; OTKs
+consumed exactly once then `null`; a third party reading another pair's thread gets `[]`;
+SQL injection in a ticker path returns 200 empty; missing `ferc.db` returns 200 empty; no
+LLM key returns in-band `COPILOT OFFLINE`.
+
+---
+
+## 8. Open gaps
+
+| Gap | Impact | Effort |
+|---|---|---|
+| yfinance throttle feedback loop (§4.1) | **Prices stall during market hours** | Small |
+| No retry on transient OpenRouter errors | User sees `COPILOT ERROR` on a blip | Small |
+| `LLM_MODEL_FALLBACK` defined but unread | No failover when a free slug is withdrawn | Small |
+| `rate_base` in `v_form1_annual` never populated | Empty UI column | Small |
+| Form 1 verified on 5 PUDL tables, not a full `pudl.sqlite` | Inference, not tested | Medium |
+| 29 of 34 FERC datasets not ingested | Missing PPAs, vertical assets, Form 556 | ~half day mechanical, days semantic |
+| OpenRouter on 50 req/day free tier | Copilot exhausts quickly | $10 |
+| `zlcg.db` has no migration system | Schema changes need manual intervention | Medium |
+| Phase 7 (eLibrary documents) not started | No rate cases, settlements, orders | Large — deferred deliberately |
+
+**On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
+*absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
+contract and no stability guarantee, and reintroduces PDF storage (15–30 GB/year), OCR,
+and the LLM classifier that v1 avoids. Deferred on purpose, not forgotten.
