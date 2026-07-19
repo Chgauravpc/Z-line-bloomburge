@@ -1,0 +1,34 @@
+name: tests
+
+# The suite is fully offline -- every upstream client is exercised through a patched
+# module-level _session, and both databases are built in tmp paths. No secrets are needed
+# and none should ever be added here: FERC and OpenRouter keys are runtime-only.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.10 is the floor: the codebase uses `X | None` union syntax, which is a
+        # SyntaxError on 3.9. 3.13 is what development runs on.
+        python-version: ["3.10", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: pytest -q
