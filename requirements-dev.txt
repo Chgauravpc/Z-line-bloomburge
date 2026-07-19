@@ -5,3 +5,10 @@
 #   pytest -q
 -r requirements.txt
 pytest>=8.0
+
+# starlette's TestClient is built on httpx and raises at import without it. It arrives
+# transitively in most local environments, which is why its absence only surfaced on a
+# clean CI runner -- tests/test_ferc_router.py failed to collect with
+# "The starlette.testclient module requires the httpx2 package to be installed."
+# Declared explicitly so the suite is reproducible from this file alone.
+httpx>=0.27
