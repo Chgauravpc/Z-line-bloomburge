@@ -113,6 +113,34 @@
           <div id="sec-subs"></div>
         </div>
         <div class="sec-disclaimer" id="sec-disclaimer"></div>
+
+        <!-- FERC regulatory data. Hidden entirely unless the ticker has a FERC nexus --
+             most of the universe has none, because FERC regulates activities (interstate
+             transmission, wholesale power, gas pipelines), not companies. -->
+        <div class="sec-blk" id="ferc-blk">
+          <div class="sec-hdr">FERC REGULATORY <span class="sub" id="ferc-asof"></span></div>
+          <div id="ferc-entities"></div>
+          <!-- Header says "disclosed upstream affiliates", never "parent company": these
+               are 18 CFR 35.36 disclosures and most name an asset manager or an individual
+               director, not an owner. Each row is tagged with its type. -->
+          <div class="sec-blk" id="ferc-affil-blk">
+            <div class="sec-hdr">DISCLOSED UPSTREAM AFFILIATES <span class="sub">// 18 CFR 35.36 &mdash; not an ownership hierarchy</span></div>
+            <div id="ferc-affiliates"></div>
+          </div>
+          <div class="sec-blk" id="ferc-auth-blk">
+            <div class="sec-hdr">MARKET-BASED RATE AUTHORITY</div>
+            <div id="ferc-auths"></div>
+          </div>
+          <div class="sec-blk" id="ferc-fleet-blk">
+            <div class="sec-hdr">GENERATION FLEET <span class="sub" id="ferc-mw"></span></div>
+            <div id="ferc-fleet"></div>
+          </div>
+          <div class="sec-blk" id="ferc-form1-blk">
+            <div class="sec-hdr">FORM 1 ANNUAL <span class="sub" id="ferc-form1-note"></span></div>
+            <div id="ferc-form1"></div>
+          </div>
+          <div class="sec-disclaimer" id="ferc-disclaimer"></div>
+        </div>
       </div>
     </div>
 
@@ -217,7 +245,7 @@
 
 <div class="CMDBAR">
   <span class="cmd-prompt">bbg&gt;</span>
-  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
+  <input id="cmdin" class="cmd-input" autocomplete="off" spellcheck="false" placeholder="AI what is DUK's P/E? | AAPL | BUY NVDA 50 137 | WATCH AAPL | ALERT AAPL &gt; 320 | DEMO | FEED | HEAT | MSG | ECON | EARN | WORLD | NEWS | RISK | UNI"/>
   <span class="cmd-err" id="cmd-err"></span>
 </div>
 
@@ -232,6 +260,12 @@
   <button onclick="gp('world')">F8 WORLD</button>
   <button onclick="ldemo()">F9 DEMO</button>
   <button onclick="gp('news')">F10 NEWS</button>
+  <!-- The copilot had no entry point anywhere in the UI: no button, no menu, and it was
+       missing from the command-bar placeholder too, so the only way to reach the most
+       expensive feature here was to already know the `AI ` prefix existed. This primes
+       the command line rather than opening a separate input, so there is one place
+       questions get typed and the prefix is taught by showing it. -->
+  <button onclick="startAI()" id="fk-ai">F11 AI &#9733;</button>
 </div>
 </div>
 
@@ -470,6 +504,11 @@
 #zt-root .FKBAR{display:flex;flex-wrap:wrap;gap:4px;padding:6px 12px;}
 #zt-root .FKBAR button{background:#0a0a0a;border:1px solid var(--amber);color:var(--amber);font-family:'Courier New',monospace;font-size:10.5px;padding:5px 9px;cursor:pointer;}
 #zt-root .FKBAR button:hover{background:#221500;color:var(--yellow);}
+/* The AI button is deliberately the odd one out. The other ten switch panels; this one
+   is the only entry to a feature that was previously unreachable without insider
+   knowledge, so it gets the yellow treatment to read as an action rather than a tab. */
+#zt-root .FKBAR button#fk-ai{border-color:var(--yellow);color:var(--yellow);}
+#zt-root .FKBAR button#fk-ai:hover{background:#2a2200;}
 
 @media (max-width:900px){
   #zt-root .BODY{flex-direction:column;}
@@ -480,8 +519,13 @@
   #zt-root .macro-grid{grid-template-columns:1fr 1fr;}
 }
 
-#copilot-panel{display:none; position:fixed; bottom:70px; left:12px; right:12px; max-height: 40vh;
+/* Anchored to the TOP. It used to sit at bottom:70px, directly above the command bar,
+   which put the answer in the one region the user's eyes had just left and let a long
+   reply run off the bottom of a short window. Top-anchored, the answer lands in the
+   reading position and grows downward into empty space. */
+#copilot-panel{display:none; position:fixed; top:12px; left:12px; right:12px; max-height: 40vh;
 background: #000; border: 1px solid #ff8c00;
+box-shadow: 0 4px 18px rgba(0,0,0,.85);
 z-index:50; font-family: 'Courier New', monospace;}
 #copilot-panel.show{display:block;}
 #copilot-hdr{color:#ffff00; font-weight: bold; font-size: 12px; padding: 6px 9px; border-bottom:1px solid #221500}
@@ -802,6 +846,7 @@ async function dc2(sym, period){
   // a slow/failed history fetch (e.g. yfinance rate-limited) doesn't blank it too.
   renderDepth(sym);
   renderSecSection(sym);   // SEC financials/filings/insider -- fire-and-forget, own fetch
+  renderFercSection(sym);  // FERC regulatory -- same, and hides itself when there is none
   renderPeriodRow();
   document.getElementById('det-title').textContent = stock.t+' — '+stock.n+' ('+stock.s+')';
   var data;
@@ -928,6 +973,108 @@ async function renderSecSection(sym){
   }
   disc.textContent = '// source: SEC EDGAR — informational only, not investment advice; '+
     'insiders file within 2 business days of a trade';
+}
+
+// FERC regulatory data. Same shape as renderSecSection: fire-and-forget from dc2, own
+// fetch, stale-guard on CS, template-string innerHTML with every server string escaped.
+//
+// Unlike the SEC block this hides ITSELF entirely when there is nothing to show, rather
+// than rendering an empty state. Most of the 515-name universe has no FERC nexus at all,
+// so "no FERC data" is the normal case for a tech or pharma ticker, not a gap worth a
+// message.
+async function renderFercSection(sym){
+  var blk = document.getElementById('ferc-blk');
+  blk.classList.remove('on');
+  ['ferc-affil-blk','ferc-auth-blk','ferc-fleet-blk','ferc-form1-blk']
+    .forEach(function(id){ document.getElementById(id).classList.remove('on'); });
+
+  var d;
+  try{ d = await fetchJSON('/api/ferc/'+encodeURIComponent(sym)); }
+  catch(e){ return; }              // silent: FERC is supplementary, never blocks the panel
+  if(CS !== sym) return;           // another ticker was selected while this was in flight
+  if(!d.entities || !d.entities.length) return;
+
+  function show(id){ document.getElementById(id).classList.add('on'); }
+  function mw(v){ return v==null ? '—' : Math.round(v).toLocaleString()+' MW'; }
+  function usd(v){
+    if(v==null) return '—';
+    var a = Math.abs(v);
+    if(a >= 1e9) return '$'+(v/1e9).toFixed(2)+'B';
+    if(a >= 1e6) return '$'+(v/1e6).toFixed(1)+'M';
+    return '$'+Math.round(v).toLocaleString();
+  }
+
+  document.getElementById('ferc-entities').innerHTML =
+    '<div class="sec-subs">'+ d.entities.map(function(e){
+      return '<div>'+esc(e.legal_name)+
+        (e.program ? ' <span class="jur">'+esc(e.program)+'</span>' : '')+'</div>';
+    }).join('') +'</div>';
+  document.getElementById('ferc-asof').textContent =
+    '// ' + d.entities.length + ' registered entit' +
+    (d.entities.length === 1 ? 'y' : 'ies') + (d.asOf ? ' · synced '+esc(d.asOf) : '');
+
+  if(d.affiliates && d.affiliates.length){
+    // The ID type is the whole point of this block. FERC's "Entities to Entities" reports
+    // institutional holders (LEI, e.g. Vanguard) and natural persons (GID, e.g. a
+    // director) alongside genuine corporate affiliates (CID) -- and the non-corporate ones
+    // are the majority. Printing a bare name here would tell the user that Vanguard is
+    // Duke Energy Indiana's parent, which is false. Every row states what it actually is.
+    var AFFIL_KIND = {
+      CID: 'affiliated company',
+      LEI: 'institutional holder',
+      GID: 'individual'
+    };
+    document.getElementById('ferc-affiliates').innerHTML =
+      d.affiliates.map(function(a){
+        var kind = AFFIL_KIND[a.parent_id_type] || (a.parent_id_type ? esc(a.parent_id_type) : 'unspecified');
+        return '<div class="srow"><span class="slbl">'+esc(a.child_name)+'</span>'+
+          '<span>'+esc(a.parent_name)+' <span class="sub">// '+kind+'</span></span></div>';
+      }).join('');
+    show('ferc-affil-blk');
+  }
+
+  if(d.authorizations && d.authorizations.length){
+    document.getElementById('ferc-auths').innerHTML =
+      '<table class="sec-stbl"><thead><tr><th>DOCKET</th><th>REGION</th><th>CATEGORY</th>'+
+      '<th>EFFECTIVE</th></tr></thead><tbody>'+
+      d.authorizations.map(function(a){
+        return '<tr><td>'+esc(a.docket_no||'—')+'</td><td>'+esc(a.region||'—')+'</td>'+
+          '<td>'+esc(a.category_status||'—')+'</td>'+
+          '<td>'+esc(a.tariff_eff_date||'—')+'</td></tr>';
+      }).join('')+'</tbody></table>';
+    show('ferc-auth-blk');
+  }
+
+  if(d.genAssets && d.genAssets.length){
+    document.getElementById('ferc-mw').textContent = '// total '+mw(d.totalCapacityMw);
+    document.getElementById('ferc-fleet').innerHTML =
+      '<table class="sec-stbl"><thead><tr><th>ASSET</th><th>FUEL</th><th>REGION</th>'+
+      '<th>CAPACITY</th></tr></thead><tbody>'+
+      d.genAssets.slice(0,25).map(function(g){
+        return '<tr><td>'+esc(g.asset_name||'—')+'</td><td>'+esc(g.fuel||'—')+'</td>'+
+          '<td>'+esc(g.region||'—')+'</td><td>'+mw(g.capacity_mw)+'</td></tr>';
+      }).join('')+'</tbody></table>';
+    show('ferc-fleet-blk');
+  }
+
+  if(d.form1 && d.form1.length){
+    // The non-GAAP label is not optional: Form 1 uses the FERC Uniform System of Accounts,
+    // so these figures will NOT tie to the SEC financials rendered directly above them,
+    // and an unlabelled mismatch reads as a bug in the terminal.
+    document.getElementById('ferc-form1-note').textContent = d.form1Note || '';
+    document.getElementById('ferc-form1').innerHTML =
+      '<table class="sec-stbl"><thead><tr><th>YEAR</th><th>REVENUE</th>'+
+      '<th>NET PLANT</th><th>RATE BASE</th></tr></thead><tbody>'+
+      d.form1.map(function(f){
+        return '<tr><td>'+esc(String(f.report_year))+'</td>'+
+          '<td>'+usd(f.total_revenue)+'</td><td>'+usd(f.net_utility_plant)+'</td>'+
+          '<td>'+usd(f.rate_base)+'</td></tr>';
+      }).join('')+'</tbody></table>';
+    show('ferc-form1-blk');
+  }
+
+  document.getElementById('ferc-disclaimer').textContent = d.disclaimer || '';
+  blk.classList.add('on');
 }
 
 // Synthetic L2 ladder -- no free/legal source exposes real order-book depth, so this
@@ -1438,9 +1585,24 @@ function hideCopilot(){
   document.getElementById("copilot-panel").classList.remove("show");
 }
 
+// Primes the command line with the prefix and puts the caret after it, so the user types
+// only the question. Teaches `AI ` by demonstration -- after using the button once, the
+// prefix is visible in the bar they already type everything else into.
+function startAI(){
+  var el = document.getElementById('cmdin');
+  if(!el) return;
+  el.value = 'AI ';
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+}
+
+  window.startAI = startAI;
   window.hideCopilot = hideCopilot;
   document.addEventListener('keydown', function(e){
     if(e.key === 'Escape') hideCopilot();
+    // F11 would otherwise toggle browser fullscreen, which is why it has to be claimed
+    // explicitly -- the other F-keys in that bar are labels, not bindings.
+    if(e.key === 'F11'){ e.preventDefault(); startAI(); }
   });
 
 async function askCopilot(question){

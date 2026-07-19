@@ -1,0 +1,403 @@
+# Data Contracts
+
+**This is the most expensive document in the repository.**
+
+Every shape below was verified against the live source with a real credential. Nearly all
+of them were guessed wrong first, from prose documentation that was accurate but
+incomplete. If you rewrite the clients, rewrite them against *this*, not against the
+vendor's prose.
+
+Convention: **VERIFIED (date)** = observed on the wire. **ASSUMED** = inferred, not
+exercised — treat as a latent bug.
+
+---
+
+## 1. FERC — `api.data.ferc.gov/v1`
+
+**Auth:** `X-Api-Key: <40-char key>` header. A `?api_key=` query param also works but
+leaks the key into access logs — do not use it.
+**Rate limit:** 1,000 requests/hour, rolling. Watch `X-RateLimit-Remaining`.
+**Licensing:** US Government Work, public domain. No redistribution restriction.
+
+### 1.1 What the API is — and is not
+
+Four endpoints over **34 datasets** (not 41, as some prose suggests).
+
+| Endpoint | Returns |
+|---|---|
+| `GET /data-assets/` | Catalog: assets, each with nested datasets and their IDs |
+| `GET /dataset/{id}/details/` | Row count, industry, last-updated, contact |
+| `GET /dataset/{id}/data/` | The full dataset, all rows |
+| `GET /dataset/{id}/dictionary/` | Column names/descriptions/types. Not present for every dataset; a 404 here is normal. |
+
+**There is no eLibrary, no document search, no docket search, and no Form 1 in this API.**
+Anyone planning against those needs a different source. Form 1 comes from PUDL (§2).
+
+### 1.2 Three constraints that shape everything
+
+1. **No filtering, no pagination, no cursor.** *"There is currently no ability to return a
+   filtered subset of this data."* You take the whole dataset or nothing. Incremental
+   per-company sync is impossible; the loop is bulk-download-and-diff.
+2. **Dataset IDs change over time.** FERC states this explicitly. **Never hardcode an ID.**
+   Resolve by dataset *name* from `/data-assets/` on every run. A stale hardcoded ID does
+   not error — it silently loads a different dataset.
+3. **Request budget is generous; payload budget is not.** 34 datasets × 3 calls/day ≈ 102
+   requests against a 1,000/hour ceiling. The real cost is bytes. Call `/details/` for
+   `row_count` *before* `/data/` and refuse anything over `FERC_MAX_DATASET_ROWS`.
+
+### 1.3 Wire shapes — VERIFIED 2026-07-19
+
+**This is where the guesses failed.** The catalog uses **hyphenated** keys; the original
+parse used underscores and camelCase and found **0 of 34** datasets.
+
+`GET /data-assets/`
+```jsonc
+{
+  "data-assets": [                     // NOT "data_assets", NOT "dataAssets"
+    {
+      "title": "Market-Based Rate Database",
+      "data-sets": [                   // NOT "datasets", NOT "dataSets"
+        { "id": "12", "title": "Entities to Entities",
+          "url": "...", "description": "..." }
+      ]
+    }
+  ]
+}
+```
+
+`GET /dataset/{id}/details/` — **the two fields you want live at different depths:**
+```jsonc
+{
+  "metadata": [ { "industry": "Electric", "last-updated": "2026-07-19" } ],
+  "row_count": 21287                   // top level, NOT inside metadata
+}
+```
+`ferc_client.fetch_details` therefore **merges** rather than descends, with outer keys
+winning. Descending into `metadata[0]` alone loses `row_count`; reading the top level
+alone loses `last-updated`.
+
+`GET /dataset/{id}/data/` — rows are under `row_data`. Missing this returned **0 rows**
+from every pull.
+```jsonc
+{ "row_data": [ { ... }, { ... } ], "has_more": true|false }
+```
+
+**`has_more: true` is logged at ERROR level.** The store soft-retains rows (absent rows are
+not deleted), which means a truncated pull looks healthy — the row count barely moves and
+nothing errors. Loud logging is the only signal.
+
+`GET /dataset/{id}/dictionary/` — a **bare JSON list**, not an object with an envelope.
+
+### 1.4 Dataset inventory — VERIFIED 2026-07-19
+
+695,051 rows total. Largest single dataset 220,432. All within the 500,000 ceiling.
+
+| Rows | Data asset | Dataset | Ingested |
+|---:|---|---|:--:|
+| 220,432 | Form 556 | Upstream (Indirect) Ownership | |
+| 51,283 | Form 556 | Affiliated Small Power Production QFs | |
+| 48,177 | Form 556 | Direct Ownership | |
+| 47,051 | Form 556 | Topping-Cycle Thermal Host | |
+| 46,613 | Form 556 | Bottoming-Cycle Thermal Host | |
+| 46,608 | Form 556 | FERC Form 556 | |
+| 45,066 | MBR | Entities to PPAs | |
+| 28,807 | MBR | MBR Category Status | |
+| 24,835 | MBR | Entities to Vertical Assets | |
+| 22,251 | Form 552 | Form 552 Page 3 | |
+| **21,287** | MBR | **Entities to Entities** | ✅ |
+| **20,095** | MBR | **Entities to Gen Assets** | ✅ |
+| 12,631 | Form 552 | Form 552 Master Table | |
+| 6,620 | MBR | MBR Mitigations | |
+| **6,400** | Company Registration | **FERC Company Identifier Listing** | ✅ |
+| **4,466** | MBR | **MBR Authorizations** | ✅ |
+| **2,746** | MBR | **Gen Assets** | ✅ |
+| ~28,000 | Annual Charges | 11 fee-accounting tables | |
+| 238 | NEPA | Pending Infrastructure Projects | |
+| 105 | Info Collections | Approved | |
+
+Ingesting the rest is mechanically trivial (~half a day) and semantically expensive — see
+§1.6.
+
+### 1.5 Semantics that changed the data model
+
+Two findings that were not spelling issues. Both would have shipped confident falsehoods.
+
+#### "Entities to Entities" is NOT an ownership hierarchy
+
+It is an **18 CFR 35.36 upstream affiliate disclosure**. Of 21,287 rows:
+
+| Rows | `reportable_entity_id_type_cd` | Meaning |
+|---:|---|---|
+| 11,130 | `GID` | a **natural person** |
+| 9,556 | `LEI` | an institution (asset managers, banks) |
+| 601 | `CID` | an actual FERC company |
+
+Modelling this as parent→child would have had the terminal assert that **Vanguard is Duke
+Energy Indiana's parent company**, and that a named private individual is a parent company.
+
+**Mitigation, and it must be preserved:** the ID type is stored, exposed through
+`v_affiliates`, and labelled per row in the UI (`affiliated company` / `institutional
+holder` / `individual`). `parent_cid` is populated **only** when the type is `CID`.
+
+Also: 10,411 of 21,287 rows are historical (inactive or end-dated). These are dropped from
+the projection rather than presented as current.
+
+#### "Gen Assets" cannot attribute a generator to an owner
+
+It has **no CID column**. Ownership comes from **Entities to Gen Assets**, joined:
+
+```
+Entities_to_Gen_Assets.FERC_Gen_Asset_ID  →  Gen_Assets.Gen_Code
+```
+
+VERIFIED: **3,293 of 3,293 rows match** on this join. The numeric ID column that looks like
+the obvious key matches **zero**.
+
+Capacity comes from `Capacity_Rating_Adjusted` — the seller's *attributed share* — not
+nameplate. Using nameplate double-counts every co-owned plant.
+
+#### Real-world validation
+
+EXC returning 0.7 MW looks like a bug and is correct: Exelon has been pure T&D since the
+2022 Constellation spin-off, and CEG separately shows 22.3 GW. The pipeline reproduced a
+corporate event nobody encoded.
+
+### 1.6 Column names — VERIFIED 2026-07-19
+
+The actual names, not the plausible ones. Constants in `ferc_project.py:43-91`.
+
+| Purpose | Real column |
+|---|---|
+| CID | `CID`, or `Reporting_Entity_CID` in relation tables |
+| Legal name | `Organization_Name` |
+| Affiliate child | `Reporting_Entity_CID` |
+| Affiliate parent name | `Reportable_Entity_Name` |
+| Affiliate parent ID | `Reportable_Entity_ID` |
+| **Affiliate ID type** | `Reportable_Entity_ID_Type_Cd` |
+| MBR docket | `Authorization_Docket_Number` |
+| Gen asset key | `Gen_Code` (e.g. `FA00001370`) |
+| Gen join key | `FERC_Gen_Asset_ID` |
+| Attributed capacity | `Capacity_Rating_Adjusted` |
+
+---
+
+## 2. PUDL — FERC Form 1
+
+**Source:** Catalyst Cooperative, `data.catalyst.coop`. Free, no credentials, AWS Open
+Data Registry. Covers both Form 1 eras — DBF (1994–2020) and XBRL (2021–present).
+
+**Not in the FERC API.** Hand-rolling this ETL is ~2 weeks and less correct: two
+taxonomies, a mid-stream migration, dimensional XBRL contexts, respondent-id churn.
+
+### 2.1 Download options — VERIFIED 2026-07-19
+
+| Artifact | Size | Use |
+|---|---:|---|
+| `nightly/pudl.sqlite.zip` | **3.40 GB** | Production loads |
+| `stable/pudl.sqlite.zip` | 3.36 GB | Pinned loads |
+| `nightly/<table>.parquet` | 18 KB – 7.5 MB | **Testing.** Per-table, same bucket. |
+
+The five tables this loader needs total **~19 MB as Parquet**. Building a stand-in SQLite
+from those is enough to verify every table name, column name and value taxonomy — it is
+how the loader was corrected without a 3.4 GB download. Requires `pyarrow` (dev-only; not
+in `requirements.txt`).
+
+### 2.2 Table names — VERIFIED 2026-07-19
+
+PUDL renamed its tables around 2023. **All four original respondent-table guesses 404.**
+
+| Purpose | Real table |
+|---|---|
+| Respondent identity | `core_pudl__assn_ferc1_pudl_utilities` |
+| Income statement | `out_ferc1__yearly_income_statements_sched114` |
+| Utility plant | `out_ferc1__yearly_utility_plant_summary_sched200` |
+| All plants (capacity) | `out_ferc1__yearly_all_plants` |
+| Steam plants only | `out_ferc1__yearly_steam_plants_sched402` |
+
+`out_ferc1__yearly_all_plants` unions steam, hydro, pumped storage and small plants. The
+steam-only table silently undercounts any utility with meaningful hydro or renewables —
+it returns a number, just the wrong one.
+
+### 2.3 PUDL models Form 1 as LONG tables — the critical finding
+
+There is **no `total_operating_revenues` column.** The income statement has *one* value
+column and a tag column:
+
+```
+out_ferc1__yearly_income_statements_sched114
+  dollar_value    ← the only value column
+  income_type     ← 60+ values: revenues, every expense line, AND calculated subtotals
+  utility_type    ← 'total' | 'electric' | 'gas' | 'common' | 'other1..4'
+```
+
+`SUM(dollar_value)` ungrouped adds revenue to expenses to subtotals and produces a number
+that still looks like money. `utility_plant_summary` has the identical shape via
+`utility_plant_asset_type` / `ending_balance`.
+
+**Required filters, VERIFIED to yield exactly one row per (utility, year) — 0 duplicate
+groups:**
+
+| Metric | Table | Value | Filters |
+|---|---|---|---|
+| `total_revenue` | income_statements | `dollar_value` | `income_type='operating_revenues'`, `utility_type='total'` |
+| `net_utility_plant` | utility_plant_summary | `ending_balance` | `utility_plant_asset_type='utility_plant_net'`, `utility_type='total'` |
+| `total_capacity_mw` | all_plants | `capacity_mw` | none — SUM across plants is correct |
+
+`utility_type` is not optional: omitting it counts a combination utility once per type and
+again in the `total` rollup. PG&E 2023 reads **$28.3 B** total vs **$21.0 B** electric-only;
+the difference is its gas business.
+
+Filters are **required, not best-effort**. If a declared filter column is absent, the
+metric is skipped with a warning rather than aggregating across the dimension it meant to
+pin — see `ferc_form1.py:extract_metric`.
+
+### 2.4 Form 1 is filed per operating company, not per holdco
+
+**The most dangerous defect found in this pipeline.** `form1_facts` is keyed
+`(ticker, report_year, metric)`, but Duke files as **eight** respondents (Carolinas,
+Progress, Florida, Indiana, Ohio, Kentucky, and two merchant LLCs); Alliant files as
+Wisconsin Power and Light plus Interstate Power.
+
+Without a rollup, the upsert resolved this by **last write wins** — discarding **5,186 of
+8,533 facts** and reporting one arbitrary subsidiary's revenue as the company's.
+
+`ferc_form1.consolidate()` sums across respondents. SUM is correct for all three metrics.
+`respondent_id` is retained only when exactly one respondent contributed; a rollup sets it
+`NULL` rather than misattributing the total to one filer.
+
+### 2.5 Form 1 is NOT GAAP
+
+It uses the **Uniform System of Accounts**. Figures will not tie to the 10-K numbers in
+`sec:facts`, and the rollup above compounds this: it is a sum of *regulated subsidiaries*
+with **no intercompany elimination**, and unregulated affiliates file no Form 1 at all.
+
+DUK 2023: **$27.4 B** here vs **~$29.1 B** GAAP. That gap is expected and correct.
+
+**Never render Form 1 and SEC figures in one table.** The UI carries a mandatory label:
+`// FERC Form 1 (Uniform System of Accounts) — not comparable to GAAP financials`.
+
+### 2.6 Current load — VERIFIED 2026-07-19
+
+438 respondents → 124 mapped to tickers → 8,533 respondent-facts → **3,347 consolidated
+facts across 36 tickers, 1994–2025**.
+
+`rate_base` is exposed by `v_form1_annual` but **never populated** — no metric defines it.
+Known gap.
+
+---
+
+## 3. Ticker mapping
+
+`ferc_project.TICKER_PREFIXES` + `ticker_for()`. Explicit prefix match, `map_method='manual'`.
+Deliberately **not** a fuzzy matcher. Unmapped entities are retained with `ticker IS NULL`.
+
+### 3.1 Two coverage gaps, both found in production
+
+**Operating companies named for their state.** AEP's subsidiaries are Appalachian Power,
+Ohio Power, Public Service Company of Oklahoma, Kentucky Power — none contain "AEP". Same
+for Ameren's Union Electric and Berkshire Hathaway Energy's four utilities. Fixing this
+recovered ~124 GW; unmapped capacity fell 65% → 55%.
+
+**FERC is not only an electricity regulator.** It sets interstate oil pipeline rates under
+the ICA and gas pipeline rates under the NGA. The map was built from electric holdcos, so
+XOM reported "no FERC data" while six ExxonMobil entities sat unmapped in the registry.
+Adding XOM CVX COP PSX MPC VLO WMB OKE KMI TRGP OXY DVN attributed 71 entities; tickers
+with FERC coverage went 40 → 52.
+
+### 3.2 Prefix matching traps — pinned by tests
+
+`ticker_for` matches `name.startswith(p)` or `f" {p}" in name`. Loose prefixes claim real,
+unrelated companies:
+
+| Tempting prefix | Would wrongly claim |
+|---|---|
+| `mobil` | Mobile Energy LLC; The Mobile Grid |
+| `devon` | **Devon Power LLC — an NRG plant in Connecticut**; Devonshire Energy LLC |
+| `williams` | **Mountrail-Williams Electric Cooperative — member-owned**; Williamsburg Energy Storage |
+| `marathon` | Marathon Oil vs Marathon Petroleum — separate companies sharing a name until COP absorbed the former in 2024 |
+
+The trailing space in `"williams "` is load-bearing.
+`tests/test_ferc_project.py::test_lookalike_names_are_not_claimed_by_a_ticker` pins all
+seven. **Do not relax these prefixes.**
+
+### 3.3 Coverage is uneven by design
+
+| Ticker group | What FERC has |
+|---|---|
+| Electric utilities (DUK, SO, AEP…) | Entities, affiliates, MBR authority, fleet, Form 1 |
+| Refiners (XOM 1,110 MW; OXY 1,792 MW; CVX 639 MW) | Entities + real on-site cogeneration |
+| COP, PSX, MPC | Registry + MBR only, no generation |
+| Pure midstream (VLO, WMB, OKE, KMI, TRGP) | **Registry identity only** |
+
+A KMI panel showing only an entity block is **complete, not broken** — the MBR datasets
+describe power *sellers*, and a gas pipeline sells no electricity.
+
+Remaining unmapped capacity is genuinely unmappable: co-ops, municipals, project SPVs, and
+foreign-parented utilities (Emera, Fortis, National Grid file 40-F/20-F, which the SEC
+overlay does not parse).
+
+---
+
+## 4. OpenRouter
+
+**Endpoint:** OpenAI-shaped chat-completions. **Auth:** `Authorization: Bearer sk-or-v1-…`.
+Headers `HTTP-Referer` and `X-Title` are sent for attribution.
+
+| Fact | Detail |
+|---|---|
+| Free tier | **50 requests/day per ACCOUNT**, 20/min. A one-time $10 purchase raises it to 1,000/day. |
+| Shared limit | The key is server-side, so the cap is shared by every user. |
+| 200 ≠ success | Upstream provider failures return `{"error": ...}` in a **200** body. |
+| 429 | Carries `retry_after_seconds`; surfaced as `LLMRateLimitError`. |
+| Free model slugs | **Withdrawn without notice.** `qwen/qwen3-235b-a22b:free` began returning "This model is unavailable for free". |
+
+**Current model:** `nvidia/nemotron-3-super-120b-a12b:free`.
+`LLM_MODEL_FALLBACK` is defined but **nothing reads it** — known gap.
+
+Model selection is a product decision, not just a cost one: `openai/gpt-oss-20b:free`
+produced `+ $ Jude? 0.14` where a price change belonged. Garbled numeric output is
+disqualifying in a terminal people read prices off.
+
+Transient `ConnectionError`s to OpenRouter do occur and are **not** retried — a blip
+surfaces to the user as `COPILOT ERROR`. Known gap.
+
+---
+
+## 5. yfinance
+
+Unofficial. No contract, no SLA. Two paths:
+
+| Path | Module | Behaviour |
+|---|---|---|
+| Bulk quotes | `yf_client.py` | 524 tickers, 45–90 s healthy |
+| WebSocket ticks | `stream_client.py` | 6 shards × ~90 symbols |
+
+**Rate limiting is per client, not per request.** Once one ticker returns 429 the rest are
+about to. `_Throttle` (`main.py:45`) backs off globally rather than letting each worker
+discover the wall independently.
+
+Under sustained polling, yfinance degrades into mass
+`possibly delisted; no price data found` responses for tickers that are plainly not
+delisted. This is throttling wearing a misleading error message. See
+[RUNBOOK.md](RUNBOOK.md) §Degradation.
+
+**Market-closed behaviour:** the WebSocket connects and stays silent; `symbols_live: 0` and
+`ticks: 0` on a weekend are correct, not a fault. Poll values are the last close and are
+identical between sweeps — the cache timestamp advances while values do not.
+
+---
+
+## 6. SEC EDGAR
+
+**Auth:** none, but a descriptive `User-Agent` is **mandatory** — `SEC_USER_AGENT`, set to
+`zlinecapital@gmail.com`. Requests without it are blocked.
+
+CIK map covers **524/524** of the universe. Company facts and recent filings (40/ticker)
+are overlaid onto the universe payload, with SEC as-filed EPS taking precedence over
+yfinance's.
+
+**Known remap:** XOM's ticker maps to CIK `0002115436`, which files no financials; the
+client remaps to `0000034088`. Logged at INFO on every startup.
+
+Foreign private issuers (Emera, Fortis, National Grid) file 40-F/20-F, which this overlay
+does **not** parse. Those tickers are excluded from the universe for that reason.

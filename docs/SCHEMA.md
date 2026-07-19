@@ -1,0 +1,267 @@
+# Database Schema
+
+Two SQLite files, split by durability class. See
+[ARCHITECTURE.md](ARCHITECTURE.md) §6 for why.
+
+| File | Contents | Rebuildable? | Gitignored |
+|---|---|---|---|
+| `zlcg.db` | Users, sessions, E2EE keys, message ciphertext | **No — irreplaceable** | yes |
+| `ferc.db` | Regulatory data, raw + curated | **Yes, entirely** | yes |
+
+---
+
+## 1. `zlcg.db` — auth and messaging
+
+Created by `db.py`. **No migration system** — uses `CREATE TABLE IF NOT EXISTS`, so
+`user_version` is 0 and a schema change requires manual intervention. This is a known
+limitation; `ferc.db` does it properly.
+
+```sql
+users        (id, username UNIQUE, password_hash, created_at)
+sessions     (token PRIMARY KEY, user_id, created_at, expires_at)
+identity_keys(user_id PRIMARY KEY, curve25519_key, ed25519_key, updated_at)
+one_time_keys(id, user_id, key_id, public_key, claimed DEFAULT 0)
+messages     (id, sender_id, recipient_id, msg_type, ciphertext, created_at)
+```
+
+**`messages.ciphertext` is opaque to the server.** Olm encryption happens in the browser;
+the server stores and routes bytes it cannot read. Do not add server-side search,
+indexing, or preview over this column — it cannot work, and attempting it would mean
+weakening the encryption.
+
+**One-time keys are consumed exactly once.** `claimed` flips on claim; once exhausted,
+`/api/keys/claim/{user}` returns a bundle with `oneTimeKey: null` rather than erroring.
+Verified.
+
+---
+
+## 2. `ferc.db` — regulatory data
+
+Migrations in `ferc_store.py:55`, `PRAGMA user_version`, append-only.
+**Current version: 3.** `journal_mode=WAL`, `synchronous=NORMAL`.
+
+Current row counts, VERIFIED 2026-07-19:
+
+| Object | Rows |
+|---|---:|
+| `dataset_rows` | 54,982 |
+| `datasets` | 34 |
+| `entity_affiliates` | 10,809 |
+| `ferc_entities` | 6,400 |
+| `form1_facts` | 3,347 |
+| `gen_assets` | 11,056 |
+| `mbr_authorizations` | 3,897 |
+| `schema_docs` | 71 |
+| `schema_tables` | 6 |
+| `v_affiliates` (view) | 10,777 |
+| `v_company` (view) | 348 |
+| `v_form1_annual` (view) | 1,128 |
+| `v_gen_fleet` (view) | 3,685 |
+
+### 2.1 Catalog and raw landing
+
+```sql
+-- One row per dataset in the FERC catalog.
+-- The stable key is NAME, not id: FERC states dataset IDs change over time, so the id is
+-- re-resolved every run and stored only to detect when it moves. See DATA-CONTRACTS §1.2.
+CREATE TABLE datasets (
+    name            TEXT PRIMARY KEY,   -- 'FERC Company Identifier Listing'
+    data_asset      TEXT,               -- 'Company Registration'
+    dataset_id      TEXT,               -- last resolved id -- NOT stable
+    industry        TEXT,
+    row_count       INTEGER,            -- from /details/
+    last_updated    TEXT,               -- FERC's own timestamp, from /details/
+    last_pulled_at  TEXT,
+    last_error      TEXT,
+    enabled         INTEGER NOT NULL DEFAULT 1
+);
+
+-- Raw landing. One row per source row, payload verbatim.
+-- row_hash is the change-detection key: the API has no filter and no cursor, so every
+-- pull is a FULL dataset and content-diffing is the only way to detect change.
+CREATE TABLE dataset_rows (
+    dataset_name    TEXT NOT NULL REFERENCES datasets(name),
+    row_hash        TEXT NOT NULL,      -- sha256 of canonical JSON
+    payload         TEXT NOT NULL,      -- source row, verbatim JSON
+    first_seen_at   TEXT NOT NULL,
+    last_seen_at    TEXT NOT NULL,
+    PRIMARY KEY (dataset_name, row_hash)
+);
+```
+
+**Soft-retain:** rows absent from a pull are **not** deleted, because a partial or failed
+pull would otherwise destroy history. The cost is that a truncated response looks healthy
+— which is why `has_more: true` is logged at ERROR.
+
+**Do not drop `dataset_rows` to reclaim space.** It is what makes a projection bug
+re-runnable without re-fetching. It is the reason this pipeline is repairable.
+
+### 2.2 Curated projections
+
+```sql
+-- The FERC entity registry. This IS the FERC half of the entity-crosswalk problem.
+-- ticker is NULL until mapped; most FERC entities are not listed companies.
+CREATE TABLE ferc_entities (
+    cid         TEXT PRIMARY KEY,   -- FERC Company Identifier, e.g. 'C000023'
+    legal_name  TEXT NOT NULL,
+    program     TEXT,
+    industry    TEXT,
+    ticker      TEXT,               -- NULL when not a listed entity
+    map_method  TEXT,               -- 'manual' | 'exact' | 'fuzzy'
+    map_conf    REAL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 18 CFR 35.36 upstream affiliate DISCLOSURE. NOT an ownership hierarchy.
+-- parent_id_type is load-bearing: 'CID' = a FERC company, 'LEI' = an institution,
+-- 'GID' = a NATURAL PERSON. Rendering these uniformly as "parent" asserts that Vanguard
+-- owns Duke Energy Indiana. See DATA-CONTRACTS §1.5.
+CREATE TABLE entity_affiliates (
+    child_cid       TEXT NOT NULL,
+    parent_cid      TEXT,           -- populated ONLY when parent_id_type = 'CID'
+    parent_id       TEXT,
+    parent_id_type  TEXT,           -- 'CID' | 'LEI' | 'GID'
+    parent_name     TEXT NOT NULL,  -- kept raw; parent_cid may be unresolvable
+    relationship    TEXT,
+    rel_start_date  TEXT,
+    rel_end_date    TEXT,
+    updated_at      TEXT NOT NULL,
+    PRIMARY KEY (child_cid, parent_name)
+);
+
+-- Market-based rate authorizations. docket_no is the only bridge into docket-land
+-- available without eLibrary.
+CREATE TABLE mbr_authorizations (
+    cid              TEXT NOT NULL,
+    docket_no        TEXT,          -- e.g. 'ER98-511', 'ER10-2566-000'
+    tariff_eff_date  TEXT,
+    category_status  TEXT,
+    region           TEXT,
+    cancel_docket_no TEXT,
+    cancel_date      TEXT,
+    updated_at       TEXT NOT NULL,
+    PRIMARY KEY (cid, docket_no, region)
+);
+
+-- Generation, driven by Entities to Gen Assets (Gen Assets alone has no CID).
+-- capacity_mw is the seller's ATTRIBUTED SHARE, not nameplate -- nameplate double-counts
+-- co-owned plants.
+CREATE TABLE gen_assets (
+    cid         TEXT NOT NULL,
+    asset_id    TEXT NOT NULL,
+    asset_name  TEXT,
+    eia_id      TEXT,
+    asset_type  TEXT,               -- 'EIA' | 'FERC Asset'
+    capacity_mw REAL,
+    region      TEXT,
+    fuel        TEXT,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (cid, asset_id)
+);
+
+-- Form 1, from PUDL. Long/narrow: adding a metric is an INSERT, not a migration.
+-- respondent_id is NULL when multiple respondents rolled up. See DATA-CONTRACTS §2.4.
+CREATE TABLE form1_facts (
+    ticker        TEXT NOT NULL,
+    respondent_id INTEGER,
+    report_year   INTEGER NOT NULL,
+    metric        TEXT NOT NULL,    -- 'total_revenue' | 'net_utility_plant' | 'total_capacity_mw'
+    value         REAL,
+    units         TEXT,             -- 'USD' | 'MW'
+    source        TEXT NOT NULL,    -- 'pudl:nightly'
+    loaded_at     TEXT NOT NULL,
+    PRIMARY KEY (ticker, report_year, metric)
+);
+
+CREATE TABLE ingest_state (
+    source TEXT PRIMARY KEY,        -- 'ferc_api' | 'pudl_form1'
+    last_run_at TEXT, last_ok_at TEXT, last_error TEXT
+);
+```
+
+### 2.3 AI-queryability layer
+
+SQLite has no `COLUMN COMMENT`, so schema meaning must live in queryable tables if
+anything other than a human is to read it.
+
+```sql
+CREATE TABLE schema_docs (
+    table_name, column_name, data_type, description, example_value,
+    enum_values,   -- JSON array when the column is a closed set
+    source,        -- 'ferc_dictionary' | 'manual'
+    updated_at,
+    PRIMARY KEY (table_name, column_name)
+);
+CREATE TABLE schema_tables (
+    table_name PRIMARY KEY, description,
+    grain,         -- what ONE ROW means, e.g. 'one FERC entity'
+    row_count, updated_at
+);
+```
+
+Populated partly from FERC's own `/dictionary/` endpoint — free, authoritative
+documentation — and partly by hand for curated tables.
+
+Design rules, all applied above and all cheap now / expensive later:
+
+1. **Names are prompt input.** `legal_name`, `capacity_mw`, `report_year` — never `nm`,
+   `cap`, `yr`. The terse wire keys used elsewhere in this app (`t`, `n`, `chg`, `mc`) are
+   bandwidth optimisations for the UI. **Do not carry that convention here.**
+2. **Units in the column name.** `capacity_mw`, not `capacity`. Unit ambiguity is the most
+   common silent numeric error in generated SQL.
+3. **Closed sets are enumerated** in `schema_docs.enum_values`. An agent filtering
+   `map_method = 'automatic'` when the real value is `'exact'` gets zero rows and reports
+   "no data" — a wrong answer that looks correct.
+4. **Views over joins** (§2.4). Generated SQL fails at multi-way joins far more often than
+   at filters or aggregates.
+5. **Raw JSON is a fallback, never the query surface.** `json_extract` over a text blob is
+   exactly where text-to-SQL breaks down. Anything worth asking about gets promoted to a
+   real column.
+
+### 2.4 Views — the text-to-SQL safety net
+
+| View | One row is | Notes |
+|---|---|---|
+| `v_company` | one mapped listed company | identity + affiliate/gen/MBR counts + total MW |
+| `v_affiliates` | one disclosed affiliate relationship | **exposes `parent_id_type` — never render without it** |
+| `v_gen_fleet` | one generating unit with owning ticker | `asset_label` coalesces name → `'EIA plant N'` → id |
+| `v_form1_annual` | one company-year | pivots `form1_facts`; `rate_base` always NULL (gap) |
+
+### 2.5 Access safety for a future query agent
+
+- **Read-only connections:** `sqlite3.connect(f"file:{path}?mode=ro", uri=True)`. A
+  generated `DROP TABLE` should be impossible, not merely unlikely.
+- **Enforced `LIMIT`** and a progress-handler timeout so a cartesian join cannot wedge the
+  server.
+- **The file split is itself a control** — an agent on `ferc.db` cannot reach `zlcg.db`'s
+  password hashes or message ciphertext.
+
+---
+
+## 3. Rebuilding `ferc.db` from nothing
+
+Fully recoverable. Nothing here is a source of truth.
+
+```bash
+rm ferc.db ferc.db-wal ferc.db-shm
+
+# 1. Schema (also runs on server startup)
+python -c "from server import ferc_store; ferc_store.init_ferc_db()"
+
+# 2. Ingest + project — needs FERC_API_KEY. ~5 min, well inside the rate limit.
+#    This mirrors main.refresh_ferc(), which is the canonical path.
+python -c "
+from server import ferc_client, ferc_project
+cat = ferc_client.sync_catalog()
+for name in ferc_project.V1_DATASETS:
+    ferc_client.sync_dataset(name, cat[name])   # (name, dataset_id)
+print(ferc_project.project_all())
+"
+
+# 3. Form 1 — needs a manual pudl.sqlite download (3.4 GB), or the Parquet
+#    stand-in described in DATA-CONTRACTS §2.1.
+python -m server.ferc_form1 --pudl-db path/to/pudl.sqlite
+```
+
+Expected end state: 6,400 entities, ~10,800 affiliates, ~11,000 gen assets, 3,347 Form 1
+facts, 52 tickers with coverage.

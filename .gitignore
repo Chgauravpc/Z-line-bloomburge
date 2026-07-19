@@ -10,8 +10,17 @@ __pycache__/
 .ruff_cache/
 .env
 .env.*
+# ...but the template carries no secrets and must be committed. Without this negation
+# `.env.*` silently swallows it and `git add` reports nothing -- the file just never
+# arrives, which is how it went missing the first time.
+!.env.example
 .DS_Store
 zlcg.db
+# FERC archive + its WAL/shm siblings. Rebuildable from FERC + PUDL, so never committed.
+ferc.db
+ferc.db-wal
+ferc.db-shm
 
 # Local editor / agent state
 .claude/settings.local.json
+.claude/worktrees/

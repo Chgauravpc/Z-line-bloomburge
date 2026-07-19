@@ -1,0 +1,168 @@
+"""All OpenRouter (openrouter.ai) calls, isolated here so callers (the copilot router and
+any future classifier) never touch the LLM API directly -- mirrors server/sec_client.py.
+
+Every function is defensive: failures return None rather than raising, so a dead API key
+degrades a feature instead of 500-ing a request. The one deliberate exception is HTTP 429
+(rate limit), which propagates as LLMRateLimitError so a background caller can back off --
+the same contract yf_client and sec_client keep with their own rate-limit errors.
+
+OpenRouter speaks the OpenAI chat-completions shape, not Anthropic's. Two consequences
+that drove this module's design:
+
+  * The system prompt is a {"role": "system"} message, NOT a top-level kwarg. A dropped
+    system prompt does not error -- it just makes the assistant generic -- so it is easy
+    to break silently.
+  * There is no equivalent of the anthropic SDK's beta tool_runner/until_done agent loop.
+    run_tools() below IS that loop, hand-rolled.
+
+Why plain requests instead of the openai SDK: this repo already depends on requests and
+already has a house pattern for HTTP clients (module-level _session, one _get/_post choke
+point owning timeouts and error policy). The SDK would add a dependency and a second HTTP
+stack with its own retry semantics, and would take away the test seam -- _session is
+monkeypatchable, a nested SDK client object graph is not.
+
+Key handling: read from OPENROUTER_API_KEY at CALL time, never at import. The previous
+Anthropic implementation constructed its client at module import, which coupled router
+registration to environment state. Reading at call time also keeps a future per-user
+(bring-your-own-key) model a one-function change rather than a rewrite.
+"""
+
+import json
+import logging
+import os
+
+import requests
+
+from server import config
+
+log = logging.getLogger("zlcg.llm")
+
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+_session = requests.Session()
+
+
+class LLMRateLimitError(Exception):
+    """Raised on HTTP 429. Callers back off and retry rather than caching a miss."""
+
+
+def api_key() -> str:
+    return os.environ.get("OPENROUTER_API_KEY", "").strip()
+
+
+def available() -> bool:
+    """True when the copilot can actually run. Handlers check this to degrade in-band."""
+    return bool(config.LLM_ENABLED and api_key())
+
+
+def _headers() -> dict:
+    return {
+        "Authorization": f"Bearer {api_key()}",
+        "Content-Type": "application/json",
+        # OpenRouter-specific: these attribute traffic on their dashboards/leaderboards.
+        # Optional, but omitting them makes usage unattributable.
+        "HTTP-Referer": config.LLM_APP_URL,
+        "X-Title": config.LLM_APP_TITLE,
+    }
+
+
+def _post(payload: dict):
+    """One POST with the mandatory headers. 429 -> LLMRateLimitError; every other HTTP or
+    network error is swallowed to None so a bad call never takes down a request."""
+    try:
+        resp = _session.post(API_URL, headers=_headers(), json=payload,
+                             timeout=config.LLM_TIMEOUT_SEC)
+    except Exception as exc:
+        log.warning("openrouter request failed (%s)", type(exc).__name__)
+        return None
+    if resp.status_code == 429:
+        raise LLMRateLimitError(payload.get("model", "?"))
+    if resp.status_code != 200:
+        # 401 here almost always means the key is missing/invalid -- surface it loudly.
+        if resp.status_code == 401:
+            log.error("openrouter rejected the API key (401) -- is OPENROUTER_API_KEY valid?")
+        else:
+            log.warning("openrouter %s: %s", resp.status_code, resp.text[:300])
+        return None
+    try:
+        body = resp.json()
+    except ValueError:
+        log.warning("openrouter returned non-JSON")
+        return None
+    # OpenRouter can return HTTP 200 with an {"error": ...} envelope when the upstream
+    # provider fails, so checking the status code alone is not sufficient.
+    if isinstance(body, dict) and body.get("error"):
+        log.warning("openrouter upstream error: %s", str(body["error"])[:300])
+        return None
+    return body
+
+
+def run_tools(messages: list, tools: list, tool_fns: dict, *,
+              model: str | None = None, max_rounds: int | None = None) -> str | None:
+    """Agentic loop: call the model, run any tools it asks for, feed the results back.
+
+    Hand-rolled replacement for the anthropic SDK's tool_runner/until_done. Returns the
+    final assistant text, or None if the call failed.
+
+    Message accumulation is the part that has to be exactly right: the assistant message
+    carrying tool_calls must be appended to the transcript VERBATIM (tool_calls array
+    included) BEFORE the tool results, and each result must carry its matching
+    tool_call_id. Drop either and the next request 400s, because the API validates that
+    every tool_call has a corresponding tool message.
+
+    `messages` is mutated in place (the transcript grows as the loop runs), matching what
+    the caller needs if it ever wants to inspect or persist the exchange.
+    """
+    model = model or config.LLM_MODEL
+    max_rounds = max_rounds or config.LLM_MAX_TOOL_ROUNDS
+
+    for _ in range(max_rounds):
+        payload = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": config.LLM_MAX_TOKENS,
+        }
+        if tools:
+            payload["tools"] = tools
+
+        body = _post(payload)
+        if body is None:
+            return None
+
+        try:
+            msg = body["choices"][0]["message"]
+        except (KeyError, IndexError, TypeError):
+            log.warning("openrouter response had no choices[0].message")
+            return None
+
+        calls = msg.get("tool_calls") or []
+        if not calls:
+            return msg.get("content") or ""
+
+        messages.append(msg)  # verbatim, tool_calls included -- see docstring
+        for call in calls:
+            fn = call.get("function") or {}
+            name = fn.get("name")
+            impl = tool_fns.get(name)
+            if impl is None:
+                result = f"error: unknown tool {name}"
+            else:
+                try:
+                    # Arguments arrive as a JSON *string*, not an object, and models do
+                    # occasionally emit malformed JSON. Raising would kill the whole
+                    # request, so feed the error back and let the model correct itself.
+                    args = json.loads(fn.get("arguments") or "{}")
+                    result = impl(**args)
+                except Exception as exc:
+                    log.warning("tool %s failed: %s", name, exc)
+                    result = f"error running {name}: {exc}"
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": str(result),
+            })
+
+    # A bound on the loop is a deliberate change from until_done(): an unbounded agent
+    # loop against a metered API is an unbounded bill.
+    log.warning("tool loop hit max_rounds=%d without a final answer", max_rounds)
+    return None

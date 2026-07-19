@@ -5,9 +5,15 @@ old RAW_UNIVERSE array -- sector/rank aren't standardized fields yfinance expose
 reliably for all names, so we keep our own mapping and merge in live data by ticker.
 
 The first 100 entries are a hand-curated "megacap" set kept in a fixed display order;
-entries 101+ are the rest of the current S&P 500 (sourced from Wikipedia's constituent
+entries 101-515 are the rest of the current S&P 500 (sourced from Wikipedia's constituent
 table, deduped against the curated set, sector-mapped onto our 7-color taxonomy, and
 alphabetized) so the universe covers virtually the whole index rather than a fixed 100.
+
+Entries 516+ are NOT index constituents. They are FERC-jurisdictional utilities added
+because the FERC pipeline holds a regulatory record for them, which is unreachable in the
+UI unless the ticker is in the universe. The universe is therefore "S&P 500 plus names we
+have differentiated data on" rather than a pure index mirror -- if that distinction ever
+matters to a caller, filter on rank <= 515.
 """
 
 # (rank, symbol, name, sector)
@@ -184,6 +190,23 @@ UNIVERSE = [
     (508, 'WY', 'Weyerhaeuser', 'Finance'), (509, 'WYNN', 'Wynn Resorts', 'Consumer'), (510, 'XEL', 'Xcel Energy', 'Energy'),
     (511, 'XYL', 'Xylem Inc.', 'Indust'), (512, 'YUM', 'Yum! Brands', 'Consumer'), (513, 'ZBH', 'Zimmer Biomet', 'Health'),
     (514, 'ZBRA', 'Zebra Technologies', 'Tech'), (515, 'ZTS', 'Zoetis', 'Health'),
+    # --- 516+: FERC-jurisdictional utilities outside the S&P 500 -----------------------
+    # Added 2026-07-19. These are NOT index constituents; they are here because they are
+    # FERC Form 1 / MBR filers with material generation that the FERC pipeline surfaces,
+    # and a regulatory record for a company absent from the universe is unreachable in the
+    # UI. Each was verified before inclusion to have a live yfinance quote, an SEC CIK,
+    # populated company facts, and 40 recent filings -- so every existing feature works for
+    # them, not just FERC.
+    #
+    # Deliberately excluded after checking: ALE (Allete -- taken private in 2025, yfinance
+    # returns no data), and the foreign-parented utilities Tampa Electric (Emera), Tucson
+    # Electric (Fortis) and National Grid Generation, whose parents file 40-F/20-F rather
+    # than the 10-K/10-Q shapes the SEC overlay parses.
+    (516, 'OGE', 'OGE Energy', 'Energy'), (517, 'POR', 'Portland General Electric', 'Energy'),
+    (518, 'IDA', 'IDACORP', 'Energy'), (519, 'MGEE', 'MGE Energy', 'Energy'),
+    (520, 'AVA', 'Avista Corp', 'Energy'), (521, 'BKH', 'Black Hills Corp', 'Energy'),
+    (522, 'NWE', 'NorthWestern Energy', 'Energy'), (523, 'OTTR', 'Otter Tail Corp', 'Energy'),
+    (524, 'TLN', 'Talen Energy', 'Energy'),
 ]
 
 TICKERS = [row[1] for row in UNIVERSE]
@@ -300,6 +323,76 @@ SEC_ENABLED = True
 SEC_USER_AGENT = "ZLCG Terminal zlinecapital@gmail.com"
 SEC_REFRESH_SEC = 24 * 60 * 60   # daily; as-filed facts only change when a 10-Q/10-K drops
 SEC_INSIDER_MAX = 15             # most-recent Form 4 filings parsed on demand per company
+
+# FERC (server/ferc_store.py, server/ferc_client.py)
+# api.data.ferc.gov is a bulk dataset catalog, NOT a document/eLibrary API: four endpoints
+# over ~41 curated datasets (entity registry, market-based rate database, Form 556, annual
+# charges). See docs/ferc-api-reference.txt.
+#
+# Two properties of that API drive the design:
+#   * No filtering or pagination -- "no ability to return a filtered subset" -- so every
+#     pull is a FULL dataset and change detection is a row-hash diff, not a cursor.
+#   * Dataset IDs change over time, so they are resolved by NAME from /data-assets/ on
+#     every run. A hardcoded id would silently load a different dataset.
+#
+# Verified against the live API 2026-07-19 with a real key, so this is now on. The loops
+# still no-op safely without FERC_API_KEY set -- main.py checks ferc_client.available()
+# before starting them, and the router returns empty rather than erroring.
+FERC_ENABLED = True
+FERC_API_BASE = "https://api.data.ferc.gov/v1"
+FERC_REFRESH_SEC = 24 * 60 * 60   # registries and annual filings, not tick data
+FERC_MAX_DATASET_ROWS = 500_000   # /details/ guard: the API cannot page, so an oversized
+                                  # dataset must be refused rather than streamed
+FERC_TIMEOUT_SEC = (10, 120)      # (connect, read) -- full-dataset pulls are large
+# FERC's documented default is 1,000 requests/hour, rolling. The daily sweep uses ~3 per
+# dataset (details + dictionary + data), so this is not a binding constraint.
+FERC_RATE_LIMIT_PER_HOUR = 1000
+
+# LLM (server/llm.py) -- OpenRouter, OpenAI chat-completions shape.
+#
+# The API key is the one value NOT pinned here: it is read from OPENROUTER_API_KEY at call
+# time. Everything else is a literal so behaviour and cost are reviewable in the diff
+# rather than dependent on the environment.
+#
+# Free-tier caveat: OpenRouter meters ':free' models PER ACCOUNT, not per user -- 50
+# requests/day with no credits, 1,000/day after a one-time $10 purchase, 20/min either
+# way. Since the key lives server-side, that budget is shared by everyone using the
+# terminal. Fine for a test product; revisit before any real multi-user launch.
+LLM_ENABLED = True
+# Verified live 2026-07-19. The previous pin, qwen/qwen3-235b-a22b:free, now 404s with
+# "This model is unavailable for free" -- free slugs are withdrawn without notice, so treat
+# this value as PERISHABLE. To re-pick: GET https://openrouter.ai/api/v1/models and filter
+# for ids ending ':free' with 'tools' in supported_parameters (16 of 20 free models qualify
+# today). A withdrawn model is not a silent failure -- the copilot returns COPILOT ERROR
+# and llm.py logs the 404 body, which names the replacement slug.
+#
+# All four candidates were tested against the real copilot with real tool results:
+#   meta-llama/llama-3.3-70b-instruct:free  -- 429 from its provider (Venice) every time
+#   qwen/qwen3-next-80b-a3b-instruct:free   -- 429 likewise
+#   openai/gpt-oss-20b:free                 -- calls tools correctly, but GARBLED A NUMBER
+#                                              in user-facing output ("+ $ Jude? 0.14"
+#                                              where a price change belonged). Unacceptable
+#                                              in a terminal people read prices off.
+#   nvidia/nemotron-3-super-120b-a12b:free  -- chosen. Clean prose, correct multi-tool
+#                                              calls, and it reported missing quote data
+#                                              honestly instead of inventing a price.
+#
+# Caveat on the choice: nemotron is a reasoning model and emitted chain-of-thought into
+# `content` on a bare prompt with no tools/system message. It did not do so through the
+# copilot path, where the system prompt constrains it -- but if raw reasoning ever shows up
+# in the UI, that is the cause, and gpt-oss-20b is the fallback to try.
+LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+# Free capacity is shared and frequently congested; a 429 here is usually the upstream
+# provider rather than our account quota, and it carries a Retry-After. See llm._post.
+# NOTE: nothing reads this yet -- llm.py does not implement fallback. It records the
+# tested second choice so a swap is a one-line edit.
+LLM_MODEL_FALLBACK = "openai/gpt-oss-20b:free"
+LLM_MAX_TOKENS = 4000                     # the old Anthropic path asked for 16000 and
+                                          # never came close; answers are terse by design
+LLM_TIMEOUT_SEC = (10, 60)                # (connect, read) -- a tool round-trip is slow
+LLM_MAX_TOOL_ROUNDS = 6                   # bounds the agent loop; see llm.run_tools
+LLM_APP_URL = "https://github.com/zlinecapital/zlcg"   # OpenRouter HTTP-Referer header
+LLM_APP_TITLE = "ZLCG Terminal"                        # OpenRouter X-Title header
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
