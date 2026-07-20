@@ -17,7 +17,7 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from server import config, llm, llm_budget, sec_client, stream_client
+from server import config, ferc_store, llm, llm_budget, sec_client, stream_client, yf_client
 from server.routers import news as news_router
 from server.cache import cache
 from server.config import (
@@ -306,6 +306,99 @@ def get_sec_detail(ticker: str, section: str) -> str:
             "filings, insider, segments, subsidiaries")
 
 
+def get_ferc_overview(ticker: str) -> str:
+    """Get FERC regulatory data for a utility, pipeline, or energy company: its registered
+    FERC entities, disclosed affiliates, market-based rate authorizations with docket
+    numbers, generation fleet with capacity and fuel type, and FERC Form 1 annual
+    financials. Only energy companies regulated by FERC have this data. Call this for
+    questions about utilities, power plants, generation capacity, regulatory filings,
+    rate authority, or who owns an energy company."""
+    if not config.FERC_ENABLED:
+        return "FERC data is disabled on this deployment"
+
+    try:
+        data = ferc_store.company_overview(ticker)
+    except Exception as exc:
+        log.warning("FERC overview failed for %s: %s", ticker, exc)
+        return f"FERC lookup failed for {ticker.upper()}"
+
+    if not data["entities"]:
+        # Not a defect. FERC regulates activities -- interstate transmission, wholesale
+        # power sales, gas pipelines -- so most of the universe correctly has no nexus.
+        # Saying WHY prevents the model reporting this as a gap in the data.
+        return (f"{ticker.upper()} has no FERC-registered entities. FERC regulates specific "
+                "activities (interstate transmission, wholesale power sales, gas and oil "
+                "pipelines), not companies generally, so most listed companies correctly "
+                "have no FERC nexus.")
+
+    # Trimmed hard versus the panel's 200 rows/collection: a large holdco has hundreds of
+    # affiliates and plants, and all of it would be re-sent on every subsequent round.
+    fleet = data["genAssets"][:config.FERC_FLEET_TOOL_MAX]
+    affiliates = data["affiliates"][:config.FERC_AFFILIATES_TOOL_MAX]
+
+    out = {
+        "ticker": data["ticker"],
+        "fercEntities": [
+            {"name": e["legal_name"], "cid": e["cid"], "program": e["program"]}
+            for e in data["entities"][:config.FERC_ENTITIES_TOOL_MAX]
+        ],
+        "entityCount": len(data["entities"]),
+        # parent_id_type is carried through verbatim and never flattened away. An LEI or
+        # GID row is an asset manager or a natural person disclosed under 18 CFR 35.36, not
+        # a corporate parent; dropping the type here is what would turn "Vanguard appears in
+        # Duke's disclosure" into "Vanguard owns Duke". The system prompt explains the
+        # distinction, but the model cannot apply it to a field it never sees.
+        "disclosedAffiliates": [
+            {"parent": a["parent_name"], "parentIdType": a["parent_id_type"],
+             "subsidiary": a["child_name"], "relationship": a["relationship"]}
+            for a in affiliates
+        ],
+        "affiliateCount": len(data["affiliates"]),
+        "affiliateNote": ("parentIdType CID = corporate parent; LEI = institutional holder; "
+                          "GID = natural person. Only CID rows indicate company ownership."),
+    }
+
+    if data["totalCapacityMw"] is not None:
+        out["totalAttributedCapacityMw"] = round(data["totalCapacityMw"], 1)
+    if fleet:
+        out["generationFleet"] = [
+            {"plant": g["asset_name"], "capacityMw": g["capacity_mw"],
+             "fuel": g["fuel"], "region": g["region"]}
+            for g in fleet
+        ]
+        out["fleetCount"] = len(data["genAssets"])
+    if data["authorizations"]:
+        out["rateAuthorizations"] = [
+            {"docket": a["docket_no"], "effective": a["tariff_eff_date"],
+             "status": a["category_status"], "region": a["region"]}
+            for a in data["authorizations"][:config.FERC_AUTHS_TOOL_MAX]
+        ]
+    if data["form1"]:
+        out["form1Annual"] = data["form1"][:config.FERC_FORM1_TOOL_MAX]
+        out["form1Note"] = data["form1Note"]
+
+    out["disclaimer"] = data["disclaimer"]
+    out["asOf"] = data["asOf"]
+    return str(out)
+
+
+def get_history(ticker: str, period: str) -> str:
+    """Get how a stock has performed over a period: starting and ending price, percent
+    change, the high and low reached, and average volume. Valid periods are 1D, 5D, 1M,
+    3M, 6M, YTD, 1Y, 5Y, MAX. Call this for questions about performance over time, whether
+    a stock is up or down over a period, or its trading range."""
+    t = ticker.upper()
+    p = period.upper()
+    if p not in config.PERIOD_MAP:
+        return (f"unknown period '{period}' -- valid periods are: "
+                f"{', '.join(config.PERIOD_MAP)}")
+
+    summary = yf_client.history_summary(t, p)
+    if summary is None:
+        return f"no price history for {t} over {p}"
+    return str(summary)
+
+
 # Hand-written JSON schemas. The previous Anthropic implementation derived these from the
 # type hints via @beta_tool, with the description taken from the docstring; OpenRouter's
 # OpenAI-shaped API has no such decorator, so both are written out here.
@@ -419,7 +512,63 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_history",
+            "description": (
+                "Get how a stock has performed over a period: starting and ending price, "
+                "percent change, the high and low reached, and average volume. Valid "
+                "periods are 1D, 5D, 1M, 3M, 6M, YTD, 1Y, 5Y, MAX. Call this for questions "
+                "about performance over time, whether a stock is up or down over a period, "
+                "or its trading range."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. AAPL"},
+                    "period": {
+                        "type": "string",
+                        "enum": list(config.PERIOD_MAP),
+                        "description": "Lookback window",
+                    },
+                },
+                "required": ["ticker", "period"],
+            },
+        },
+    },
 ]
+
+# Advertised only when the subsystem is on. A tool whose data source is disabled is worse
+# than a missing one: the model calls it, gets a refusal string back, and has spent a
+# metered round learning what the schema could have told it for free.
+FERC_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_ferc_overview",
+            "description": (
+                "Get FERC regulatory data for a utility, pipeline, or energy company: its "
+                "registered FERC entities, disclosed affiliates, market-based rate "
+                "authorizations with docket numbers, generation fleet with capacity and "
+                "fuel type, and FERC Form 1 annual financials. Only energy companies "
+                "regulated by FERC have this data. Call this for questions about utilities, "
+                "power plants, generation capacity, regulatory filings, rate authority, or "
+                "who owns an energy company."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. DUK"},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+]
+
+if config.FERC_ENABLED:
+    TOOL_SCHEMAS = TOOL_SCHEMAS + FERC_TOOL_SCHEMAS
 
 TOOL_FNS = {
     "get_quote": get_quote,
@@ -427,7 +576,11 @@ TOOL_FNS = {
     "get_world": get_world,
     "get_news": get_news,
     "get_sec_detail": get_sec_detail,
+    "get_history": get_history,
 }
+
+if config.FERC_ENABLED:
+    TOOL_FNS["get_ferc_overview"] = get_ferc_overview
 
 
 @router.post("/api/copilot")

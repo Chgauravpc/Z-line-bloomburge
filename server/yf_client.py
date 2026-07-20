@@ -213,3 +213,57 @@ def fetch_history(ticker: str, yf_period: str, yf_interval: str) -> pd.DataFrame
     except Exception:
         log.warning("history fetch failed for %s period=%s interval=%s", ticker, yf_period, yf_interval, exc_info=True)
         return pd.DataFrame()
+
+
+def history_summary(ticker: str, period: str) -> dict | None:
+    """Aggregate price performance over a period, for the copilot.
+
+    Returns a summary -- first close, last close, percent change, high, low, average
+    volume, bar count -- NOT the bars themselves. That is the whole point: a 1Y daily
+    series is ~252 points and a 1D intraday series ~78, and a tool result re-enters the
+    model's context on every subsequent round of the agent loop. Nobody asks a copilot to
+    list bars; they ask how something has done. The chart endpoint still serves the points.
+
+    Reads the warm hist:{ticker}:{period} cache first, so a ticker whose chart is already
+    open costs nothing. Returns None when there is no data for the period.
+    """
+    from server.cache import cache
+    from server.config import PERIOD_MAP
+
+    if period not in PERIOD_MAP:
+        return None
+
+    cached = cache.get(f"hist:{ticker}:{period}")
+    if cached is not None and getattr(cached, "points", None):
+        pts = cached.points
+        closes = [p.c for p in pts]
+        highs = [p.h for p in pts]
+        lows = [p.l for p in pts]
+        vols = [p.v for p in pts]
+    else:
+        yf_period, yf_interval = PERIOD_MAP[period]
+        df = fetch_history(ticker, yf_period, yf_interval)
+        if df.empty:
+            return None
+        closes = [float(v) for v in df["Close"].dropna()]
+        highs = [float(v) for v in df["High"].dropna()]
+        lows = [float(v) for v in df["Low"].dropna()]
+        vols = [int(v) for v in df["Volume"].fillna(0)]
+
+    if not closes:
+        return None
+
+    start, end = closes[0], closes[-1]
+    return {
+        "ticker": ticker,
+        "period": period,
+        "startPrice": round(start, 2),
+        "endPrice": round(end, 2),
+        # Guard the divide: a zero first close is not a real price, but it is a real way
+        # to turn a summary into a ZeroDivisionError inside the tool loop.
+        "pctChange": round((end - start) / start * 100, 2) if start else None,
+        "periodHigh": round(max(highs), 2) if highs else None,
+        "periodLow": round(min(lows), 2) if lows else None,
+        "avgVolume": int(sum(vols) / len(vols)) if vols else None,
+        "barCount": len(closes),
+    }

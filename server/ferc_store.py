@@ -374,3 +374,117 @@ def get_ferc_db_readonly(db_path: Path | str | None = None):
         yield conn
     finally:
         conn.close()
+
+
+# Rendered verbatim by the frontend and echoed by the copilot's FERC tool. Two claims that
+# both need making: the data is informational, and it is self-reported by filers on filing
+# events rather than continuously -- an affiliate graph can lag a completed merger by months.
+#
+# These live here rather than in routers/ferc.py because they are facts about the SOURCE,
+# not about routing, and two consumers now need them.
+DISCLAIMER = ("// source: FERC data.ferc.gov -- informational only, not investment "
+              "advice; self-reported filer data, updated on filing events and may be stale")
+
+# Form 1 uses the FERC Uniform System of Accounts, not GAAP. Its figures will NOT tie to
+# the SEC 10-K numbers already shown in the terminal, and a user comparing them will read
+# the mismatch as a bug unless it is labelled.
+FORM1_NOTE = ("// FERC Form 1 (Uniform System of Accounts) -- not comparable to GAAP "
+              "financials shown elsewhere in the terminal")
+
+OVERVIEW_MAX_ROWS = 200  # per collection; the detail panel cannot usefully render more
+
+
+def company_overview(ticker: str, max_rows: int = OVERVIEW_MAX_ROWS) -> dict:
+    """FERC identity, affiliates, rate authority, generation fleet and Form 1 for one ticker.
+
+    Extracted from routers/ferc.py so the HTTP endpoint and the copilot's get_ferc_overview
+    tool run the SAME queries. Two copies would drift, and the failure would be quiet and
+    bad: a user reading the panel and asking the copilot about the same company would get
+    two different answers with no indication which was right.
+
+    Returns fully-populated empty collections when the ticker has no FERC nexus, which is
+    the normal outcome for most of the universe -- FERC regulates activities (interstate
+    transmission, wholesale power sales, gas pipelines), not companies, so a tech or pharma
+    ticker correctly returns nothing.
+
+    Raises on database failure. Callers decide what a missing ferc.db means for them.
+    """
+    t = ticker.upper()
+    empty = {
+        "ticker": t, "entities": [], "affiliates": [], "authorizations": [],
+        "genAssets": [], "form1": [], "totalCapacityMw": None,
+        "disclaimer": DISCLAIMER, "form1Note": FORM1_NOTE, "asOf": None,
+    }
+
+    # Read-only connection: this path never writes, and opening it read-only means a bug
+    # here cannot corrupt the archive.
+    with get_ferc_db_readonly() as conn:
+        entities = conn.execute(
+            """SELECT cid, legal_name, program, industry
+                 FROM ferc_entities WHERE ticker = ? ORDER BY legal_name LIMIT ?""",
+            (t, max_rows),
+        ).fetchall()
+        if not entities:
+            return empty
+
+        # parent_id_type is selected deliberately and must reach every consumer: these rows
+        # are 18 CFR 35.36 upstream-affiliate disclosures, and most report asset managers
+        # (LEI) or individuals (GID) rather than corporate parents (CID). The frontend
+        # labels by type; the copilot is told the same distinction in its system prompt.
+        affiliates = conn.execute(
+            """SELECT DISTINCT child_name, parent_name, parent_id_type, relationship
+                 FROM v_affiliates WHERE ticker = ?
+                ORDER BY parent_id_type, parent_name, child_name LIMIT ?""",
+            (t, max_rows),
+        ).fetchall()
+
+        cids = [r["cid"] for r in entities]
+        placeholders = ",".join("?" * len(cids))
+        auths = conn.execute(
+            f"""SELECT cid, docket_no, tariff_eff_date, category_status, region
+                  FROM mbr_authorizations WHERE cid IN ({placeholders})
+                 ORDER BY tariff_eff_date DESC LIMIT ?""",
+            (*cids, max_rows),
+        ).fetchall()
+
+        # asset_label, not asset_name: most holdings are EIA plants with no name in FERC's
+        # data, and the label falls back to the EIA plant id. See migration 3.
+        fleet = conn.execute(
+            """SELECT asset_label AS asset_name, capacity_mw, fuel, region, asset_type
+                 FROM v_gen_fleet WHERE ticker = ?
+                ORDER BY capacity_mw DESC LIMIT ?""",
+            (t, max_rows),
+        ).fetchall()
+
+        total_mw = conn.execute(
+            "SELECT SUM(total_capacity_mw) s FROM v_company WHERE ticker = ?", (t,),
+        ).fetchone()["s"]
+
+        form1 = conn.execute(
+            """SELECT report_year, rate_base, net_utility_plant, total_revenue
+                 FROM v_form1_annual WHERE ticker = ?
+                ORDER BY report_year DESC LIMIT 10""",
+            (t,),
+        ).fetchall()
+
+        # FERC's own freshness timestamp, not ours. COALESCE falls back to our pull time
+        # only when FERC published none, because showing our sync time as the data's age
+        # would overstate how current it is: a nightly sync of a registry FERC last touched
+        # in April would read as fresh.
+        as_of = conn.execute(
+            """SELECT MAX(COALESCE(last_updated, last_pulled_at)) m
+                 FROM datasets WHERE last_error IS NULL AND last_pulled_at IS NOT NULL"""
+        ).fetchone()["m"]
+
+    return {
+        "ticker": t,
+        "entities": [dict(r) for r in entities],
+        "affiliates": [dict(r) for r in affiliates],
+        "authorizations": [dict(r) for r in auths],
+        "genAssets": [dict(r) for r in fleet],
+        "totalCapacityMw": total_mw,
+        "form1": [dict(r) for r in form1],
+        "disclaimer": DISCLAIMER,
+        "form1Note": FORM1_NOTE,
+        "asOf": as_of,
+    }

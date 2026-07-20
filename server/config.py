@@ -417,6 +417,11 @@ NEWS_TOOL_MAX = 15              # headlines per get_news call
 MOVERS_TOOL_MAX = 10            # biggest movers appended to the untagged wire
 SEC_FILINGS_TOOL_MAX = 15       # recent filings per get_sec_detail(section='filings')
 SEC_SUBSIDIARIES_TOOL_MAX = 40  # Ex-21 can run to hundreds of entries for a large holdco
+FERC_ENTITIES_TOOL_MAX = 20     # a large holdco registers dozens of FERC entities
+FERC_AFFILIATES_TOOL_MAX = 25   # 18 CFR 35.36 disclosures run to hundreds per filer
+FERC_FLEET_TOOL_MAX = 25        # ordered by capacity, so the cap keeps the material plants
+FERC_AUTHS_TOOL_MAX = 10
+FERC_FORM1_TOOL_MAX = 10        # ten years of annual metrics
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes

@@ -11,7 +11,7 @@ from datetime import date
 
 import pytest
 
-from server import config
+from server import config, ferc_store
 from server.cache import cache
 from server.config import YIELD_TENOR_ORDER
 from server.routers import copilot
@@ -274,6 +274,136 @@ def test_get_sec_detail_caps_subsidiaries_but_reports_the_true_count():
 def test_get_sec_detail_is_case_insensitive():
     cache.set("sec:filings", {"AAPL": {"filings": [], "meta": {"name": "Apple Inc."}}})
     assert "Apple Inc." in copilot.get_sec_detail("aapl", "filings")
+
+
+# --- get_ferc_overview -----------------------------------------------------------------
+
+@pytest.fixture
+def ferc_db(tmp_path, monkeypatch):
+    """A holdco with one CID affiliate and one LEI holder -- the distinction the whole
+    affiliate design turns on."""
+    path = tmp_path / "ferc.db"
+    ferc_store.init_ferc_db(path)
+    monkeypatch.setattr(ferc_store, "FERC_DB_PATH", path)
+    monkeypatch.setattr(config, "FERC_ENABLED", True)
+    with ferc_store.get_ferc_db(path) as conn:
+        conn.execute("INSERT INTO datasets (name, last_pulled_at) VALUES ('CID','2026-07-18')")
+        conn.execute(
+            "INSERT INTO ferc_entities (cid, legal_name, ticker, program, updated_at)"
+            " VALUES ('C1','Duke Energy Carolinas, LLC','DUK','Electric','2026-07-18')")
+        conn.execute(
+            "INSERT INTO entity_affiliates (child_cid, parent_name, parent_id_type,"
+            " updated_at) VALUES ('C1','Duke Energy Corporation','CID','2026-07-18')")
+        conn.execute(
+            "INSERT INTO entity_affiliates (child_cid, parent_name, parent_id_type,"
+            " updated_at) VALUES ('C1','Vanguard Group Inc','LEI','2026-07-18')")
+        conn.execute(
+            "INSERT INTO gen_assets (cid, asset_id, asset_name, capacity_mw, fuel,"
+            " updated_at) VALUES ('C1','G1','Marshall Steam',2090.0,'Coal','2026-07-18')")
+        conn.execute(
+            "INSERT INTO form1_facts (ticker, report_year, metric, value, units, source,"
+            " loaded_at) VALUES ('DUK',2025,'total_revenue',3.05e10,'USD','pudl','2026-07-18')")
+    return path
+
+
+def test_get_ferc_overview_returns_identity_fleet_and_form1(ferc_db):
+    out = copilot.get_ferc_overview("DUK")
+    assert "Duke Energy Carolinas" in out
+    assert "Marshall Steam" in out and "2090" in out
+    assert "form1Annual" in out
+
+
+def test_get_ferc_overview_never_strips_parent_id_type(ferc_db):
+    """The single most consequential field in this tool.
+
+    An LEI row is an institutional holder disclosed under 18 CFR 35.36, not a corporate
+    parent. If the type does not reach the model, "Vanguard appears in Duke's disclosure"
+    becomes "Vanguard owns Duke" -- a wrong answer this system has already produced once.
+    The system prompt explains the distinction; the model cannot apply it to a field it
+    never sees.
+    """
+    out = copilot.get_ferc_overview("DUK")
+    assert "parentIdType" in out
+    assert "LEI" in out and "CID" in out
+    assert "affiliateNote" in out, "the tool must state what the codes mean, not assume"
+
+
+def test_get_ferc_overview_labels_form1_as_non_gaap(ferc_db):
+    """Form 1 uses the Uniform System of Accounts. Unlabelled next to SEC figures, the
+    mismatch reads as a bug -- so the note travels with the data, not just in the prompt."""
+    out = copilot.get_ferc_overview("DUK")
+    assert "Uniform System of Accounts" in out
+
+
+def test_get_ferc_overview_explains_absence_instead_of_reporting_a_gap(ferc_db):
+    """Most of the universe has no FERC nexus, and that is correct rather than missing.
+    A bare 'no data' invites the model to describe the database as incomplete."""
+    out = copilot.get_ferc_overview("AAPL")
+    assert "no FERC-registered entities" in out
+    assert "regulates specific activities" in out
+
+
+def test_get_ferc_overview_reports_true_counts_alongside_truncated_lists(ferc_db):
+    out = copilot.get_ferc_overview("DUK")
+    assert "affiliateCount" in out and "entityCount" in out
+
+
+def test_ferc_tools_are_absent_when_the_subsystem_is_off(monkeypatch):
+    """A tool whose source is disabled is worse than a missing one: the model spends a
+    metered round calling it only to read a refusal the schema could have prevented."""
+    monkeypatch.setattr(config, "FERC_ENABLED", False)
+    import importlib
+    reloaded = importlib.reload(copilot)
+    try:
+        assert "get_ferc_overview" not in reloaded.TOOL_FNS
+        declared = {s["function"]["name"] for s in reloaded.TOOL_SCHEMAS}
+        assert "get_ferc_overview" not in declared
+    finally:
+        monkeypatch.setattr(config, "FERC_ENABLED", True)
+        importlib.reload(copilot)
+
+
+# --- get_history -----------------------------------------------------------------------
+
+def test_get_history_summarises_rather_than_listing_bars(monkeypatch):
+    """The design point: a 1Y series is ~252 bars, re-sent on every round of the tool loop.
+    Nobody asks a copilot to list bars -- they ask how something has done."""
+    monkeypatch.setattr(copilot.yf_client, "history_summary", lambda t, p: {
+        "ticker": t, "period": p, "startPrice": 100.0, "endPrice": 110.0,
+        "pctChange": 10.0, "periodHigh": 115.0, "periodLow": 98.0,
+        "avgVolume": 1_000_000, "barCount": 252,
+    })
+    out = copilot.get_history("AAPL", "1Y")
+    assert "pctChange" in out and "10.0" in out
+    assert "barCount" in out, "say how many bars backed the summary"
+    assert len(out) < 400, "a summary, not a series"
+
+
+def test_get_history_rejects_an_unknown_period_by_naming_the_valid_ones():
+    out = copilot.get_history("AAPL", "3 weeks")
+    assert "1D" in out and "1Y" in out
+
+
+def test_get_history_reports_missing_data_rather_than_zeroes(monkeypatch):
+    monkeypatch.setattr(copilot.yf_client, "history_summary", lambda t, p: None)
+    assert "no price history" in copilot.get_history("NOSUCH", "1Y")
+
+
+def test_history_summary_guards_a_zero_start_price(monkeypatch):
+    """A zero first close is not a real price, but it is a real way to turn a summary into
+    a ZeroDivisionError inside the tool loop."""
+    from server import yf_client
+
+    class FakePoint:
+        def __init__(self, c):
+            self.c, self.h, self.l, self.v = c, c, c, 0
+
+    class FakeResp:
+        points = [FakePoint(0.0), FakePoint(5.0)]
+
+    cache.set("hist:ZZZ:1Y", FakeResp())
+    out = yf_client.history_summary("ZZZ", "1Y")
+    assert out is not None and out["pctChange"] is None
 
 
 # --- system prompt ---------------------------------------------------------------------
