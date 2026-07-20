@@ -408,6 +408,16 @@ LLM_DAILY_REQUEST_BUDGET = 50
 # cannot finish -- and an unfinished loop spends the requests and returns nothing.
 LLM_DAILY_SOFT_STOP_HEADROOM = LLM_MAX_TOOL_ROUNDS
 
+# Result caps for the copilot's tools. These are much tighter than the equivalent UI caps
+# (NEWS_MAX_ITEMS=200, routers/ferc.py MAX_ROWS=200) for a structural reason: a tool result
+# enters the model's context and is RE-SENT on every subsequent round of the agent loop
+# (see llm.run_tools), whereas a UI payload is rendered once and scrolled. A 200-headline
+# tool result would crowd out the actual question by round three.
+NEWS_TOOL_MAX = 15              # headlines per get_news call
+MOVERS_TOOL_MAX = 10            # biggest movers appended to the untagged wire
+SEC_FILINGS_TOOL_MAX = 15       # recent filings per get_sec_detail(section='filings')
+SEC_SUBSIDIARIES_TOOL_MAX = 40  # Ex-21 can run to hundreds of entries for a large holdco
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.

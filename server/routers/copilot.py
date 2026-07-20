@@ -17,7 +17,8 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from server import config, llm, llm_budget, stream_client
+from server import config, llm, llm_budget, sec_client, stream_client
+from server.routers import news as news_router
 from server.cache import cache
 from server.config import (
     UNIVERSE,
@@ -207,6 +208,104 @@ def get_world() -> str:
     return str({k: v for k, v in out.items() if v})
 
 
+def get_news(ticker: str | None = None) -> str:
+    """Get recent news headlines. Pass a ticker symbol for that company's news plus its
+    recent SEC filings; omit it for the broad market wire and today's biggest movers.
+    Returns headlines with their source and publication date. Call this for any question
+    about what is happening, recent events, why a stock moved, or market sentiment."""
+    if ticker:
+        t = ticker.upper()
+        items = [n for n in (cache.get("news:ticker") or []) if t in (n.get("tickers") or [])]
+        # Filings are news too, and for a quiet company they may be the only news there is.
+        filings = [f for f in news_router._sec_filing_items() if t in f["tickers"]]
+        items = items + filings
+        if not items:
+            return f"no recent news or filings for {t}"
+    else:
+        items = list(cache.get("news:wire") or [])
+        if not items:
+            return "no wire headlines loaded yet -- the news refresh may not have run"
+
+    items.sort(key=lambda x: news_router.parse_pubdate(x.get("pubDate")) or news_router._MIN_DT,
+               reverse=True)
+
+    # NEWS_TOOL_MAX, not the UI's 200: this lands in the model's context window and is
+    # re-sent on every subsequent round of the tool loop, where the UI's list is rendered
+    # once and scrolled. Headlines only -- summaries are long and mostly restate the title.
+    out: dict = {
+        "headlines": [
+            {"title": n["title"], "source": n["source"], "published": n.get("pubDate")}
+            for n in items[:config.NEWS_TOOL_MAX]
+        ]
+    }
+
+    if not ticker:
+        # Movers give the wire context: "why is the market down" is better answered with
+        # the tape alongside the headlines than with either on its own.
+        quotes = stream_client.merged_quotes() or {}
+        movers = [(t, q.get("chg")) for t, q in quotes.items()
+                  if q.get("chg") is not None and abs(q["chg"]) >= config.ALERT_THRESHOLD_PCT]
+        movers.sort(key=lambda x: abs(x[1]), reverse=True)
+        if movers:
+            out["biggestMoversPct"] = {t: chg for t, chg in movers[:config.MOVERS_TOOL_MAX]}
+
+    return str(out)
+
+
+def get_sec_detail(ticker: str, section: str) -> str:
+    """Get detailed SEC EDGAR filing data for a company. Sections: 'filings' for recent
+    filings and company profile, 'insider' for Form 4 insider buys and sells by officers
+    and directors, 'segments' for revenue broken out by business segment, 'subsidiaries'
+    for the Exhibit 21 list of subsidiary companies. Use get_quote instead for headline
+    financials like revenue and EPS."""
+    t = ticker.upper()
+
+    if section == "filings":
+        subs = (cache.get("sec:filings") or {}).get(t) or {}
+        filings = subs.get("filings") or []
+        if not filings and not subs.get("meta"):
+            return f"no SEC filing data for {t}"
+        meta = subs.get("meta") or {}
+        return str({
+            "company": meta.get("name"),
+            "sic": meta.get("sicDescription"),
+            "exchanges": meta.get("exchanges"),
+            "stateOfIncorporation": meta.get("stateOfIncorporation"),
+            "fiscalYearEnd": meta.get("fiscalYearEnd"),
+            "recentFilings": [
+                {"form": f.get("form"), "filed": f.get("filingDate"), "desc": f.get("desc")}
+                for f in filings[:config.SEC_FILINGS_TOOL_MAX]
+            ],
+        })
+
+    if section == "insider":
+        # Not memoized upstream (sec_client refetches each call) -- deliberate there, since
+        # insider activity is the one SEC surface that changes daily.
+        rows = sec_client.fetch_insider_form4(t, config.SEC_INSIDER_MAX)
+        if not rows:
+            return f"no recent Form 4 insider transactions for {t}"
+        return str({"insiderTransactions": rows})
+
+    if section == "segments":
+        seg = sec_client.memoized("sec:segments", t, sec_client.fetch_segments)
+        if not seg:
+            # Filers shape segment disclosure however they like, so absence is a normal
+            # outcome. Saying so beats letting the model infer the company has one segment.
+            return (f"no segment breakdown available for {t} -- filers are not required to "
+                    "present segments in a parseable form, so this is often absent")
+        return str(seg)
+
+    if section == "subsidiaries":
+        subs21 = sec_client.memoized("sec:exhibit21", t, sec_client.fetch_exhibit21)
+        if not subs21:
+            return f"no Exhibit 21 subsidiary list available for {t}"
+        return str({"subsidiaries": subs21[:config.SEC_SUBSIDIARIES_TOOL_MAX],
+                    "totalCount": len(subs21)})
+
+    return (f"unknown section '{section}' -- valid sections are: "
+            "filings, insider, segments, subsidiaries")
+
+
 # Hand-written JSON schemas. The previous Anthropic implementation derived these from the
 # type hints via @beta_tool, with the description taken from the docstring; OpenRouter's
 # OpenAI-shaped API has no such decorator, so both are written out here.
@@ -268,9 +367,67 @@ TOOL_SCHEMAS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_news",
+            "description": (
+                "Get recent news headlines. Pass a ticker symbol for that company's news "
+                "plus its recent SEC filings; omit it for the broad market wire and today's "
+                "biggest movers. Returns headlines with their source and publication date. "
+                "Call this for any question about what is happening, recent events, why a "
+                "stock moved, or market sentiment."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "Optional ticker symbol, e.g. AAPL. Omit for the "
+                                       "broad market wire.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sec_detail",
+            "description": (
+                "Get detailed SEC EDGAR filing data for a company. Sections: 'filings' for "
+                "recent filings and company profile, 'insider' for Form 4 insider buys and "
+                "sells by officers and directors, 'segments' for revenue broken out by "
+                "business segment, 'subsidiaries' for the Exhibit 21 list of subsidiary "
+                "companies. Use get_quote instead for headline financials like revenue and "
+                "EPS."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {
+                        "type": "string",
+                        "description": "Ticker symbol, e.g. AAPL",
+                    },
+                    "section": {
+                        "type": "string",
+                        "enum": ["filings", "insider", "segments", "subsidiaries"],
+                        "description": "Which SEC surface to return",
+                    },
+                },
+                "required": ["ticker", "section"],
+            },
+        },
+    },
 ]
 
-TOOL_FNS = {"get_quote": get_quote, "get_macro": get_macro, "get_world": get_world}
+TOOL_FNS = {
+    "get_quote": get_quote,
+    "get_macro": get_macro,
+    "get_world": get_world,
+    "get_news": get_news,
+    "get_sec_detail": get_sec_detail,
+}
 
 
 @router.post("/api/copilot")

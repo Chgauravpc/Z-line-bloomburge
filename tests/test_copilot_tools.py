@@ -7,8 +7,11 @@ failure looks like the data being missing rather than the description being wron
 not hypothetical; it is what shipped, and these tests exist because of it.
 """
 
+from datetime import date
+
 import pytest
 
+from server import config
 from server.cache import cache
 from server.config import YIELD_TENOR_ORDER
 from server.routers import copilot
@@ -16,8 +19,11 @@ from server.routers import copilot
 
 @pytest.fixture(autouse=True)
 def clean_cache():
-    for key in ("quotes", "fundamentals", "earnings", "sec:facts", "world"):
+    for key in ("quotes", "fundamentals", "earnings", "sec:facts", "world",
+                "sec:filings", "sec:segments", "sec:exhibit21"):
         cache.set(key, {})
+    for key in ("news:ticker", "news:wire"):
+        cache.set(key, [])
     for key in ("vix", "dxy", "macro:2/10 SPREAD", "macro:FED FUNDS", "macro:PCE INFL",
                 "macro:UNEMPLOY", "macro:GDP Q/Q"):
         cache.set(key, None)
@@ -167,6 +173,107 @@ def test_get_world_omits_empty_asset_classes():
 
 def test_get_world_says_so_when_nothing_is_loaded():
     assert "no world market data" in copilot.get_world()
+
+
+# --- get_news --------------------------------------------------------------------------
+
+def test_get_news_filters_the_ticker_sweep_to_the_asked_for_symbol():
+    """news:ticker holds every company's news in one list. Returning all of it would put
+    514 other companies' headlines in front of a question about one."""
+    cache.set("news:ticker", [
+        {"id": "1", "title": "NVDA beats", "source": "Yahoo", "pubDate": "2026-07-20T10:00:00Z",
+         "tickers": ["NVDA"]},
+        {"id": "2", "title": "AAPL ships", "source": "Yahoo", "pubDate": "2026-07-20T09:00:00Z",
+         "tickers": ["AAPL"]},
+    ])
+    out = copilot.get_news("NVDA")
+    assert "NVDA beats" in out
+    assert "AAPL ships" not in out
+
+
+def test_get_news_includes_sec_filings_for_a_ticker():
+    """For a quiet company the filings may be the only news there is."""
+    cache.set("news:ticker", [])
+    cache.set("sec:filings", {"DUK": {"filings": [{
+        "form": "8-K", "baseForm": "8-K", "filingDate": date.today().isoformat(),
+        "acceptedAt": f"{date.today().isoformat()}T12:00:00Z",
+        "url": "https://sec.gov/x", "items": [],
+    }]}})
+    out = copilot.get_news("DUK")
+    assert "8-K" in out and "SEC EDGAR" in out
+
+
+def test_get_news_without_a_ticker_returns_the_wire_and_movers():
+    cache.set("news:wire", [{"id": "w1", "title": "Fed holds", "source": "CNBC",
+                             "pubDate": "2026-07-20T10:00:00Z", "tickers": []}])
+    cache.set("quotes", {"TSLA": {"chg": 7.5}, "KO": {"chg": 0.2}})
+
+    out = copilot.get_news()
+    assert "Fed holds" in out
+    assert "TSLA" in out, "big movers give the wire context"
+    assert "KO" not in out, "a 0.2% move is not a mover"
+
+
+def test_get_news_caps_results_well_below_the_ui_limit():
+    """A tool result is re-sent on every round of the agent loop; the UI's 200-item list is
+    rendered once. 200 headlines would crowd out the question itself by round three."""
+    cache.set("news:wire", [
+        {"id": str(i), "title": f"headline {i}", "source": "Wire",
+         "pubDate": "2026-07-20T10:00:00Z", "tickers": []}
+        for i in range(100)
+    ])
+    out = copilot.get_news()
+    # Count 'title' keys, not the word "headline" -- the "headlines" wrapper key contains
+    # it too, which is an off-by-one waiting to be misread as a broken cap.
+    assert out.count("'title'") <= config.NEWS_TOOL_MAX
+
+
+def test_get_news_reports_absence_rather_than_an_empty_list():
+    cache.set("news:ticker", [])
+    cache.set("sec:filings", {})
+    assert "no recent news" in copilot.get_news("NVDA")
+
+
+# --- get_sec_detail --------------------------------------------------------------------
+
+def test_get_sec_detail_filings_returns_profile_and_recent_forms():
+    cache.set("sec:filings", {"AAPL": {
+        "filings": [{"form": "10-K", "filingDate": "2026-01-15", "desc": "Annual report"}],
+        "meta": {"name": "Apple Inc.", "sicDescription": "Electronic Computers",
+                 "exchanges": ["Nasdaq"], "stateOfIncorporation": "CA"},
+    }})
+    out = copilot.get_sec_detail("AAPL", "filings")
+    assert "Apple Inc." in out and "10-K" in out and "Electronic Computers" in out
+
+
+def test_get_sec_detail_rejects_an_unknown_section_by_naming_the_valid_ones():
+    """The error goes back into the tool loop as text the model has to act on, so it has to
+    say what to do next -- 'invalid section' alone just invites another wrong guess."""
+    out = copilot.get_sec_detail("AAPL", "balance_sheet")
+    assert "filings" in out and "insider" in out and "segments" in out
+
+
+def test_get_sec_detail_explains_why_segments_are_missing():
+    """Absence here is normal -- filers are not required to present segments parseably. A
+    bare 'none' would let the model infer the company has a single business line."""
+    cache.set("sec:segments", {"XYZ": {}})
+    out = copilot.get_sec_detail("XYZ", "segments")
+    assert "not required" in out
+
+
+def test_get_sec_detail_caps_subsidiaries_but_reports_the_true_count():
+    """Ex-21 runs to hundreds of rows for a large holdco. Truncating silently would let the
+    model state a subsidiary count that is just our cap."""
+    cache.set("sec:exhibit21", {"BRK-B": [{"name": f"Sub {i}", "jurisdiction": "DE"}
+                                          for i in range(200)]})
+    out = copilot.get_sec_detail("BRK-B", "subsidiaries")
+    assert "200" in out, "the real total must survive truncation"
+    assert out.count("jurisdiction") <= config.SEC_SUBSIDIARIES_TOOL_MAX
+
+
+def test_get_sec_detail_is_case_insensitive():
+    cache.set("sec:filings", {"AAPL": {"filings": [], "meta": {"name": "Apple Inc."}}})
+    assert "Apple Inc." in copilot.get_sec_detail("aapl", "filings")
 
 
 # --- system prompt ---------------------------------------------------------------------

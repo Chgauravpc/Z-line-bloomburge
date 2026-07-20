@@ -27,6 +27,7 @@ import requests
 from defusedxml import ElementTree  # stdlib xml.etree is not safe against entity-expansion DoS
 
 from server import config
+from server.cache import cache
 
 log = logging.getLogger("zlcg.sec")
 
@@ -867,3 +868,27 @@ def fetch_insider_form4(ticker: str, limit: int) -> list[dict]:
                 out.append(row)
         time.sleep(0.12)  # stay comfortably under the 10 req/sec cap on this burst path
     return out
+
+
+def memoized(key: str, ticker: str, fetch):
+    """Parse-once-per-ticker for the on-demand SEC surfaces.
+
+    Segments and Ex-21 each cost two requests and a parse, and neither changes more than
+    quarterly -- but they hang off a filing, so they cannot ride the daily sweep without adding
+    ~2000 requests/day for companies nobody opens. Filling a cache dict lazily instead means
+    only the first view of a ticker pays, and the sweep's request count is untouched.
+
+    A miss is cached too: a filer whose exhibit we cannot parse will not become parseable on a
+    retry, and re-deriving that on every panel open is the expensive way to learn nothing.
+
+    Lives here rather than in routers/sec.py because the copilot's get_sec_detail tool needs
+    the same memoization. Two copies would mean a ticker fetched through the panel is fetched
+    again through the copilot -- the duplicated network cost this function exists to avoid.
+    """
+    store = cache.get(key)
+    if not isinstance(store, dict):
+        store = {}
+        cache.set(key, store)
+    if ticker not in store:
+        store[ticker] = fetch(ticker)
+    return store[ticker]
