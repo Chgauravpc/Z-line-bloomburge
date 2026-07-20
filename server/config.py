@@ -443,6 +443,13 @@ FERC_SQL_MAX_ROWS = 50
 # gen_assets is ~120M rows) cannot wedge a worker thread.
 FERC_SQL_TIMEOUT_SEC = 3.0
 
+# --- Documentation search (server/docs_index.py) ----------------------------------------
+# Kept deliberately small. Doc sections are prose, and prose is the heaviest thing that can
+# enter the context -- three sections at 1,200 chars is ~900 tokens, re-sent on every
+# subsequent round of the agent loop.
+DOCS_TOOL_MAX_SECTIONS = 3
+DOCS_TOOL_MAX_CHARS = 1200
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.

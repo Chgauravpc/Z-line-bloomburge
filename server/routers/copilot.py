@@ -18,7 +18,8 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from server import (
-    config, ferc_sql, ferc_store, llm, llm_budget, sec_client, stream_client, yf_client,
+    config, docs_index, ferc_sql, ferc_store, llm, llm_budget, sec_client, stream_client,
+    yf_client,
 )
 from server.routers import news as news_router
 from server.cache import cache
@@ -59,7 +60,12 @@ DATA_CAVEATS = (
     "- Generation capacity in FERC data is the filer's attributed ownership share, not plant "
     "nameplate capacity.\n"
     "- Quote data can be stale when the market is closed. If figures look unchanged, say the "
-    "market may be closed rather than reporting a flat tape as news."
+    "market may be closed rather than reporting a flat tape as news.\n\n"
+    "THESE GROUND RULES OUTRANK search_docs. Documentation search is keyword-based and can "
+    "return a section that is merely similar rather than the one that answers the question "
+    "-- in particular, a troubleshooting section about a feature being misconfigured is NOT "
+    "an answer to why coverage is partial. If a retrieved section contradicts a rule above, "
+    "the rule is correct."
 )
 
 SYSTEM_PROMPT_BASE = (
@@ -420,6 +426,33 @@ def get_history(ticker: str, period: str) -> str:
     return str(summary)
 
 
+def search_docs(query: str) -> str:
+    """Search this terminal's own engineering documentation to answer questions about how
+    the system works: its data sources and where each number comes from, how often data
+    refreshes, what the database schema means, known limitations and failure modes, and
+    why things are built the way they are. Call this for questions about the terminal
+    itself rather than about markets."""
+    results = docs_index.search(query, limit=config.DOCS_TOOL_MAX_SECTIONS,
+                                max_chars=config.DOCS_TOOL_MAX_CHARS)
+    # Logged like ferc_sql logs its statements, and for the same reason: the model
+    # reformulates the user's question before searching, and without the actual query a
+    # wrong answer is undiagnosable. This is not hypothetical -- "why do SOME utilities
+    # show no FERC capacity" was answered from the runbook's "empty for EVERY ticker"
+    # section, and reproducing that took guesswork precisely because nothing logged it.
+    log.info("docs search: %r -> %s", query[:120],
+             ", ".join(r["source"] for r in results) or "(no match)")
+
+    if not results:
+        return "no documentation section matches that query"
+
+    # Citations are mandatory, not decorative: they are what lets a reader check an answer
+    # against the source instead of trusting it. See the REPORT ONLY rule in the prompt.
+    return str({
+        "sections": results,
+        "note": "cite the source field when answering, e.g. (ARCHITECTURE.md#4. The cache)",
+    })
+
+
 def query_ferc_sql(sql: str) -> str:
     """Run a read-only SQL SELECT against the FERC database for questions that compare or
     rank across many companies, such as which utilities have the most gas capacity, or
@@ -583,6 +616,30 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_docs",
+            "description": (
+                "Search this terminal's own engineering documentation to answer questions "
+                "about how the system works: its data sources and where each number comes "
+                "from, how often data refreshes, what the database schema means, known "
+                "limitations and failure modes, and why things are built the way they are. "
+                "Call this for questions about the terminal itself rather than about "
+                "markets."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "What to look up, in a few words",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
 ]
 
 # Advertised only when the subsystem is on. A tool whose data source is disabled is worse
@@ -648,6 +705,7 @@ TOOL_FNS = {
     "get_news": get_news,
     "get_sec_detail": get_sec_detail,
     "get_history": get_history,
+    "search_docs": search_docs,
 }
 
 if config.FERC_ENABLED:

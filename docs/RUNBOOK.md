@@ -131,9 +131,10 @@ Three distinct causes:
 
 | Log line | Cause | Action |
 |---|---|---|
-| `openrouter request failed (ConnectionError)` | Transient network blip | Retry. **Not** retried automatically — known gap. |
+| `openrouter ConnectionError -- retrying once` then `retry also failed` | Network down, not a blip | Check connectivity. A single retry is automatic; a second failure gives up rather than storming. |
 | `LLMRateLimitError` / in-band `COPILOT BUSY` | 50 req/day free tier exhausted | Wait, or make the one-time $10 purchase for 1,000/day. |
 | `This model is unavailable for free` | Free model slug withdrawn without notice | Change `LLM_MODEL` in `config.py`. |
+| `openrouter upstream error (code=502)` … `ResourceExhausted` | Free-tier provider momentarily out of capacity. Common under load — it cost two consecutive questions during testing. | Retried once automatically. If it persists, the provider is saturated; switch `LLM_MODEL`, or add credit to route to paid capacity. |
 
 `COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
 expected state, reported in-band with HTTP 200 by design.
@@ -172,6 +173,35 @@ next round. Escalate only if it loops.
 Every accepted query is logged at INFO as `ferc sql: <statement>` before it runs — this is
 the only place in the system that executes model-generated code, so grep here first when
 auditing what the copilot actually did.
+
+### 4.2c Copilot answers a question about the system with the wrong doc section
+
+`search_docs` is keyword-based term-frequency over `docs/*.md` (79 sections), not semantic
+search, and **the model reformulates the user's question before searching**. Both facts
+matter when an answer looks confidently wrong.
+
+Observed 2026-07-20 on a question about partial regulatory coverage: the copilot answered
+from §4.3 below — a troubleshooting entry about the feature being misconfigured — when the
+correct source was `DATA-CONTRACTS#3.3`. Searching the user's *literal* wording ranks 3.3
+first; the model's shortened reformulation ranks §4.3 first, because that entry is terse
+and dense in the same terms, which the length normalisation rewards.
+
+> **Note for whoever edits this section.** Keep the example above paraphrased rather than
+> quoting the failing question word-for-word. These runbook entries sit in the same corpus
+> `search_docs` reads, so a verbatim quote makes *this* entry the top hit for that question
+> and buries the section that actually answers it — which is exactly what happened on the
+> first draft, caught by `test_the_literal_question_retrieves_the_section_that_answers_it`.
+> Documenting a retrieval failure can cause it.
+
+**Diagnosis:** grep the log for `docs search:` — it records the model's actual query and
+the sections returned. Without it this is guesswork.
+
+**Mitigations in place:** the system prompt's ground rules explicitly outrank `search_docs`,
+and say a troubleshooting section is not an answer to a coverage question.
+
+**If it recurs:** the fix is better scoring in `server/docs_index.py` (the length
+normalisation is the lever), or a more distinctive heading on the section being missed —
+not a vector database, for the reasons in that module's docstring.
 
 ### 4.3 FERC panel empty for every ticker
 1. `FERC_ENABLED` is `False` in `config.py` (§1).

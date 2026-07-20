@@ -212,3 +212,157 @@ def test_system_prompt_reaches_the_request(patched_session):
     sent = fake.requests[0]["messages"]
     assert sent[0]["role"] == "system"
     assert "Z-Line Copilot" in sent[0]["content"]
+
+
+# --- reliability fixes added 2026-07-20 -------------------------------------------------
+
+def test_the_final_round_withholds_tools_so_the_model_must_answer():
+    """Observed live: a question spent all six rounds calling tools, hit the bound, and
+    returned None -- surfacing as COPILOT ERROR after six metered requests were already
+    spent. Withholding the tools on the last round turns that request into an answer
+    instead of a seventh tool call, at no extra cost."""
+    import server.llm as llm_mod
+
+    # A model that would call a tool forever if allowed to.
+    responses = [_assistant_tool_call(f"c{i}", "t", "{}") for i in range(3)]
+    responses.append(_assistant_text("answering with what I have"))
+    fake = FakeSession(responses)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(llm_mod, "_session", fake)
+        mp.setenv("OPENROUTER_API_KEY", "test-key")
+        out = llm_mod.run_tools(
+            [{"role": "user", "content": "q"}],
+            [{"type": "function", "function": {"name": "t", "parameters": {}}}],
+            {"t": lambda: "tool output"},
+            max_rounds=4,
+        )
+
+    assert out == "answering with what I have", "a bounded loop must still produce an answer"
+    assert "tools" in fake.requests[0], "tools are offered on ordinary rounds"
+    assert "tools" not in fake.requests[-1], (
+        "the final round must withhold tools, or the model can ask for another call it "
+        "will never get to make"
+    )
+
+
+def test_a_connection_error_is_retried_once(monkeypatch):
+    """A dropped connection says nothing about whether the request was valid. Not retrying
+    turned a transient blip into a user-visible COPILOT ERROR."""
+    import requests as requests_mod
+
+    calls = {"n": 0}
+
+    class FlakySession:
+        requests = []
+
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise requests_mod.ConnectionError("connection reset")
+            return _assistant_text("recovered")
+
+    monkeypatch.setattr(llm, "_session", FlakySession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert out == "recovered"
+    assert calls["n"] == 2, "exactly one retry, not a retry storm"
+
+
+def test_a_retry_that_also_fails_gives_up(monkeypatch):
+    import requests as requests_mod
+
+    calls = {"n": 0}
+
+    class DeadSession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            raise requests_mod.ConnectionError("down")
+
+    monkeypatch.setattr(llm, "_session", DeadSession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert calls["n"] == 2, "one attempt plus one retry, then stop"
+
+
+def test_a_non_transport_error_is_not_retried(monkeypatch):
+    """A malformed request fails identically on a second attempt -- retrying just spends
+    another metered request to learn the same thing."""
+    calls = {"n": 0}
+
+    class BrokenSession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            raise TypeError("not JSON serialisable")
+
+    monkeypatch.setattr(llm, "_session", BrokenSession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert calls["n"] == 1, "a bug in the request is not retried"
+
+
+def test_a_retry_is_counted_against_the_daily_budget(monkeypatch):
+    """The retry is a real outbound request and must be counted, or the budget guard
+    silently under-counts exactly when the network is worst."""
+    import requests as requests_mod
+    from server import llm_budget
+
+    llm_budget.reset()
+    calls = {"n": 0}
+
+    class FlakySession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise requests_mod.Timeout("slow")
+            return _assistant_text("ok")
+
+    monkeypatch.setattr(llm, "_session", FlakySession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert llm_budget.used() == 2, "both the attempt and its retry are billable"
+    llm_budget.reset()
+
+
+def test_a_transient_upstream_502_is_retried_once(monkeypatch):
+    """Observed live twice in one test session: OpenRouter returns HTTP 200 carrying
+    {"error": {"code": 502, "message": "Upstream error from Nvidia: ResourceExhausted"}}
+    when the free-tier provider is momentarily out of capacity. It is transient and
+    unrelated to our request, but it surfaced as COPILOT ERROR."""
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 502, "message": "Upstream error: ResourceExhausted"}}),
+        _assistant_text("recovered"),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) == "recovered"
+    assert len(fake.requests) == 2
+
+
+def test_a_permanent_upstream_error_is_not_retried(monkeypatch):
+    """A bad model slug or malformed request fails identically on a second attempt."""
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 400, "message": "not a valid model"}}),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 1
+
+
+def test_a_repeated_upstream_502_gives_up_rather_than_recursing(monkeypatch):
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 502, "message": "down"}}),
+        FakeResponse({"error": {"code": 502, "message": "still down"}}),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 2, "exactly one retry, no recursion"

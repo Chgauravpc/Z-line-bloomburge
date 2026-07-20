@@ -66,15 +66,33 @@ def _headers() -> dict:
     }
 
 
-def _post(payload: dict):
+def _post(payload: dict, _retrying: bool = False):
     """One POST with the mandatory headers. 429 -> LLMRateLimitError; every other HTTP or
-    network error is swallowed to None so a bad call never takes down a request."""
+    network error is swallowed to None so a bad call never takes down a request.
+
+    `_retrying` is internal: it marks the one permitted retry so a repeatedly-failing
+    upstream cannot recurse. Callers never pass it.
+    """
     # Counted before the attempt, not after a success: we cannot know which failures
     # OpenRouter bills, and over-counting stops us early, which is the safe direction.
     llm_budget.note_request()
     try:
         resp = _session.post(API_URL, headers=_headers(), json=payload,
                              timeout=config.LLM_TIMEOUT_SEC)
+    except (requests.ConnectionError, requests.Timeout) as exc:
+        # Retried once, and only for transport-level failures. A dropped connection or a
+        # read timeout says nothing about whether the request was valid, and the user-
+        # visible cost of not retrying is a full COPILOT ERROR for a blip. Any other
+        # exception is not retried: it is a bug in how we built the request, and repeating
+        # it just spends a second request to fail identically.
+        log.warning("openrouter %s -- retrying once", type(exc).__name__)
+        llm_budget.note_request()
+        try:
+            resp = _session.post(API_URL, headers=_headers(), json=payload,
+                                 timeout=config.LLM_TIMEOUT_SEC)
+        except Exception as retry_exc:
+            log.warning("openrouter retry also failed (%s)", type(retry_exc).__name__)
+            return None
     except Exception as exc:
         log.warning("openrouter request failed (%s)", type(exc).__name__)
         return None
@@ -95,7 +113,18 @@ def _post(payload: dict):
     # OpenRouter can return HTTP 200 with an {"error": ...} envelope when the upstream
     # provider fails, so checking the status code alone is not sufficient.
     if isinstance(body, dict) and body.get("error"):
-        log.warning("openrouter upstream error: %s", str(body["error"])[:300])
+        err = body["error"]
+        code = err.get("code") if isinstance(err, dict) else None
+        log.warning("openrouter upstream error (code=%s): %s", code, str(err)[:300])
+        # 502/503 here means the free-tier provider is momentarily out of capacity --
+        # observed live as "Upstream error from Nvidia: ResourceExhausted: Worker local
+        # total request limit reached". It is transient and unrelated to our request, and
+        # it cost two consecutive questions during testing before this retry existed.
+        # Every other code (bad model slug, malformed request, moderation) is permanent
+        # and retrying it just spends a second request to be told the same thing.
+        if code in (502, 503) and not _retrying:
+            log.info("retrying once after a transient upstream %s", code)
+            return _post(payload, _retrying=True)
         return None
     return body
 
@@ -119,13 +148,24 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
     model = model or config.LLM_MODEL
     max_rounds = max_rounds or config.LLM_MAX_TOOL_ROUNDS
 
-    for _ in range(max_rounds):
+    for round_no in range(max_rounds):
+        # On the LAST round, send no tools. The model then cannot request another call and
+        # must answer from what it has already gathered.
+        #
+        # This was observed failing live (2026-07-20): a question spent all six rounds
+        # calling tools, hit the bound, and returned None -- surfacing as COPILOT ERROR
+        # after six metered requests had already been spent. Throwing away work the user
+        # paid for, to report a generic failure, is the worst of both. Withholding the
+        # tools converts the last round into an answer instead of a seventh tool call, and
+        # costs nothing extra: that request was going to be made regardless.
+        final_round = round_no == max_rounds - 1
+
         payload = {
             "model": model,
             "messages": messages,
             "max_tokens": config.LLM_MAX_TOKENS,
         }
-        if tools:
+        if tools and not final_round:
             payload["tools"] = tools
 
         body = _post(payload)
@@ -167,5 +207,9 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
 
     # A bound on the loop is a deliberate change from until_done(): an unbounded agent
     # loop against a metered API is an unbounded bill.
+    #
+    # Reaching here should now be rare: the final round withholds tools, so the model is
+    # not able to ask for another call and normally returns text. It is still reachable if
+    # that last response comes back empty, or if max_rounds is 0.
     log.warning("tool loop hit max_rounds=%d without a final answer", max_rounds)
     return None

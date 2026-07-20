@@ -212,6 +212,20 @@ fails with an opaque 400. `tests/test_llm_loop.py` pins this contract.
 `max_rounds` replaces `until_done()` deliberately — an unbounded loop against a metered
 API is an unbounded bill.
 
+**The final round withholds the tools.** Observed live on 2026-07-20: a question spent all
+six rounds calling tools, hit the bound, and returned `None` — a `COPILOT ERROR` *after*
+six metered requests had already been spent. Discarding work the user paid for in order to
+report a generic failure is the worst of both outcomes. Omitting `tools` on the last
+iteration means the model cannot request another call and answers from what it has, and it
+costs nothing: that request was going to be made anyway.
+
+**Transport failures are retried exactly once.** A `ConnectionError` or `Timeout` says
+nothing about whether the request was valid, and not retrying turned a network blip into a
+user-visible error. Any *other* exception is not retried — that is a bug in how the request
+was built, and a second attempt spends another metered request to fail identically. The
+retry is counted against the daily budget, or the guard would under-count precisely when
+the network is worst.
+
 Two non-obvious behaviours:
 - **HTTP 200 can still be an error.** OpenRouter returns `{"error": ...}` in a 200 body on
   upstream provider failure. Status code alone is insufficient.
@@ -228,8 +242,8 @@ schema description matches its function docstring.
 
 ### The tool roster
 
-Eight tools as of 2026-07-20 (two before that). Every data surface the terminal renders to
-a human is now reachable by the copilot.
+Nine tools as of 2026-07-20 (two before that). Every data surface the terminal renders to
+a human is now reachable by the copilot, plus these documents themselves.
 
 | Tool | Reads | Notes |
 |---|---|---|
@@ -241,8 +255,9 @@ a human is now reachable by the copilot.
 | `get_ferc_overview(ticker)` | `ferc.db` via `ferc_store.company_overview` | shares its query with `/api/ferc/{ticker}` |
 | `get_history(ticker, period)` | `hist:*` then `yf_client.fetch_history` | **aggregates only**, never bars — see below |
 | `query_ferc_sql(sql)` | `ferc.db` via `ferc_sql.run_query` | model-generated SQL; see `docs/SCHEMA.md §2.5` |
+| `search_docs(query)` | `docs/*.md` via `docs_index` | questions about the system itself; every result carries a `file#section` citation |
 
-The last two are gated on `config.FERC_ENABLED` and absent from `TOOL_SCHEMAS`/`TOOL_FNS`
+The two FERC tools are gated on `config.FERC_ENABLED` and absent from `TOOL_SCHEMAS`/`TOOL_FNS`
 when it is off. A tool whose source is disabled is worse than a missing one: the model
 calls it, gets a refusal string, and has spent a metered round learning what the schema
 could have told it for free.
