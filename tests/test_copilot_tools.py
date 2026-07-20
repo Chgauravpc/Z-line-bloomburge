@@ -476,3 +476,15 @@ def test_system_prompt_carries_the_data_caveats():
     assert "Uniform System of Accounts" in prompt, "Form 1 vs GAAP"
     assert "LEI" in prompt and "CID" in prompt, "affiliate parent_id_type trap"
     assert "attributed" in prompt, "capacity is a share, not nameplate"
+
+
+def test_system_prompt_forbids_inventing_fields():
+    """Observed live, 2026-07-20: asked for the gold price, the model called get_world,
+    reported the level correctly, then added 'down 0.25%' (the real figure was +0.18% --
+    wrong sign) and a daily range of $4,006.50-$4,046.00 that the tool does not return at
+    all. Fabricating alongside real figures is the worst case, because the real ones make
+    the invented one look verified."""
+    prompt = copilot._build_system_prompt()
+    assert "REPORT ONLY WHAT THE TOOL RETURNED" in prompt
+    assert "SIGN" in prompt, "the sign of a change was reported backwards"
+    assert "high/low" in prompt, "an entire daily range was invented"

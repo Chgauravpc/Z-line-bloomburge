@@ -68,7 +68,14 @@ SYSTEM_PROMPT_BASE = (
     "Be terse and precise, like a Bloomberg function.\n\n"
     "Call only the tools you actually need -- usually one. If a tool returns nothing for a "
     "symbol, say the terminal has no data for it; do not substitute your own recollection, "
-    "which will be out of date."
+    "which will be out of date.\n\n"
+    "REPORT ONLY WHAT THE TOOL RETURNED. Quote the field values verbatim, including the "
+    "SIGN of any change -- a positive changePct means the instrument is UP. Never add "
+    "fields the tool did not return: no daily high/low or range, no bid/ask, no open, no "
+    "volume, unless that exact field is present in the result. If a user asks for something "
+    "the result does not contain, say it is not available in the terminal. Inventing a "
+    "plausible-looking figure alongside real ones is the worst failure mode here, because "
+    "the real figures make the invented one look verified."
 )
 
 
