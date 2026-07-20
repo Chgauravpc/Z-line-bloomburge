@@ -176,9 +176,15 @@ Do not remove `dataset_rows` to save space. It is the reason the pipeline is rep
 2. **Different durability classes.** `zlcg.db` holds password hashes and E2EE key
    material and is irreplaceable. `ferc.db` is 100% rebuildable — you should feel free to
    delete it.
-3. **Blast radius.** A future text-to-SQL agent pointed at `ferc.db` is structurally
-   unable to reach password hashes. That is a security property of the file split, not of
-   any query filter.
+3. **Blast radius.** A text-to-SQL agent pointed at `ferc.db` holds no user data even if
+   its query goes wrong.
+
+   ⚠️ **This point used to read "structurally unable to reach password hashes… a security
+   property of the file split." That was false.** A `mode=ro` connection to `ferc.db` can
+   `ATTACH` `zlcg.db` and read the `users` table — measured, 8 rows. The file split limits
+   what a *mistaken* query reaches; it does nothing against a *deliberate* `ATTACH`. That
+   only became true when `server/ferc_sql.py` began denying `SQLITE_ATTACH` in its
+   authorizer. See [SCHEMA.md §2.5](SCHEMA.md#25-access-safety-for-model-generated-sql--serverferc_sqlpy).
 
 ### Migrations
 
@@ -220,6 +226,69 @@ cached quote" after being widened to return fundamentals, so the copilot refused
 questions it had the data to answer. `tests/test_copilot_tools.py` now asserts every
 schema description matches its function docstring.
 
+### The tool roster
+
+Eight tools as of 2026-07-20 (two before that). Every data surface the terminal renders to
+a human is now reachable by the copilot.
+
+| Tool | Reads | Notes |
+|---|---|---|
+| `get_quote(ticker)` | `quotes`, `fundamentals`, `earnings`, `sec:facts`, `UNIVERSE` | same precedence as `/api/universe`, so panel and copilot cannot disagree |
+| `get_macro()` | all 9 `yield:*` tenors, 4 `macro:*` tiles, `vix`, `dxy` | one call returns the whole curve — chaining calls to assemble one costs metered rounds |
+| `get_world()` | `world` | expands the terse `{"v","c"}` wire keys; those names are prompt input here, not UI payload |
+| `get_news(ticker?)` | `news:ticker`, `news:wire`, `sec:filings` | with a ticker, folds in that company's filings; without, adds the day's biggest movers |
+| `get_sec_detail(ticker, section)` | `sec:filings` + on-demand segments/Ex-21/Form 4 | one enum tool, not four — these are variants of one question |
+| `get_ferc_overview(ticker)` | `ferc.db` via `ferc_store.company_overview` | shares its query with `/api/ferc/{ticker}` |
+| `get_history(ticker, period)` | `hist:*` then `yf_client.fetch_history` | **aggregates only**, never bars — see below |
+| `query_ferc_sql(sql)` | `ferc.db` via `ferc_sql.run_query` | model-generated SQL; see `docs/SCHEMA.md §2.5` |
+
+The last two are gated on `config.FERC_ENABLED` and absent from `TOOL_SCHEMAS`/`TOOL_FNS`
+when it is off. A tool whose source is disabled is worse than a missing one: the model
+calls it, gets a refusal string, and has spent a metered round learning what the schema
+could have told it for free.
+
+**Two sizing rules that are easy to get wrong.** Tool schemas are re-sent on *every round*
+of the agent loop (`llm.run_tools` rebuilds `payload["tools"]` each iteration), and so are
+prior tool *results*. So:
+- Result caps (`config.*_TOOL_MAX`) are far tighter than the equivalent UI caps — 15
+  headlines against `NEWS_MAX_ITEMS=200`, 50 SQL rows against the panel's 200. A UI payload
+  is rendered once and scrolled; a tool result re-enters the context on every round.
+- `get_history` returns a summary, never bars. A 1Y series is ~252 points and nobody asks a
+  copilot to list bars — they ask how something has done.
+
+### Grounding lives in the system prompt, not in tool schemas
+
+`_build_system_prompt()` is assembled per request from three parts: the base instruction,
+the **data caveats**, and — when FERC is enabled — the **schema brief** rendered live from
+`schema_tables`/`schema_docs` by `ferc_store.ferc_schema_brief()`.
+
+This placement is the point. The prompt is sent once per question; tool schemas are sent
+every round. Shipping the schema in the prompt rather than behind a `get_schema()` tool
+also saves a whole metered round before the model can write any SQL. And reading it from
+the database rather than a string constant means a migration that adds a column updates the
+prompt automatically — the alternative drifts silently, and the failure mode is a model
+inventing column names and reporting "no data" for questions the database could answer.
+
+The brief is filtered to `FERC_SQL_ALLOWED_OBJECTS`. `schema_tables` documents
+`dataset_rows` for human readers, but the SQL gateway denies it, and advertising a denied
+object would walk the model into a refusal.
+
+The **data caveats** are the four wrong answers this system has produced or come one step
+from producing, each caught by a human reading output rather than by any guard: Form 1 is
+not GAAP; an `LEI`/`GID` affiliate row is an institutional holder or a natural person, not
+a parent company; FERC coverage is uneven by design; capacity is an attributed share, not
+nameplate. Nothing in the code prevents the model asserting any of these — only the prompt
+does, which is why they are pinned by `tests/test_copilot_tools.py`.
+
+### Request budget
+
+`server/llm_budget.py` counts outbound OpenRouter requests per UTC day and declines new
+questions once fewer than `LLM_DAILY_SOFT_STOP_HEADROOM` remain, so an exhausted quota
+reads as an exhausted quota rather than a generic `COPILOT ERROR`. It is explicitly a
+**heuristic**: OpenRouter publishes no remaining-quota header, so it counts our own
+attempts, and a restart zeroes it. Both errors run in the safe direction (a few extra
+requests through), with HTTP 429 → `LLMRateLimitError` unchanged as the real backstop.
+
 ## 8. Frontend
 
 `index.html` — one file, no build step, no framework, no bundler. Vanilla JS with global
@@ -252,13 +321,21 @@ readers.
 | SQL injection | Parameterised everywhere; an injection string in a ticker path returns 200 with an empty result |
 | API keys | Environment only, read at call time, never written to disk. `.env*` gitignored |
 | XSS in LLM output | Rendered with `textContent`, never `innerHTML` |
+| Model-generated SQL | `ferc_sql.py`: SQLite authorizer (default-deny, **`ATTACH` denied**), object allowlist, `SELECT`-only, 50-row cap, 3s watchdog, audit log. `tests/test_ferc_sql.py` proves the attack works without the authorizer and fails with it |
+| Copilot ↔ `zlcg.db` | No copilot code path imports `server.db`. Backstopped by the `ATTACH` denial above — **the file split alone was not sufficient**, see §6 |
+| Copilot ↔ filesystem | No file-read tool exists. The copilot reaches cache keys, `ferc.db`'s curated objects, and `sec_client`'s public fetches — nothing else |
 
-All verified 2026-07-19; see [RUNBOOK.md](RUNBOOK.md) §Audit.
+All verified 2026-07-19, except the SQL gateway rows (2026-07-20); see
+[RUNBOOK.md](RUNBOOK.md) §Audit.
 
 **Not yet addressed:** the LLM key is server-side and shared, so the OpenRouter rate limit
-is per-account, not per-user. Free-tier models may route through providers that log
-prompts — user questions are sent, so this needs a privacy disclosure or a no-training
-tier before any public launch.
+is per-account, not per-user (`llm_budget.py` makes exhaustion legible but does not fix
+it). Free-tier models may route through providers that log prompts. Since 2026-07-20 the
+copilot also sends *tool results* — SEC filings, FERC entity and affiliate data, news,
+query results. All of it is public-domain or public-wire content, so the confidentiality
+delta is ~zero; the exposure that matters is the model asserting something the data warns
+against, which the prompt caveats mitigate but cannot guarantee. Still needs a privacy
+disclosure or a no-training tier before any public launch.
 
 ## 10. Design decisions worth preserving
 

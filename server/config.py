@@ -423,6 +423,26 @@ FERC_FLEET_TOOL_MAX = 25        # ordered by capacity, so the cap keeps the mate
 FERC_AUTHS_TOOL_MAX = 10
 FERC_FORM1_TOOL_MAX = 10        # ten years of annual metrics
 
+# --- Text-to-SQL gateway (server/ferc_sql.py) -------------------------------------------
+# The objects a model-generated SELECT may read. Enforced by a SQLite authorizer, not by
+# inspecting the SQL string. Deliberately excludes:
+#   dataset_rows  -- raw JSON landing table; docs/SCHEMA.md calls it a fallback and not a
+#                    query surface, and json_extract over a blob is where text-to-SQL breaks
+#   datasets, ingest_state, schema_docs, schema_tables -- pipeline plumbing, not data
+# Adding a curated table here also means documenting it in schema_tables, or the model will
+# not know it exists. See docs/RUNBOOK.md.
+FERC_SQL_ALLOWED_OBJECTS = frozenset({
+    "ferc_entities", "entity_affiliates", "mbr_authorizations", "gen_assets", "form1_facts",
+    "v_company", "v_affiliates", "v_gen_fleet", "v_form1_annual",
+})
+# Tighter than the panel's 200: these rows enter the model's context and are re-sent on
+# every subsequent round of the agent loop.
+FERC_SQL_MAX_ROWS = 50
+# Wall-clock bound enforced by a progress handler. Generous for a 50-row capped local read
+# with no network; tight enough that an unjoined cross product (entity_affiliates x
+# gen_assets is ~120M rows) cannot wedge a worker thread.
+FERC_SQL_TIMEOUT_SEC = 3.0
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.

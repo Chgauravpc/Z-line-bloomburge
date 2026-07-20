@@ -7,6 +7,7 @@ failure looks like the data being missing rather than the description being wron
 not hypothetical; it is what shipped, and these tests exist because of it.
 """
 
+import sqlite3
 from datetime import date
 
 import pytest
@@ -361,6 +362,65 @@ def test_ferc_tools_are_absent_when_the_subsystem_is_off(monkeypatch):
     finally:
         monkeypatch.setattr(config, "FERC_ENABLED", True)
         importlib.reload(copilot)
+
+
+# --- query_ferc_sql --------------------------------------------------------------------
+
+def test_query_ferc_sql_returns_rows(ferc_db):
+    out = copilot.query_ferc_sql("SELECT legal_name FROM ferc_entities WHERE ticker='DUK'")
+    assert "Duke Energy Carolinas" in out
+    assert "rowCount" in out
+
+
+def test_query_ferc_sql_returns_rejections_as_text_not_exceptions(ferc_db):
+    """The tool loop feeds this string back to the model, which can fix its query and
+    retry. Raising would end the whole request over a correctable mistake."""
+    out = copilot.query_ferc_sql("DROP TABLE ferc_entities")
+    assert "rejected" in out.lower()
+
+
+def test_query_ferc_sql_rejection_tells_the_model_what_it_may_query(ferc_db):
+    out = copilot.query_ferc_sql("SELECT * FROM dataset_rows")
+    assert "v_company" in out, "name the allowed objects, or the model just guesses again"
+
+
+def test_query_ferc_sql_cannot_reach_the_auth_database(ferc_db, tmp_path):
+    """The end-to-end form of the ATTACH test. See tests/test_ferc_sql.py for the
+    mechanism; this asserts the tool the model actually calls is covered by it."""
+    secrets = tmp_path / "zlcg.db"
+    con = sqlite3.connect(secrets)
+    con.execute("CREATE TABLE users (username TEXT, password_hash TEXT)")
+    con.execute("INSERT INTO users VALUES ('admin','argon2:$secret$')")
+    con.commit()
+    con.close()
+
+    out = copilot.query_ferc_sql(f"ATTACH DATABASE '{secrets.as_posix()}' AS z")
+    assert "argon2" not in out
+    assert "rejected" in out.lower()
+
+
+# --- schema grounding ------------------------------------------------------------------
+
+def test_system_prompt_carries_the_ferc_schema(ferc_db):
+    """Without this the model invents column names and reports 'no data' for questions the
+    database could answer -- a wrong answer that looks like a right one."""
+    prompt = copilot._build_system_prompt()
+    assert "parent_id_type" in prompt
+    assert "capacity_mw" in prompt
+    assert "v_company" in prompt
+
+
+def test_system_prompt_does_not_advertise_objects_the_gateway_denies(ferc_db):
+    """schema_tables documents dataset_rows for human readers, but the SQL gateway denies
+    it. Advertising it would walk the model into a refusal and cost a metered round."""
+    prompt = copilot._build_system_prompt()
+    assert "dataset_rows" not in prompt
+
+
+def test_schema_brief_is_empty_rather_than_raising_without_a_database(monkeypatch, tmp_path):
+    """A missing ferc.db must degrade SQL accuracy, not break the copilot."""
+    monkeypatch.setattr(ferc_store, "FERC_DB_PATH", tmp_path / "nonexistent.db")
+    assert ferc_store.ferc_schema_brief() == ""
 
 
 # --- get_history -----------------------------------------------------------------------

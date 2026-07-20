@@ -17,7 +17,9 @@ import logging
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from server import config, ferc_store, llm, llm_budget, sec_client, stream_client, yf_client
+from server import (
+    config, ferc_sql, ferc_store, llm, llm_budget, sec_client, stream_client, yf_client,
+)
 from server.routers import news as news_router
 from server.cache import cache
 from server.config import (
@@ -82,7 +84,19 @@ def _build_system_prompt() -> str:
     every round of the agent loop (see llm.run_tools), so grounding text is much cheaper
     here than it would be stuffed into a tool description.
     """
-    return f"{SYSTEM_PROMPT_BASE}\n\n{DATA_CAVEATS}"
+    parts = [SYSTEM_PROMPT_BASE, DATA_CAVEATS]
+
+    if config.FERC_ENABLED:
+        # Read from the database's own data dictionary rather than hardcoded here, so a
+        # migration that adds a column updates the prompt automatically. Empty when
+        # ferc.db is missing or unmigrated, which degrades SQL accuracy without breaking
+        # the copilot. Shipping it in the prompt rather than as a get_schema() tool saves
+        # a whole metered round before the model can write any SQL.
+        brief = ferc_store.ferc_schema_brief()
+        if brief:
+            parts.append(brief)
+
+    return "\n\n".join(parts)
 
 
 # Kept as a module attribute because tests and any external caller referenced it before it
@@ -399,6 +413,31 @@ def get_history(ticker: str, period: str) -> str:
     return str(summary)
 
 
+def query_ferc_sql(sql: str) -> str:
+    """Run a read-only SQL SELECT against the FERC database for questions that compare or
+    rank across many companies, such as which utilities have the most gas capacity, or
+    which companies hold authorizations in a region. The schema is given in the system
+    prompt. Only SELECT is permitted, results are capped, and only the listed tables and
+    views can be read. Use get_ferc_overview instead for a single named company."""
+    if not config.FERC_ENABLED:
+        return "FERC data is disabled on this deployment"
+
+    try:
+        rows = ferc_sql.run_query(sql)
+    except ferc_sql.SqlRejected as exc:
+        # Returned as text, not raised: the tool loop feeds this back to the model, which
+        # can correct the query and retry. Raising would end the whole request over a
+        # fixable mistake.
+        return f"query rejected: {exc}"
+    except Exception as exc:
+        log.warning("ferc sql failed unexpectedly: %s", exc)
+        return "query failed -- check the schema in the system prompt"
+
+    if not rows:
+        return "query returned no rows"
+    return str({"rowCount": len(rows), "rows": rows})
+
+
 # Hand-written JSON schemas. The previous Anthropic implementation derived these from the
 # type hints via @beta_tool, with the description taken from the docstring; OpenRouter's
 # OpenAI-shaped API has no such decorator, so both are written out here.
@@ -565,6 +604,31 @@ FERC_TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "query_ferc_sql",
+            "description": (
+                "Run a read-only SQL SELECT against the FERC database for questions that "
+                "compare or rank across many companies, such as which utilities have the "
+                "most gas capacity, or which companies hold authorizations in a region. "
+                "The schema is given in the system prompt. Only SELECT is permitted, "
+                "results are capped, and only the listed tables and views can be read. Use "
+                "get_ferc_overview instead for a single named company."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "sql": {
+                        "type": "string",
+                        "description": "A single SQLite SELECT statement. No comments, no "
+                                       "semicolons, no DDL or DML.",
+                    },
+                },
+                "required": ["sql"],
+            },
+        },
+    },
 ]
 
 if config.FERC_ENABLED:
@@ -581,6 +645,7 @@ TOOL_FNS = {
 
 if config.FERC_ENABLED:
     TOOL_FNS["get_ferc_overview"] = get_ferc_overview
+    TOOL_FNS["query_ferc_sql"] = query_ferc_sql
 
 
 @router.post("/api/copilot")

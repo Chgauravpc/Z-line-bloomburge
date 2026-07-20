@@ -300,6 +300,68 @@ MIGRATIONS = [
       JOIN ferc_entities e ON e.cid = g.cid
      WHERE e.ticker IS NOT NULL;
     """,
+
+    # --- migration 4: document the tables an AI actually queries ------------------------
+    #
+    # schema_docs was populated only from FERC's own /dictionary/ endpoint, so its 71 rows
+    # describe the RAW dataset names ("Entities to Entities", "MBR Authorizations") and not
+    # one column of the curated tables a generated query would touch. schema_tables covered
+    # six tables and none of the four views -- despite docs/ARCHITECTURE.md calling those
+    # views "the text-to-SQL safety net". The grounding layer pointed at the wrong surface.
+    #
+    # These rows are what ferc_schema_brief() renders into the copilot's system prompt. An
+    # agent that knows parent_id_type is a closed set of CID/LEI/GID writes a correct query;
+    # one that guesses invents a column and reports "no data" -- a wrong answer that looks
+    # like a right one.
+    #
+    # INSERT OR REPLACE, not INSERT: this migration is the authority for these rows, and a
+    # database that somehow already has them should end up with these values.
+    """
+    INSERT OR REPLACE INTO schema_tables (table_name, description, grain, updated_at) VALUES
+      ('v_company',      'One row per listed company with a FERC nexus: identity plus rolled-up counts and total attributed capacity. The best starting point for company-level questions.', 'one ticker + FERC entity', datetime('now')),
+      ('v_affiliates',   'Affiliate disclosures with both company names resolved, so no self-join through CIDs is needed. NOT an ownership hierarchy -- see parent_id_type.', 'one disclosed relationship', datetime('now')),
+      ('v_gen_fleet',    'Generation assets with the owning ticker attached and a renderable asset_label for unnamed EIA plants.', 'one generating asset holding', datetime('now')),
+      ('v_form1_annual', 'FERC Form 1 metrics pivoted to one row per company-year. Uniform System of Accounts, NOT GAAP -- these figures will not tie to SEC filings.', 'one ticker + report year', datetime('now'));
+
+    INSERT OR REPLACE INTO schema_docs
+      (table_name, column_name, data_type, description, enum_values, source, updated_at) VALUES
+      ('ferc_entities','cid','TEXT','FERC Company Identifier -- the canonical per-entity key.',NULL,'manual',datetime('now')),
+      ('ferc_entities','legal_name','TEXT','Legal entity name as filed with FERC.',NULL,'manual',datetime('now')),
+      ('ferc_entities','ticker','TEXT','Stock ticker this entity was mapped to. NULL for the majority of FERC entities, which are not listed companies.',NULL,'manual',datetime('now')),
+      ('ferc_entities','program','TEXT','Regulatory program the CID is scoped to.',NULL,'manual',datetime('now')),
+      ('ferc_entities','industry','TEXT','Industry FERC assigns the entity.',NULL,'manual',datetime('now')),
+      ('ferc_entities','map_method','TEXT','How the ticker was assigned. Hand-curated prefix matching only.','["manual"]','manual',datetime('now')),
+
+      ('entity_affiliates','child_cid','TEXT','CID of the filing entity making the disclosure.',NULL,'manual',datetime('now')),
+      ('entity_affiliates','parent_name','TEXT','Name of the disclosed upstream affiliate, as filed.',NULL,'manual',datetime('now')),
+      ('entity_affiliates','parent_cid','TEXT','CID of the affiliate, populated ONLY when parent_id_type is CID.',NULL,'manual',datetime('now')),
+      ('entity_affiliates','parent_id_type','TEXT','What kind of party the affiliate is. CID = a company (true corporate ownership). LEI = an institutional holder such as an asset manager. GID = a natural person. Only CID rows indicate company ownership; filtering on this is required before describing anything as a parent company.','["CID","LEI","GID"]','manual',datetime('now')),
+      ('entity_affiliates','relationship','TEXT','Relationship as described by the filer.',NULL,'manual',datetime('now')),
+      ('entity_affiliates','rel_end_date','TEXT','End date of the relationship. A non-NULL value means it has ENDED -- filter it out before presenting current structure.',NULL,'manual',datetime('now')),
+
+      ('mbr_authorizations','cid','TEXT','CID of the authorized seller.',NULL,'manual',datetime('now')),
+      ('mbr_authorizations','docket_no','TEXT','FERC docket the market-based rate authority was granted in.',NULL,'manual',datetime('now')),
+      ('mbr_authorizations','tariff_eff_date','TEXT','Date the tariff took effect (ISO date).',NULL,'manual',datetime('now')),
+      ('mbr_authorizations','category_status','TEXT','Seller category status for the region.',NULL,'manual',datetime('now')),
+      ('mbr_authorizations','region','TEXT','Market region the authorization applies to.',NULL,'manual',datetime('now')),
+      ('mbr_authorizations','cancel_date','TEXT','Cancellation date. Non-NULL means the authorization is no longer in force.',NULL,'manual',datetime('now')),
+
+      ('gen_assets','cid','TEXT','CID of the entity holding the asset.',NULL,'manual',datetime('now')),
+      ('gen_assets','asset_id','TEXT','FERC asset identifier.',NULL,'manual',datetime('now')),
+      ('gen_assets','asset_name','TEXT','Plant name where FERC has one. NULL for most EIA-identified plants -- use asset_label in v_gen_fleet instead.',NULL,'manual',datetime('now')),
+      ('gen_assets','capacity_mw','REAL','Capacity in MEGAWATTS, as the filer''s ATTRIBUTED OWNERSHIP SHARE -- not plant nameplate capacity. Summing across owners of one plant is meaningful; treating a row as the whole plant is not.',NULL,'manual',datetime('now')),
+      ('gen_assets','fuel','TEXT','Primary fuel type.',NULL,'manual',datetime('now')),
+      ('gen_assets','region','TEXT','Market region the asset sits in.',NULL,'manual',datetime('now')),
+      ('gen_assets','eia_id','TEXT','EIA plant identifier, where the asset is EIA-identified.',NULL,'manual',datetime('now')),
+      ('gen_assets','asset_type','TEXT','Asset classification as filed.',NULL,'manual',datetime('now')),
+
+      ('form1_facts','ticker','TEXT','Ticker the metric was consolidated to. Form 1 is filed per operating company, so values are summed across a holdco''s subsidiaries.',NULL,'manual',datetime('now')),
+      ('form1_facts','report_year','INTEGER','Reporting year.',NULL,'manual',datetime('now')),
+      ('form1_facts','metric','TEXT','Which metric this row carries. Long/narrow by design: adding a metric is an INSERT, not a migration.','["total_revenue","net_utility_plant","total_capacity_mw","rate_base"]','manual',datetime('now')),
+      ('form1_facts','value','REAL','The metric value, in the units given by the units column.',NULL,'manual',datetime('now')),
+      ('form1_facts','units','TEXT','Units for value -- USD for financial metrics, MW for capacity.',NULL,'manual',datetime('now')),
+      ('form1_facts','source','TEXT','Provenance of the load, e.g. the PUDL release.',NULL,'manual',datetime('now'));
+    """,
 ]
 
 
@@ -488,3 +550,74 @@ def company_overview(ticker: str, max_rows: int = OVERVIEW_MAX_ROWS) -> dict:
         "form1Note": FORM1_NOTE,
         "asOf": as_of,
     }
+
+
+def ferc_schema_brief(db_path=None) -> str:
+    """Render the queryable schema as compact text for the copilot's system prompt.
+
+    Read from schema_tables/schema_docs rather than hardcoded, so a migration that adds a
+    column documents it in exactly one place and the prompt follows automatically. The
+    alternative -- a string constant in the router -- drifts silently, and the failure mode
+    is a model inventing column names and reporting "no data" for questions the database
+    could answer.
+
+    Goes in the SYSTEM PROMPT, not a tool schema: the prompt is sent once per question,
+    while tool schemas are re-sent on every round of the agent loop (see llm.run_tools).
+    Putting it here also saves a whole round-trip versus a get_schema() tool the model
+    would have to call before writing any SQL.
+
+    Only objects in config.FERC_SQL_ALLOWED_OBJECTS are described. schema_tables documents
+    dataset_rows too, for human readers, but the SQL gateway denies reads of it -- so
+    advertising it here would walk the model straight into a refusal and cost a round.
+    The prompt must describe exactly what is queryable, no more and no less.
+
+    Returns "" on any failure -- a missing or unmigrated ferc.db must degrade the copilot's
+    SQL accuracy, not break the copilot.
+    """
+    from server import config
+
+    allowed = config.FERC_SQL_ALLOWED_OBJECTS
+    try:
+        with get_ferc_db_readonly(db_path) as conn:
+            tables = conn.execute(
+                "SELECT table_name, description, grain FROM schema_tables ORDER BY table_name"
+            ).fetchall()
+            cols = conn.execute(
+                """SELECT table_name, column_name, data_type, description, enum_values
+                     FROM schema_docs WHERE source = 'manual'
+                    ORDER BY table_name, column_name"""
+            ).fetchall()
+    except Exception:
+        log.warning("could not build FERC schema brief", exc_info=True)
+        return ""
+
+    if not tables and not cols:
+        return ""
+
+    tables = [t for t in tables if t["table_name"] in allowed]
+    cols = [c for c in cols if c["table_name"] in allowed]
+
+    by_table: dict[str, list] = {}
+    for c in cols:
+        by_table.setdefault(c["table_name"], []).append(c)
+
+    lines = ["FERC DATABASE SCHEMA (read-only SELECT via query_ferc_sql):"]
+    for t in tables:
+        grain = f" -- one row = {t['grain']}" if t["grain"] else ""
+        lines.append(f"\n{t['table_name']}{grain}")
+        lines.append(f"  {t['description']}")
+        for c in by_table.get(t["table_name"], []):
+            enum = f" one of {c['enum_values']}" if c["enum_values"] else ""
+            lines.append(f"  - {c['column_name']} ({c['data_type']}){enum}: {c['description']}")
+
+    # Tables documented at column level but with no schema_tables row still need listing,
+    # or the model cannot see columns it is allowed to query.
+    for name, cs in by_table.items():
+        if any(t["table_name"] == name for t in tables):
+            continue
+        lines.append(f"\n{name}")
+        for c in cs:
+            enum = f" one of {c['enum_values']}" if c["enum_values"] else ""
+            lines.append(f"  - {c['column_name']} ({c['data_type']}){enum}: {c['description']}")
+
+    return "\n".join(lines)

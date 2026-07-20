@@ -138,6 +138,41 @@ Three distinct causes:
 `COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
 expected state, reported in-band with HTTP 200 by design.
 
+### 4.2a Copilot returns `COPILOT BUSY: near today's request quota`
+
+Not an error. `server/llm_budget.py` declines a new question once fewer than
+`LLM_DAILY_SOFT_STOP_HEADROOM` (= `LLM_MAX_TOOL_ROUNDS`, 6) requests remain of
+`LLM_DAILY_REQUEST_BUDGET`. It refuses *with* budget remaining on purpose: one question can
+spend up to 6 requests, so starting a loop that cannot finish would spend them and return
+nothing.
+
+| Situation | Action |
+|---|---|
+| Testing, hit the wall | Wait for UTC midnight, or set `LLM_DAILY_REQUEST_BUDGET = 1000` after the one-time $10 OpenRouter purchase. |
+| Message appears immediately after a restart | Should be impossible — the counter is process-local and resets on restart. If it happens, the budget constant is misconfigured. |
+| Real 429s but no `COPILOT BUSY` | Expected. The counter is our own estimate, not OpenRouter's; it under-counts after a restart. `LLMRateLimitError` is the real backstop. |
+
+**The count is per process, not per key.** Two servers sharing one `OPENROUTER_API_KEY`
+each count only their own traffic and will together overshoot. Each tester having their own
+key is what makes this workable.
+
+### 4.2b Copilot answers `query rejected: …`
+
+`query_ferc_sql` refused the model's SQL. This is usually *working as designed* — the
+rejection text goes back into the tool loop and the model normally corrects itself on the
+next round. Escalate only if it loops.
+
+| Rejection | Meaning |
+|---|---|
+| `query touched an object that is not queryable` | The model used a table outside `config.FERC_SQL_ALLOWED_OBJECTS`. To add a curated table: add it to that set **and** document it in `schema_tables`/`schema_docs` via a new migration, or `ferc_schema_brief()` will not show it and the model will not know it exists. |
+| `only SELECT (or WITH ... SELECT) queries are allowed` | Model attempted DDL/DML. Never legitimate. |
+| `comments are not allowed` | A trailing `--` would neutralize the row-cap wrapper, so comments are refused outright. |
+| `query exceeded the 3.0s time limit` | Usually a missing join predicate. Raise `FERC_SQL_TIMEOUT_SEC` only after confirming the query is genuinely necessary, not accidentally cartesian. |
+
+Every accepted query is logged at INFO as `ferc sql: <statement>` before it runs — this is
+the only place in the system that executes model-generated code, so grep here first when
+auditing what the copilot actually did.
+
 ### 4.3 FERC panel empty for every ticker
 1. `FERC_ENABLED` is `False` in `config.py` (§1).
 2. `FERC_API_KEY` unset — logged as `FERC enabled but FERC_API_KEY is unset`.
