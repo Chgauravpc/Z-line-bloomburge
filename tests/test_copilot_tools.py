@@ -10,13 +10,19 @@ not hypothetical; it is what shipped, and these tests exist because of it.
 import pytest
 
 from server.cache import cache
+from server.config import YIELD_TENOR_ORDER
 from server.routers import copilot
 
 
 @pytest.fixture(autouse=True)
 def clean_cache():
-    for key in ("quotes", "fundamentals", "earnings", "sec:facts"):
+    for key in ("quotes", "fundamentals", "earnings", "sec:facts", "world"):
         cache.set(key, {})
+    for key in ("vix", "dxy", "macro:2/10 SPREAD", "macro:FED FUNDS", "macro:PCE INFL",
+                "macro:UNEMPLOY", "macro:GDP Q/Q"):
+        cache.set(key, None)
+    for tenor in YIELD_TENOR_ORDER:
+        cache.set(f"yield:{tenor}", None)
     yield
 
 
@@ -90,3 +96,86 @@ def test_sec_eps_overrides_yfinance_eps():
     cache.set("sec:facts", {"DUK": {"eps": 2.22}})
     assert "2.22" in copilot.get_quote("DUK")
     assert "1.11" not in copilot.get_quote("DUK")
+
+
+# --- get_macro -------------------------------------------------------------------------
+
+def test_get_macro_returns_the_whole_curve_not_just_two_tenors():
+    """The same regression get_quote had: /api/econ renders nine tenors to the screen while
+    the tool exposed two, so the copilot said it lacked a number visible in the panel."""
+    for tenor in YIELD_TENOR_ORDER:
+        cache.set(f"yield:{tenor}", 4.0)
+
+    out = copilot.get_macro()
+    for tenor in ("1M", "6M", "20Y", "30Y"):
+        assert tenor in out, f"{tenor} must reach the model"
+
+
+def test_get_macro_includes_the_fred_tiles():
+    cache.set("macro:FED FUNDS", 4.33)
+    cache.set("macro:PCE INFL", 2.4)
+    cache.set("macro:UNEMPLOY", 4.1)
+    cache.set("macro:GDP Q/Q", 2.8)
+
+    out = copilot.get_macro()
+    assert "4.33" in out and "2.4" in out and "4.1" in out and "2.8" in out
+
+
+def test_get_macro_omits_unloaded_values_rather_than_sending_nulls():
+    """A null rate invites the model to report a 0% yield -- a materially different claim
+    from an unavailable one. The old implementation sent None for every unset key."""
+    cache.set("yield:10Y", 4.25)
+    out = copilot.get_macro()
+    assert "4.25" in out
+    assert "None" not in out
+
+
+def test_get_macro_says_so_when_nothing_is_loaded():
+    """Cold start, before the econ refresh has run. An empty dict would read to the model
+    as 'these values are all zero'."""
+    assert "no macro data" in copilot.get_macro()
+
+
+# --- get_world -------------------------------------------------------------------------
+
+def test_get_world_expands_terse_wire_keys_for_the_model():
+    """The cache stores {"v","c"} for UI bandwidth. Field names are prompt input here, so
+    the tool must expand them -- a model reading "c" cannot know it means percent change."""
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42}, "CL=F": {"v": 71.2, "c": -1.1}})
+
+    out = copilot.get_world()
+    assert "level" in out and "changePct" in out
+    assert "6100.5" in out and "71.2" in out
+
+
+def test_get_world_groups_by_asset_class_and_uses_display_names():
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42},
+                        "GC=F": {"v": 2650.0, "c": 0.3},
+                        "BTC-USD": {"v": 95000.0, "c": 2.0}})
+
+    out = copilot.get_world()
+    assert "indices" in out and "commodities" in out and "crypto" in out
+    assert "S&P 500" in out and "Gold" in out, "display names, not yfinance symbols"
+
+
+def test_get_world_omits_empty_asset_classes():
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42}})
+    out = copilot.get_world()
+    assert "indices" in out
+    assert "crypto" not in out, "an empty section reads as 'crypto does not exist'"
+
+
+def test_get_world_says_so_when_nothing_is_loaded():
+    assert "no world market data" in copilot.get_world()
+
+
+# --- system prompt ---------------------------------------------------------------------
+
+def test_system_prompt_carries_the_data_caveats():
+    """These are wrong answers this system has already produced or nearly produced. They
+    are only prevented by being in the prompt -- nothing in the code stops the model from
+    calling an index fund a utility's parent company."""
+    prompt = copilot._build_system_prompt()
+    assert "Uniform System of Accounts" in prompt, "Form 1 vs GAAP"
+    assert "LEI" in prompt and "CID" in prompt, "affiliate parent_id_type trap"
+    assert "attributed" in prompt, "capacity is a share, not nameplate"

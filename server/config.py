@@ -394,6 +394,20 @@ LLM_MAX_TOOL_ROUNDS = 6                   # bounds the agent loop; see llm.run_t
 LLM_APP_URL = "https://github.com/zlinecapital/zlcg"   # OpenRouter HTTP-Referer header
 LLM_APP_TITLE = "ZLCG Terminal"                        # OpenRouter X-Title header
 
+# Daily request ceiling, enforced by server/llm_budget.py. This is OUR OWN count of
+# outbound attempts, not something OpenRouter reports -- they publish no remaining-quota
+# header. See the module docstring for why that approximation is acceptable.
+#
+# 50 is the uncredited free-tier allowance. A one-time $10 purchase raises it to 1,000,
+# which is the only number that changes when this moves to production; the tool roster,
+# prompt and safety machinery are identical at either tier. Each tester supplies their
+# own OPENROUTER_API_KEY, so this ceiling is per-deployment, not shared across testers.
+LLM_DAILY_REQUEST_BUDGET = 50
+# Decline a NEW question once fewer than this many requests remain. A question may spend
+# up to LLM_MAX_TOOL_ROUNDS, so stopping at zero would mean routinely starting loops we
+# cannot finish -- and an unfinished loop spends the requests and returns nothing.
+LLM_DAILY_SOFT_STOP_HEADROOM = LLM_MAX_TOOL_ROUNDS
+
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
 # ~4min on its own (measured ~0.48s/ticker sequential), so this is set well above that.

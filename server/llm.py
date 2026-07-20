@@ -33,7 +33,7 @@ import os
 
 import requests
 
-from server import config
+from server import config, llm_budget
 
 log = logging.getLogger("zlcg.llm")
 
@@ -69,6 +69,9 @@ def _headers() -> dict:
 def _post(payload: dict):
     """One POST with the mandatory headers. 429 -> LLMRateLimitError; every other HTTP or
     network error is swallowed to None so a bad call never takes down a request."""
+    # Counted before the attempt, not after a success: we cannot know which failures
+    # OpenRouter bills, and over-counting stops us early, which is the safe direction.
+    llm_budget.note_request()
     try:
         resp = _session.post(API_URL, headers=_headers(), json=payload,
                              timeout=config.LLM_TIMEOUT_SEC)
