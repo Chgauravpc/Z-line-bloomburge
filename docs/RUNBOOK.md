@@ -131,12 +131,78 @@ Three distinct causes:
 
 | Log line | Cause | Action |
 |---|---|---|
-| `openrouter request failed (ConnectionError)` | Transient network blip | Retry. **Not** retried automatically — known gap. |
+| `openrouter ConnectionError -- retrying once` then `retry also failed` | Network down, not a blip | Check connectivity. A single retry is automatic; a second failure gives up rather than storming. |
 | `LLMRateLimitError` / in-band `COPILOT BUSY` | 50 req/day free tier exhausted | Wait, or make the one-time $10 purchase for 1,000/day. |
-| `This model is unavailable for free` | Free model slug withdrawn without notice | Change `LLM_MODEL` in `config.py`. |
+| `openrouter 404 for model … -- slug likely withdrawn` then `model … unavailable -- trying next` | Free model slug withdrawn without notice | Handled automatically — the copilot fails over to `LLM_MODEL_FALLBACK` for the rest of that request. To make it permanent, promote the fallback to `LLM_MODEL` and pick a new fallback (see below). |
+| `no usable model: every slug in […] was withdrawn` | Both `LLM_MODEL` and `LLM_MODEL_FALLBACK` are gone (or the fallback is `""`) | Re-pick both slugs. `GET https://openrouter.ai/api/v1/models`, filter for ids ending `:free` with `tools` in `supported_parameters`. |
+| `openrouter upstream error (code=502)` … `ResourceExhausted` | Free-tier provider momentarily out of capacity. Common under load — it cost two consecutive questions during testing. | Retried once automatically. If it persists, the provider is saturated; switch `LLM_MODEL`, or add credit to route to paid capacity. |
 
 `COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
 expected state, reported in-band with HTTP 200 by design.
+
+### 4.2a Copilot returns `COPILOT BUSY: near today's request quota`
+
+Not an error. `server/llm_budget.py` declines a new question once fewer than
+`LLM_DAILY_SOFT_STOP_HEADROOM` (= `LLM_MAX_TOOL_ROUNDS`, 6) requests remain of
+`LLM_DAILY_REQUEST_BUDGET`. It refuses *with* budget remaining on purpose: one question can
+spend up to 6 requests, so starting a loop that cannot finish would spend them and return
+nothing.
+
+| Situation | Action |
+|---|---|
+| Testing, hit the wall | Wait for UTC midnight, or set `LLM_DAILY_REQUEST_BUDGET = 1000` after the one-time $10 OpenRouter purchase. |
+| Message appears immediately after a restart | Should be impossible — the counter is process-local and resets on restart. If it happens, the budget constant is misconfigured. |
+| Real 429s but no `COPILOT BUSY` | Expected. The counter is our own estimate, not OpenRouter's; it under-counts after a restart. `LLMRateLimitError` is the real backstop. |
+
+**The count is per process, not per key.** Two servers sharing one `OPENROUTER_API_KEY`
+each count only their own traffic and will together overshoot. Each tester having their own
+key is what makes this workable.
+
+### 4.2b Copilot answers `query rejected: …`
+
+`query_ferc_sql` refused the model's SQL. This is usually *working as designed* — the
+rejection text goes back into the tool loop and the model normally corrects itself on the
+next round. Escalate only if it loops.
+
+| Rejection | Meaning |
+|---|---|
+| `query touched an object that is not queryable` | The model used a table outside `config.FERC_SQL_ALLOWED_OBJECTS`. To add a curated table: add it to that set **and** document it in `schema_tables`/`schema_docs` via a new migration, or `ferc_schema_brief()` will not show it and the model will not know it exists. |
+| `only SELECT (or WITH ... SELECT) queries are allowed` | Model attempted DDL/DML. Never legitimate. |
+| `comments are not allowed` | A trailing `--` would neutralize the row-cap wrapper, so comments are refused outright. |
+| `query exceeded the 3.0s time limit` | Usually a missing join predicate. Raise `FERC_SQL_TIMEOUT_SEC` only after confirming the query is genuinely necessary, not accidentally cartesian. |
+
+Every accepted query is logged at INFO as `ferc sql: <statement>` before it runs — this is
+the only place in the system that executes model-generated code, so grep here first when
+auditing what the copilot actually did.
+
+### 4.2c Copilot answers a question about the system with the wrong doc section
+
+`search_docs` is keyword-based term-frequency over `docs/*.md` (79 sections), not semantic
+search, and **the model reformulates the user's question before searching**. Both facts
+matter when an answer looks confidently wrong.
+
+Observed 2026-07-20 on a question about partial regulatory coverage: the copilot answered
+from §4.3 below — a troubleshooting entry about the feature being misconfigured — when the
+correct source was `DATA-CONTRACTS#3.3`. Searching the user's *literal* wording ranks 3.3
+first; the model's shortened reformulation ranks §4.3 first, because that entry is terse
+and dense in the same terms, which the length normalisation rewards.
+
+> **Note for whoever edits this section.** Keep the example above paraphrased rather than
+> quoting the failing question word-for-word. These runbook entries sit in the same corpus
+> `search_docs` reads, so a verbatim quote makes *this* entry the top hit for that question
+> and buries the section that actually answers it — which is exactly what happened on the
+> first draft, caught by `test_the_literal_question_retrieves_the_section_that_answers_it`.
+> Documenting a retrieval failure can cause it.
+
+**Diagnosis:** grep the log for `docs search:` — it records the model's actual query and
+the sections returned. Without it this is guesswork.
+
+**Mitigations in place:** the system prompt's ground rules explicitly outrank `search_docs`,
+and say a troubleshooting section is not an answer to a coverage question.
+
+**If it recurs:** the fix is better scoring in `server/docs_index.py` (the length
+normalisation is the lever), or a more distinctive heading on the section being missed —
+not a vector database, for the reasons in that module's docstring.
 
 ### 4.3 FERC panel empty for every ticker
 1. `FERC_ENABLED` is `False` in `config.py` (§1).
@@ -260,8 +326,6 @@ LLM key returns in-band `COPILOT OFFLINE`.
 | Gap | Impact | Effort |
 |---|---|---|
 | yfinance throttle feedback loop (§4.1) | **Prices stall during market hours** | Small |
-| No retry on transient OpenRouter errors | User sees `COPILOT ERROR` on a blip | Small |
-| `LLM_MODEL_FALLBACK` defined but unread | No failover when a free slug is withdrawn | Small |
 | `rate_base` in `v_form1_annual` never populated | Empty UI column | Small |
 | Form 1 verified on 5 PUDL tables, not a full `pudl.sqlite` | Inference, not tested | Medium |
 | 29 of 34 FERC datasets not ingested | Missing PPAs, vertical assets, Form 556 | ~half day mechanical, days semantic |

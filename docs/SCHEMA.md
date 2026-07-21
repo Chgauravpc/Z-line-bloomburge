@@ -227,14 +227,55 @@ Design rules, all applied above and all cheap now / expensive later:
 | `v_gen_fleet` | one generating unit with owning ticker | `asset_label` coalesces name → `'EIA plant N'` → id |
 | `v_form1_annual` | one company-year | pivots `form1_facts`; `rate_base` always NULL (gap) |
 
-### 2.5 Access safety for a future query agent
+### 2.5 Access safety for model-generated SQL — `server/ferc_sql.py`
 
-- **Read-only connections:** `sqlite3.connect(f"file:{path}?mode=ro", uri=True)`. A
-  generated `DROP TABLE` should be impossible, not merely unlikely.
-- **Enforced `LIMIT`** and a progress-handler timeout so a cartesian join cannot wedge the
-  server.
-- **The file split is itself a control** — an agent on `ferc.db` cannot reach `zlcg.db`'s
-  password hashes or message ciphertext.
+The copilot's `query_ferc_sql` tool executes SQL an LLM wrote. This is the only place in
+the application that does. Four independent controls, strongest first, all implemented and
+covered by `tests/test_ferc_sql.py`.
+
+> **Correction (2026-07-20).** An earlier version of this section described a
+> progress-handler timeout and an enforced `LIMIT` as if they existed. They did not — only
+> `mode=ro` did. It also claimed the file split meant an agent "cannot reach `zlcg.db`'s
+> password hashes." **That was false, and it was measured, not theorised:**
+>
+> ```python
+> con = sqlite3.connect("file:ferc.db?mode=ro", uri=True)
+> con.execute("ATTACH DATABASE 'zlcg.db' AS z")
+> con.execute("SELECT count(*) FROM z.users").fetchone()   # -> 8. Password hashes.
+> ```
+>
+> `mode=ro` constrains only the **main** database the connection opened. `ATTACH` opens a
+> second handle that inherits none of that restriction, and *reading* is not the write that
+> `mode=ro` and `PRAGMA query_only` guard against. The file split is only a control once
+> `SQLITE_ATTACH` is denied.
+
+1. **SQLite authorizer** (`ferc_sql._authorizer`) — default-deny, called by the VM before
+   every action, with the object already resolved. Cannot be talked around by formatting,
+   aliasing, or nesting, which is why it and not string inspection is the security boundary.
+   - `SQLITE_ATTACH` / `SQLITE_DETACH` → **denied unconditionally.** This is the control
+     that makes the file split real. `tests/test_ferc_sql.py` proves both that the attack
+     works without it and that the authorizer stops it.
+   - `SQLITE_READ` → only for `config.FERC_SQL_ALLOWED_OBJECTS` (the 5 curated tables and
+     4 views). `dataset_rows`, `datasets`, `ingest_state`, `schema_docs`, `schema_tables`
+     are denied.
+   - Everything else — PRAGMA, transactions, all DDL/DML, `load_extension` → denied.
+   - *Side effect worth knowing:* a recursive CTE materializes into a transient table, so
+     the VM issues `SQLITE_READ` against the CTE's own name, which is not in the allowlist.
+     Recursive CTEs are therefore denied, which independently blocks the classic
+     `WITH RECURSIVE … n < 1e8` DoS. Relaxing the allowlist to permit arbitrary CTE names
+     would silently remove that layer.
+2. **Statement shape** — must start with `SELECT`/`WITH`; no `--` or `/*` (a trailing
+   comment would neutralize the row-cap wrapper below); one statement only.
+3. **Row cap** — the query is wrapped as `SELECT * FROM (…) LIMIT FERC_SQL_MAX_ROWS` (50),
+   so it binds regardless of the model's own `LIMIT`. SQLite pushes that `LIMIT` down into
+   the subquery, so a *streaming* query also stops early rather than being trimmed after
+   the fact — the cap doubles as protection against a projecting cross join.
+4. **Wall-clock timeout** — `conn.set_progress_handler(watchdog, 1000)` aborting past
+   `FERC_SQL_TIMEOUT_SEC` (3.0s). This is what bounds work the row cap *cannot*
+   short-circuit, notably aggregates over an unjoined product (`entity_affiliates ×
+   gen_assets` is ~120M rows).
+
+Every accepted query is logged at INFO before execution.
 
 ---
 

@@ -7,16 +7,29 @@ failure looks like the data being missing rather than the description being wron
 not hypothetical; it is what shipped, and these tests exist because of it.
 """
 
+import sqlite3
+from datetime import date
+
 import pytest
 
+from server import config, ferc_store
 from server.cache import cache
+from server.config import YIELD_TENOR_ORDER
 from server.routers import copilot
 
 
 @pytest.fixture(autouse=True)
 def clean_cache():
-    for key in ("quotes", "fundamentals", "earnings", "sec:facts"):
+    for key in ("quotes", "fundamentals", "earnings", "sec:facts", "world",
+                "sec:filings", "sec:segments", "sec:exhibit21"):
         cache.set(key, {})
+    for key in ("news:ticker", "news:wire"):
+        cache.set(key, [])
+    for key in ("vix", "dxy", "macro:2/10 SPREAD", "macro:FED FUNDS", "macro:PCE INFL",
+                "macro:UNEMPLOY", "macro:GDP Q/Q"):
+        cache.set(key, None)
+    for tenor in YIELD_TENOR_ORDER:
+        cache.set(f"yield:{tenor}", None)
     yield
 
 
@@ -90,3 +103,388 @@ def test_sec_eps_overrides_yfinance_eps():
     cache.set("sec:facts", {"DUK": {"eps": 2.22}})
     assert "2.22" in copilot.get_quote("DUK")
     assert "1.11" not in copilot.get_quote("DUK")
+
+
+# --- get_macro -------------------------------------------------------------------------
+
+def test_get_macro_returns_the_whole_curve_not_just_two_tenors():
+    """The same regression get_quote had: /api/econ renders nine tenors to the screen while
+    the tool exposed two, so the copilot said it lacked a number visible in the panel."""
+    for tenor in YIELD_TENOR_ORDER:
+        cache.set(f"yield:{tenor}", 4.0)
+
+    out = copilot.get_macro()
+    for tenor in ("1M", "6M", "20Y", "30Y"):
+        assert tenor in out, f"{tenor} must reach the model"
+
+
+def test_get_macro_includes_the_fred_tiles():
+    cache.set("macro:FED FUNDS", 4.33)
+    cache.set("macro:PCE INFL", 2.4)
+    cache.set("macro:UNEMPLOY", 4.1)
+    cache.set("macro:GDP Q/Q", 2.8)
+
+    out = copilot.get_macro()
+    assert "4.33" in out and "2.4" in out and "4.1" in out and "2.8" in out
+
+
+def test_get_macro_omits_unloaded_values_rather_than_sending_nulls():
+    """A null rate invites the model to report a 0% yield -- a materially different claim
+    from an unavailable one. The old implementation sent None for every unset key."""
+    cache.set("yield:10Y", 4.25)
+    out = copilot.get_macro()
+    assert "4.25" in out
+    assert "None" not in out
+
+
+def test_get_macro_says_so_when_nothing_is_loaded():
+    """Cold start, before the econ refresh has run. An empty dict would read to the model
+    as 'these values are all zero'."""
+    assert "no macro data" in copilot.get_macro()
+
+
+# --- get_world -------------------------------------------------------------------------
+
+def test_get_world_expands_terse_wire_keys_for_the_model():
+    """The cache stores {"v","c"} for UI bandwidth. Field names are prompt input here, so
+    the tool must expand them -- a model reading "c" cannot know it means percent change."""
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42}, "CL=F": {"v": 71.2, "c": -1.1}})
+
+    out = copilot.get_world()
+    assert "level" in out and "changePct" in out
+    assert "6100.5" in out and "71.2" in out
+
+
+def test_get_world_groups_by_asset_class_and_uses_display_names():
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42},
+                        "GC=F": {"v": 2650.0, "c": 0.3},
+                        "BTC-USD": {"v": 95000.0, "c": 2.0}})
+
+    out = copilot.get_world()
+    assert "indices" in out and "commodities" in out and "crypto" in out
+    assert "S&P 500" in out and "Gold" in out, "display names, not yfinance symbols"
+
+
+def test_get_world_omits_empty_asset_classes():
+    cache.set("world", {"^GSPC": {"v": 6100.5, "c": 0.42}})
+    out = copilot.get_world()
+    assert "indices" in out
+    assert "crypto" not in out, "an empty section reads as 'crypto does not exist'"
+
+
+def test_get_world_says_so_when_nothing_is_loaded():
+    assert "no world market data" in copilot.get_world()
+
+
+# --- get_news --------------------------------------------------------------------------
+
+def test_get_news_filters_the_ticker_sweep_to_the_asked_for_symbol():
+    """news:ticker holds every company's news in one list. Returning all of it would put
+    514 other companies' headlines in front of a question about one."""
+    cache.set("news:ticker", [
+        {"id": "1", "title": "NVDA beats", "source": "Yahoo", "pubDate": "2026-07-20T10:00:00Z",
+         "tickers": ["NVDA"]},
+        {"id": "2", "title": "AAPL ships", "source": "Yahoo", "pubDate": "2026-07-20T09:00:00Z",
+         "tickers": ["AAPL"]},
+    ])
+    out = copilot.get_news("NVDA")
+    assert "NVDA beats" in out
+    assert "AAPL ships" not in out
+
+
+def test_get_news_includes_sec_filings_for_a_ticker():
+    """For a quiet company the filings may be the only news there is."""
+    cache.set("news:ticker", [])
+    cache.set("sec:filings", {"DUK": {"filings": [{
+        "form": "8-K", "baseForm": "8-K", "filingDate": date.today().isoformat(),
+        "acceptedAt": f"{date.today().isoformat()}T12:00:00Z",
+        "url": "https://sec.gov/x", "items": [],
+    }]}})
+    out = copilot.get_news("DUK")
+    assert "8-K" in out and "SEC EDGAR" in out
+
+
+def test_get_news_without_a_ticker_returns_the_wire_and_movers():
+    cache.set("news:wire", [{"id": "w1", "title": "Fed holds", "source": "CNBC",
+                             "pubDate": "2026-07-20T10:00:00Z", "tickers": []}])
+    cache.set("quotes", {"TSLA": {"chg": 7.5}, "KO": {"chg": 0.2}})
+
+    out = copilot.get_news()
+    assert "Fed holds" in out
+    assert "TSLA" in out, "big movers give the wire context"
+    assert "KO" not in out, "a 0.2% move is not a mover"
+
+
+def test_get_news_caps_results_well_below_the_ui_limit():
+    """A tool result is re-sent on every round of the agent loop; the UI's 200-item list is
+    rendered once. 200 headlines would crowd out the question itself by round three."""
+    cache.set("news:wire", [
+        {"id": str(i), "title": f"headline {i}", "source": "Wire",
+         "pubDate": "2026-07-20T10:00:00Z", "tickers": []}
+        for i in range(100)
+    ])
+    out = copilot.get_news()
+    # Count 'title' keys, not the word "headline" -- the "headlines" wrapper key contains
+    # it too, which is an off-by-one waiting to be misread as a broken cap.
+    assert out.count("'title'") <= config.NEWS_TOOL_MAX
+
+
+def test_get_news_reports_absence_rather_than_an_empty_list():
+    cache.set("news:ticker", [])
+    cache.set("sec:filings", {})
+    assert "no recent news" in copilot.get_news("NVDA")
+
+
+# --- get_sec_detail --------------------------------------------------------------------
+
+def test_get_sec_detail_filings_returns_profile_and_recent_forms():
+    cache.set("sec:filings", {"AAPL": {
+        "filings": [{"form": "10-K", "filingDate": "2026-01-15", "desc": "Annual report"}],
+        "meta": {"name": "Apple Inc.", "sicDescription": "Electronic Computers",
+                 "exchanges": ["Nasdaq"], "stateOfIncorporation": "CA"},
+    }})
+    out = copilot.get_sec_detail("AAPL", "filings")
+    assert "Apple Inc." in out and "10-K" in out and "Electronic Computers" in out
+
+
+def test_get_sec_detail_rejects_an_unknown_section_by_naming_the_valid_ones():
+    """The error goes back into the tool loop as text the model has to act on, so it has to
+    say what to do next -- 'invalid section' alone just invites another wrong guess."""
+    out = copilot.get_sec_detail("AAPL", "balance_sheet")
+    assert "filings" in out and "insider" in out and "segments" in out
+
+
+def test_get_sec_detail_explains_why_segments_are_missing():
+    """Absence here is normal -- filers are not required to present segments parseably. A
+    bare 'none' would let the model infer the company has a single business line."""
+    cache.set("sec:segments", {"XYZ": {}})
+    out = copilot.get_sec_detail("XYZ", "segments")
+    assert "not required" in out
+
+
+def test_get_sec_detail_caps_subsidiaries_but_reports_the_true_count():
+    """Ex-21 runs to hundreds of rows for a large holdco. Truncating silently would let the
+    model state a subsidiary count that is just our cap."""
+    cache.set("sec:exhibit21", {"BRK-B": [{"name": f"Sub {i}", "jurisdiction": "DE"}
+                                          for i in range(200)]})
+    out = copilot.get_sec_detail("BRK-B", "subsidiaries")
+    assert "200" in out, "the real total must survive truncation"
+    assert out.count("jurisdiction") <= config.SEC_SUBSIDIARIES_TOOL_MAX
+
+
+def test_get_sec_detail_is_case_insensitive():
+    cache.set("sec:filings", {"AAPL": {"filings": [], "meta": {"name": "Apple Inc."}}})
+    assert "Apple Inc." in copilot.get_sec_detail("aapl", "filings")
+
+
+# --- get_ferc_overview -----------------------------------------------------------------
+
+@pytest.fixture
+def ferc_db(tmp_path, monkeypatch):
+    """A holdco with one CID affiliate and one LEI holder -- the distinction the whole
+    affiliate design turns on."""
+    path = tmp_path / "ferc.db"
+    ferc_store.init_ferc_db(path)
+    monkeypatch.setattr(ferc_store, "FERC_DB_PATH", path)
+    monkeypatch.setattr(config, "FERC_ENABLED", True)
+    with ferc_store.get_ferc_db(path) as conn:
+        conn.execute("INSERT INTO datasets (name, last_pulled_at) VALUES ('CID','2026-07-18')")
+        conn.execute(
+            "INSERT INTO ferc_entities (cid, legal_name, ticker, program, updated_at)"
+            " VALUES ('C1','Duke Energy Carolinas, LLC','DUK','Electric','2026-07-18')")
+        conn.execute(
+            "INSERT INTO entity_affiliates (child_cid, parent_name, parent_id_type,"
+            " updated_at) VALUES ('C1','Duke Energy Corporation','CID','2026-07-18')")
+        conn.execute(
+            "INSERT INTO entity_affiliates (child_cid, parent_name, parent_id_type,"
+            " updated_at) VALUES ('C1','Vanguard Group Inc','LEI','2026-07-18')")
+        conn.execute(
+            "INSERT INTO gen_assets (cid, asset_id, asset_name, capacity_mw, fuel,"
+            " updated_at) VALUES ('C1','G1','Marshall Steam',2090.0,'Coal','2026-07-18')")
+        conn.execute(
+            "INSERT INTO form1_facts (ticker, report_year, metric, value, units, source,"
+            " loaded_at) VALUES ('DUK',2025,'total_revenue',3.05e10,'USD','pudl','2026-07-18')")
+    return path
+
+
+def test_get_ferc_overview_returns_identity_fleet_and_form1(ferc_db):
+    out = copilot.get_ferc_overview("DUK")
+    assert "Duke Energy Carolinas" in out
+    assert "Marshall Steam" in out and "2090" in out
+    assert "form1Annual" in out
+
+
+def test_get_ferc_overview_never_strips_parent_id_type(ferc_db):
+    """The single most consequential field in this tool.
+
+    An LEI row is an institutional holder disclosed under 18 CFR 35.36, not a corporate
+    parent. If the type does not reach the model, "Vanguard appears in Duke's disclosure"
+    becomes "Vanguard owns Duke" -- a wrong answer this system has already produced once.
+    The system prompt explains the distinction; the model cannot apply it to a field it
+    never sees.
+    """
+    out = copilot.get_ferc_overview("DUK")
+    assert "parentIdType" in out
+    assert "LEI" in out and "CID" in out
+    assert "affiliateNote" in out, "the tool must state what the codes mean, not assume"
+
+
+def test_get_ferc_overview_labels_form1_as_non_gaap(ferc_db):
+    """Form 1 uses the Uniform System of Accounts. Unlabelled next to SEC figures, the
+    mismatch reads as a bug -- so the note travels with the data, not just in the prompt."""
+    out = copilot.get_ferc_overview("DUK")
+    assert "Uniform System of Accounts" in out
+
+
+def test_get_ferc_overview_explains_absence_instead_of_reporting_a_gap(ferc_db):
+    """Most of the universe has no FERC nexus, and that is correct rather than missing.
+    A bare 'no data' invites the model to describe the database as incomplete."""
+    out = copilot.get_ferc_overview("AAPL")
+    assert "no FERC-registered entities" in out
+    assert "regulates specific activities" in out
+
+
+def test_get_ferc_overview_reports_true_counts_alongside_truncated_lists(ferc_db):
+    out = copilot.get_ferc_overview("DUK")
+    assert "affiliateCount" in out and "entityCount" in out
+
+
+def test_ferc_tools_are_absent_when_the_subsystem_is_off(monkeypatch):
+    """A tool whose source is disabled is worse than a missing one: the model spends a
+    metered round calling it only to read a refusal the schema could have prevented."""
+    monkeypatch.setattr(config, "FERC_ENABLED", False)
+    import importlib
+    reloaded = importlib.reload(copilot)
+    try:
+        assert "get_ferc_overview" not in reloaded.TOOL_FNS
+        declared = {s["function"]["name"] for s in reloaded.TOOL_SCHEMAS}
+        assert "get_ferc_overview" not in declared
+    finally:
+        monkeypatch.setattr(config, "FERC_ENABLED", True)
+        importlib.reload(copilot)
+
+
+# --- query_ferc_sql --------------------------------------------------------------------
+
+def test_query_ferc_sql_returns_rows(ferc_db):
+    out = copilot.query_ferc_sql("SELECT legal_name FROM ferc_entities WHERE ticker='DUK'")
+    assert "Duke Energy Carolinas" in out
+    assert "rowCount" in out
+
+
+def test_query_ferc_sql_returns_rejections_as_text_not_exceptions(ferc_db):
+    """The tool loop feeds this string back to the model, which can fix its query and
+    retry. Raising would end the whole request over a correctable mistake."""
+    out = copilot.query_ferc_sql("DROP TABLE ferc_entities")
+    assert "rejected" in out.lower()
+
+
+def test_query_ferc_sql_rejection_tells_the_model_what_it_may_query(ferc_db):
+    out = copilot.query_ferc_sql("SELECT * FROM dataset_rows")
+    assert "v_company" in out, "name the allowed objects, or the model just guesses again"
+
+
+def test_query_ferc_sql_cannot_reach_the_auth_database(ferc_db, tmp_path):
+    """The end-to-end form of the ATTACH test. See tests/test_ferc_sql.py for the
+    mechanism; this asserts the tool the model actually calls is covered by it."""
+    secrets = tmp_path / "zlcg.db"
+    con = sqlite3.connect(secrets)
+    con.execute("CREATE TABLE users (username TEXT, password_hash TEXT)")
+    con.execute("INSERT INTO users VALUES ('admin','argon2:$secret$')")
+    con.commit()
+    con.close()
+
+    out = copilot.query_ferc_sql(f"ATTACH DATABASE '{secrets.as_posix()}' AS z")
+    assert "argon2" not in out
+    assert "rejected" in out.lower()
+
+
+# --- schema grounding ------------------------------------------------------------------
+
+def test_system_prompt_carries_the_ferc_schema(ferc_db):
+    """Without this the model invents column names and reports 'no data' for questions the
+    database could answer -- a wrong answer that looks like a right one."""
+    prompt = copilot._build_system_prompt()
+    assert "parent_id_type" in prompt
+    assert "capacity_mw" in prompt
+    assert "v_company" in prompt
+
+
+def test_system_prompt_does_not_advertise_objects_the_gateway_denies(ferc_db):
+    """schema_tables documents dataset_rows for human readers, but the SQL gateway denies
+    it. Advertising it would walk the model into a refusal and cost a metered round."""
+    prompt = copilot._build_system_prompt()
+    assert "dataset_rows" not in prompt
+
+
+def test_schema_brief_is_empty_rather_than_raising_without_a_database(monkeypatch, tmp_path):
+    """A missing ferc.db must degrade SQL accuracy, not break the copilot."""
+    monkeypatch.setattr(ferc_store, "FERC_DB_PATH", tmp_path / "nonexistent.db")
+    assert ferc_store.ferc_schema_brief() == ""
+
+
+# --- get_history -----------------------------------------------------------------------
+
+def test_get_history_summarises_rather_than_listing_bars(monkeypatch):
+    """The design point: a 1Y series is ~252 bars, re-sent on every round of the tool loop.
+    Nobody asks a copilot to list bars -- they ask how something has done."""
+    monkeypatch.setattr(copilot.yf_client, "history_summary", lambda t, p: {
+        "ticker": t, "period": p, "startPrice": 100.0, "endPrice": 110.0,
+        "pctChange": 10.0, "periodHigh": 115.0, "periodLow": 98.0,
+        "avgVolume": 1_000_000, "barCount": 252,
+    })
+    out = copilot.get_history("AAPL", "1Y")
+    assert "pctChange" in out and "10.0" in out
+    assert "barCount" in out, "say how many bars backed the summary"
+    assert len(out) < 400, "a summary, not a series"
+
+
+def test_get_history_rejects_an_unknown_period_by_naming_the_valid_ones():
+    out = copilot.get_history("AAPL", "3 weeks")
+    assert "1D" in out and "1Y" in out
+
+
+def test_get_history_reports_missing_data_rather_than_zeroes(monkeypatch):
+    monkeypatch.setattr(copilot.yf_client, "history_summary", lambda t, p: None)
+    assert "no price history" in copilot.get_history("NOSUCH", "1Y")
+
+
+def test_history_summary_guards_a_zero_start_price(monkeypatch):
+    """A zero first close is not a real price, but it is a real way to turn a summary into
+    a ZeroDivisionError inside the tool loop."""
+    from server import yf_client
+
+    class FakePoint:
+        def __init__(self, c):
+            self.c, self.h, self.l, self.v = c, c, c, 0
+
+    class FakeResp:
+        points = [FakePoint(0.0), FakePoint(5.0)]
+
+    cache.set("hist:ZZZ:1Y", FakeResp())
+    out = yf_client.history_summary("ZZZ", "1Y")
+    assert out is not None and out["pctChange"] is None
+
+
+# --- system prompt ---------------------------------------------------------------------
+
+def test_system_prompt_carries_the_data_caveats():
+    """These are wrong answers this system has already produced or nearly produced. They
+    are only prevented by being in the prompt -- nothing in the code stops the model from
+    calling an index fund a utility's parent company."""
+    prompt = copilot._build_system_prompt()
+    assert "Uniform System of Accounts" in prompt, "Form 1 vs GAAP"
+    assert "LEI" in prompt and "CID" in prompt, "affiliate parent_id_type trap"
+    assert "attributed" in prompt, "capacity is a share, not nameplate"
+
+
+def test_system_prompt_forbids_inventing_fields():
+    """Observed live, 2026-07-20: asked for the gold price, the model called get_world,
+    reported the level correctly, then added 'down 0.25%' (the real figure was +0.18% --
+    wrong sign) and a daily range of $4,006.50-$4,046.00 that the tool does not return at
+    all. Fabricating alongside real figures is the worst case, because the real ones make
+    the invented one look verified."""
+    prompt = copilot._build_system_prompt()
+    assert "REPORT ONLY WHAT THE TOOL RETURNED" in prompt
+    assert "SIGN" in prompt, "the sign of a change was reported backwards"
+    assert "high/low" in prompt, "an entire daily range was invented"

@@ -382,10 +382,12 @@ LLM_ENABLED = True
 # copilot path, where the system prompt constrains it -- but if raw reasoning ever shows up
 # in the UI, that is the cause, and gpt-oss-20b is the fallback to try.
 LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
-# Free capacity is shared and frequently congested; a 429 here is usually the upstream
-# provider rather than our account quota, and it carries a Retry-After. See llm._post.
-# NOTE: nothing reads this yet -- llm.py does not implement fallback. It records the
-# tested second choice so a swap is a one-line edit.
+# Automatic failover target. When LLM_MODEL returns HTTP 404 -- the shape a withdrawn
+# ':free' slug takes -- llm.run_tools retries the same round on this slug and then sticks
+# with it for the rest of the loop (see llm._model_chain). gpt-oss-20b calls tools
+# correctly; its known flaw is garbling a number in prose (see the LLM_MODEL notes above),
+# which is why it is the fallback and not the default, but a garbled answer beats a
+# COPILOT ERROR when the primary has vanished. Set to "" to disable failover.
 LLM_MODEL_FALLBACK = "openai/gpt-oss-20b:free"
 LLM_MAX_TOKENS = 4000                     # the old Anthropic path asked for 16000 and
                                           # never came close; answers are terse by design
@@ -393,6 +395,62 @@ LLM_TIMEOUT_SEC = (10, 60)                # (connect, read) -- a tool round-trip
 LLM_MAX_TOOL_ROUNDS = 6                   # bounds the agent loop; see llm.run_tools
 LLM_APP_URL = "https://github.com/zlinecapital/zlcg"   # OpenRouter HTTP-Referer header
 LLM_APP_TITLE = "ZLCG Terminal"                        # OpenRouter X-Title header
+
+# Daily request ceiling, enforced by server/llm_budget.py. This is OUR OWN count of
+# outbound attempts, not something OpenRouter reports -- they publish no remaining-quota
+# header. See the module docstring for why that approximation is acceptable.
+#
+# 50 is the uncredited free-tier allowance. A one-time $10 purchase raises it to 1,000,
+# which is the only number that changes when this moves to production; the tool roster,
+# prompt and safety machinery are identical at either tier. Each tester supplies their
+# own OPENROUTER_API_KEY, so this ceiling is per-deployment, not shared across testers.
+LLM_DAILY_REQUEST_BUDGET = 50
+# Decline a NEW question once fewer than this many requests remain. A question may spend
+# up to LLM_MAX_TOOL_ROUNDS, so stopping at zero would mean routinely starting loops we
+# cannot finish -- and an unfinished loop spends the requests and returns nothing.
+LLM_DAILY_SOFT_STOP_HEADROOM = LLM_MAX_TOOL_ROUNDS
+
+# Result caps for the copilot's tools. These are much tighter than the equivalent UI caps
+# (NEWS_MAX_ITEMS=200, routers/ferc.py MAX_ROWS=200) for a structural reason: a tool result
+# enters the model's context and is RE-SENT on every subsequent round of the agent loop
+# (see llm.run_tools), whereas a UI payload is rendered once and scrolled. A 200-headline
+# tool result would crowd out the actual question by round three.
+NEWS_TOOL_MAX = 15              # headlines per get_news call
+MOVERS_TOOL_MAX = 10            # biggest movers appended to the untagged wire
+SEC_FILINGS_TOOL_MAX = 15       # recent filings per get_sec_detail(section='filings')
+SEC_SUBSIDIARIES_TOOL_MAX = 40  # Ex-21 can run to hundreds of entries for a large holdco
+FERC_ENTITIES_TOOL_MAX = 20     # a large holdco registers dozens of FERC entities
+FERC_AFFILIATES_TOOL_MAX = 25   # 18 CFR 35.36 disclosures run to hundreds per filer
+FERC_FLEET_TOOL_MAX = 25        # ordered by capacity, so the cap keeps the material plants
+FERC_AUTHS_TOOL_MAX = 10
+FERC_FORM1_TOOL_MAX = 10        # ten years of annual metrics
+
+# --- Text-to-SQL gateway (server/ferc_sql.py) -------------------------------------------
+# The objects a model-generated SELECT may read. Enforced by a SQLite authorizer, not by
+# inspecting the SQL string. Deliberately excludes:
+#   dataset_rows  -- raw JSON landing table; docs/SCHEMA.md calls it a fallback and not a
+#                    query surface, and json_extract over a blob is where text-to-SQL breaks
+#   datasets, ingest_state, schema_docs, schema_tables -- pipeline plumbing, not data
+# Adding a curated table here also means documenting it in schema_tables, or the model will
+# not know it exists. See docs/RUNBOOK.md.
+FERC_SQL_ALLOWED_OBJECTS = frozenset({
+    "ferc_entities", "entity_affiliates", "mbr_authorizations", "gen_assets", "form1_facts",
+    "v_company", "v_affiliates", "v_gen_fleet", "v_form1_annual",
+})
+# Tighter than the panel's 200: these rows enter the model's context and are re-sent on
+# every subsequent round of the agent loop.
+FERC_SQL_MAX_ROWS = 50
+# Wall-clock bound enforced by a progress handler. Generous for a 50-row capped local read
+# with no network; tight enough that an unjoined cross product (entity_affiliates x
+# gen_assets is ~120M rows) cannot wedge a worker thread.
+FERC_SQL_TIMEOUT_SEC = 3.0
+
+# --- Documentation search (server/docs_index.py) ----------------------------------------
+# Kept deliberately small. Doc sections are prose, and prose is the heaviest thing that can
+# enter the context -- three sections at 1,200 chars is ~900 tokens, re-sent on every
+# subsequent round of the agent loop.
+DOCS_TOOL_MAX_SECTIONS = 3
+DOCS_TOOL_MAX_CHARS = 1200
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes

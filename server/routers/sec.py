@@ -5,25 +5,9 @@ from server.cache import cache
 
 router = APIRouter()
 
-
-def _memoized(key: str, ticker: str, fetch):
-    """Parse-once-per-ticker for the on-demand SEC surfaces.
-
-    Segments and Ex-21 each cost two requests and a parse, and neither changes more than
-    quarterly -- but they hang off a filing, so they cannot ride the daily sweep without adding
-    ~2000 requests/day for companies nobody opens. Filling a cache dict lazily instead means
-    only the first view of a ticker pays, and the sweep's request count is untouched.
-
-    A miss is cached too: a filer whose exhibit we cannot parse will not become parseable on a
-    retry, and re-deriving that on every panel open is the expensive way to learn nothing.
-    """
-    store = cache.get(key)
-    if not isinstance(store, dict):
-        store = {}
-        cache.set(key, store)
-    if ticker not in store:
-        store[ticker] = fetch(ticker)
-    return store[ticker]
+# Moved to sec_client so the copilot's get_sec_detail tool shares one memoization store
+# with this panel; re-exported because tests and prior readers referenced it here.
+_memoized = sec_client.memoized
 
 
 @router.get("/api/sec/{ticker}")

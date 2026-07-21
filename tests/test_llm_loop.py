@@ -34,7 +34,13 @@ class FakeSession:
         self.requests = []
 
     def post(self, url, headers=None, json=None, timeout=None):
-        self.requests.append(json)
+        # Snapshot the top-level keys at send time. The real requests lib serialises the
+        # body immediately, but run_tools reuses one payload dict within a round (mutating
+        # `model` to fail over) and rebuilds it across rounds, so recording the reference
+        # would make every entry show the *last* model/tools. A shallow copy captures the
+        # scalar keys (model) per call; `messages` intentionally stays a live reference so
+        # transcript-length assertions still read the final state.
+        self.requests.append(dict(json) if json is not None else None)
         if not self._responses:
             raise AssertionError("FakeSession ran out of scripted responses")
         return self._responses.pop(0)
@@ -212,3 +218,232 @@ def test_system_prompt_reaches_the_request(patched_session):
     sent = fake.requests[0]["messages"]
     assert sent[0]["role"] == "system"
     assert "Z-Line Copilot" in sent[0]["content"]
+
+
+# --- reliability fixes added 2026-07-20 -------------------------------------------------
+
+def test_the_final_round_withholds_tools_so_the_model_must_answer():
+    """Observed live: a question spent all six rounds calling tools, hit the bound, and
+    returned None -- surfacing as COPILOT ERROR after six metered requests were already
+    spent. Withholding the tools on the last round turns that request into an answer
+    instead of a seventh tool call, at no extra cost."""
+    import server.llm as llm_mod
+
+    # A model that would call a tool forever if allowed to.
+    responses = [_assistant_tool_call(f"c{i}", "t", "{}") for i in range(3)]
+    responses.append(_assistant_text("answering with what I have"))
+    fake = FakeSession(responses)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(llm_mod, "_session", fake)
+        mp.setenv("OPENROUTER_API_KEY", "test-key")
+        out = llm_mod.run_tools(
+            [{"role": "user", "content": "q"}],
+            [{"type": "function", "function": {"name": "t", "parameters": {}}}],
+            {"t": lambda: "tool output"},
+            max_rounds=4,
+        )
+
+    assert out == "answering with what I have", "a bounded loop must still produce an answer"
+    assert "tools" in fake.requests[0], "tools are offered on ordinary rounds"
+    assert "tools" not in fake.requests[-1], (
+        "the final round must withhold tools, or the model can ask for another call it "
+        "will never get to make"
+    )
+
+
+def test_a_connection_error_is_retried_once(monkeypatch):
+    """A dropped connection says nothing about whether the request was valid. Not retrying
+    turned a transient blip into a user-visible COPILOT ERROR."""
+    import requests as requests_mod
+
+    calls = {"n": 0}
+
+    class FlakySession:
+        requests = []
+
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise requests_mod.ConnectionError("connection reset")
+            return _assistant_text("recovered")
+
+    monkeypatch.setattr(llm, "_session", FlakySession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert out == "recovered"
+    assert calls["n"] == 2, "exactly one retry, not a retry storm"
+
+
+def test_a_retry_that_also_fails_gives_up(monkeypatch):
+    import requests as requests_mod
+
+    calls = {"n": 0}
+
+    class DeadSession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            raise requests_mod.ConnectionError("down")
+
+    monkeypatch.setattr(llm, "_session", DeadSession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert calls["n"] == 2, "one attempt plus one retry, then stop"
+
+
+def test_a_non_transport_error_is_not_retried(monkeypatch):
+    """A malformed request fails identically on a second attempt -- retrying just spends
+    another metered request to learn the same thing."""
+    calls = {"n": 0}
+
+    class BrokenSession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            raise TypeError("not JSON serialisable")
+
+    monkeypatch.setattr(llm, "_session", BrokenSession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert calls["n"] == 1, "a bug in the request is not retried"
+
+
+def test_a_retry_is_counted_against_the_daily_budget(monkeypatch):
+    """The retry is a real outbound request and must be counted, or the budget guard
+    silently under-counts exactly when the network is worst."""
+    import requests as requests_mod
+    from server import llm_budget
+
+    llm_budget.reset()
+    calls = {"n": 0}
+
+    class FlakySession:
+        def post(self, url, headers=None, json=None, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise requests_mod.Timeout("slow")
+            return _assistant_text("ok")
+
+    monkeypatch.setattr(llm, "_session", FlakySession())
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert llm_budget.used() == 2, "both the attempt and its retry are billable"
+    llm_budget.reset()
+
+
+def test_a_transient_upstream_502_is_retried_once(monkeypatch):
+    """Observed live twice in one test session: OpenRouter returns HTTP 200 carrying
+    {"error": {"code": 502, "message": "Upstream error from Nvidia: ResourceExhausted"}}
+    when the free-tier provider is momentarily out of capacity. It is transient and
+    unrelated to our request, but it surfaced as COPILOT ERROR."""
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 502, "message": "Upstream error: ResourceExhausted"}}),
+        _assistant_text("recovered"),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) == "recovered"
+    assert len(fake.requests) == 2
+
+
+def test_a_permanent_upstream_error_is_not_retried(monkeypatch):
+    """A bad model slug or malformed request fails identically on a second attempt."""
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 400, "message": "not a valid model"}}),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 1
+
+
+def test_a_repeated_upstream_502_gives_up_rather_than_recursing(monkeypatch):
+    fake = FakeSession([
+        FakeResponse({"error": {"code": 502, "message": "down"}}),
+        FakeResponse({"error": {"code": 502, "message": "still down"}}),
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 2, "exactly one retry, no recursion"
+
+
+# --- model failover added 2026-07-21 ----------------------------------------------------
+
+def _model_404():
+    """The shape a withdrawn ':free' slug takes: HTTP 404, not a 200-body error."""
+    return FakeResponse(
+        {"error": {"code": 404, "message": "This model is unavailable for free"}},
+        status_code=404,
+    )
+
+
+def test_a_withdrawn_model_fails_over_to_the_fallback(monkeypatch):
+    """The gap this closes: LLM_MODEL_FALLBACK was defined but unread, so a slug withdrawn
+    without notice meant a COPILOT ERROR until a human hand-edited config.py. A 404 now
+    retries the round on the fallback slug."""
+    from server import config
+
+    fake = FakeSession([_model_404(), _assistant_text("answered on the fallback")])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert out == "answered on the fallback"
+    assert len(fake.requests) == 2, "primary once, then the fallback"
+    assert fake.requests[0]["model"] == config.LLM_MODEL
+    assert fake.requests[1]["model"] == config.LLM_MODEL_FALLBACK
+
+
+def test_both_models_withdrawn_returns_none(monkeypatch):
+    """If even the fallback is gone there is nothing left to try -- degrade, do not loop."""
+    fake = FakeSession([_model_404(), _model_404()])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 2, "primary and fallback, then give up -- no third try"
+
+
+def test_the_fallback_sticks_for_the_rest_of_the_loop(monkeypatch):
+    """Once we have failed over, the dead primary must not be re-probed every round -- that
+    would spend a wasted 404 request per round. After the first failover, subsequent rounds
+    go straight to the fallback slug."""
+    from server import config
+
+    fake = FakeSession([
+        _model_404(),                                       # round 0: primary is gone
+        _assistant_tool_call("c1", "t", "{}"),              # round 0: fallback calls a tool
+        _assistant_text("done"),                            # round 1: fallback answers
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools(
+        [{"role": "user", "content": "q"}],
+        [{"type": "function", "function": {"name": "t", "parameters": {}}}],
+        {"t": lambda: "tool output"},
+    )
+    assert out == "done"
+    assert len(fake.requests) == 3
+    assert [r["model"] for r in fake.requests] == [
+        config.LLM_MODEL, config.LLM_MODEL_FALLBACK, config.LLM_MODEL_FALLBACK
+    ], "no second 404 probe of the withdrawn primary on the next round"
+
+
+def test_failover_is_disabled_when_no_fallback_is_configured(monkeypatch):
+    """LLM_MODEL_FALLBACK = "" means the operator opted out; a 404 then degrades to None
+    rather than retrying the same dead slug."""
+    monkeypatch.setattr(llm.config, "LLM_MODEL_FALLBACK", "")
+    fake = FakeSession([_model_404()])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 1, "no fallback configured -- exactly one attempt"
