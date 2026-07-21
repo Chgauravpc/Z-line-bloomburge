@@ -33,6 +33,7 @@
   <div class="TAB" onclick="gp('earn')">8&middot;EARN</div>
   <div class="TAB" onclick="gp('world')">9&middot;WORLD</div>
   <div class="TAB" onclick="gp('news')">10&middot;NEWS</div>
+  <div class="TAB ai-tab" onclick="gp('ai')">11&middot;AI &#9733;</div>
 </div>
 </div>
 
@@ -227,6 +228,25 @@
       <div class="news-list" id="news-list"></div>
     </div>
 
+    <div class="PANEL" id="panel-ai">
+      <div class="PTL">Z-LINE COPILOT <span class="sub">// AI analyst grounded in live terminal data &mdash; quotes, macro, SEC filings, FERC, news</span>
+        <span id="ai-newchat" class="ai-newchat" onclick="aiNewChat()">[ new chat ]</span>
+      </div>
+      <div class="ai-body">
+        <div class="ai-thread" id="ai-thread">
+          <div class="ai-empty" id="ai-empty">
+            <div class="ai-empty-h">Ask about anything the terminal tracks. For example:</div>
+            <div class="ai-chips" id="ai-chips"></div>
+          </div>
+        </div>
+        <div class="ai-composer">
+          <textarea id="ai-input" class="ai-input" rows="2" spellcheck="false"
+            placeholder="Ask the copilot...  (Enter to send, Shift+Enter for a new line)"></textarea>
+          <button id="ai-send" class="ai-send" onclick="aiSend()">SEND</button>
+        </div>
+      </div>
+    </div>
+
   </div>
 
   <div class="SIDEBAR">
@@ -260,20 +280,11 @@
   <button onclick="gp('world')">F8 WORLD</button>
   <button onclick="ldemo()">F9 DEMO</button>
   <button onclick="gp('news')">F10 NEWS</button>
-  <!-- The copilot had no entry point anywhere in the UI: no button, no menu, and it was
-       missing from the command-bar placeholder too, so the only way to reach the most
-       expensive feature here was to already know the `AI ` prefix existed. This primes
-       the command line rather than opening a separate input, so there is one place
-       questions get typed and the prefix is taught by showing it. -->
+  <!-- Opens the dedicated AI tab and focuses its composer. The command-bar `AI <question>`
+       prefix still works and routes into the same tab, so there is one conversation surface
+       reachable two ways: this button / F11, or typing `AI `. -->
   <button onclick="startAI()" id="fk-ai">F11 AI &#9733;</button>
 </div>
-</div>
-
-<div id = "copilot-panel">
-  <div id = "copilot-hdr"> Z-LINE COPILOT 
-    <span onclick ="hideCopilot()" style= "cursor:pointer;float:right">[x]</span>
-  </div>
-  <div id= "copilot-body"></div>
 </div>
 
 <style>
@@ -519,17 +530,44 @@
   #zt-root .macro-grid{grid-template-columns:1fr 1fr;}
 }
 
-/* Anchored to the TOP. It used to sit at bottom:70px, directly above the command bar,
-   which put the answer in the one region the user's eyes had just left and let a long
-   reply run off the bottom of a short window. Top-anchored, the answer lands in the
-   reading position and grows downward into empty space. */
-#copilot-panel{display:none; position:fixed; top:12px; left:12px; right:12px; max-height: 40vh;
-background: #000; border: 1px solid #ff8c00;
-box-shadow: 0 4px 18px rgba(0,0,0,.85);
-z-index:50; font-family: 'Courier New', monospace;}
-#copilot-panel.show{display:block;}
-#copilot-hdr{color:#ffff00; font-weight: bold; font-size: 12px; padding: 6px 9px; border-bottom:1px solid #221500}
-#copilot-body{color: #ff8c00; font-size: 12px; padding: 8px 10px; white-space: pre-wrap; overflow-y:auto; max-height: calc(40vh - 34px);}
+/* The AI tab. Replaced a top-anchored pop-over overlay: a conversation needs a persistent
+   surface with room to scroll, and the overlay rendered answers as raw textContent, so the
+   model's markdown tables came out as literal pipes. The tab renders markdown (safely -- see
+   mdToHtml in the script) and keeps the whole exchange visible. Fixed-height body mirrors the
+   MSG panel so the composer stays pinned while the thread scrolls. */
+#zt-root .ai-tab{color:var(--yellow);}
+#zt-root .ai-newchat{float:right;color:var(--cyan);cursor:pointer;font-size:10.5px;font-weight:normal;}
+#zt-root .ai-body{display:flex;flex-direction:column;height:460px;}
+#zt-root .ai-thread{flex:1;overflow-y:auto;padding:4px 2px;display:flex;flex-direction:column;gap:10px;}
+#zt-root .ai-turn{max-width:840px;font-size:12px;line-height:1.5;padding:7px 11px;border:1px solid #402a00;}
+#zt-root .ai-turn.user{align-self:flex-end;color:var(--cyan);border-color:#06485a;background:#02141a;white-space:pre-wrap;}
+#zt-root .ai-turn.assistant{align-self:flex-start;color:var(--amber);background:#0a0600;}
+#zt-root .ai-turn.thinking{color:#7a5200;font-style:italic;}
+#zt-root .ai-role{font-size:9px;letter-spacing:1px;opacity:.55;margin-bottom:3px;}
+/* Markdown output. Everything here is styling for tags produced by mdToHtml from escaped
+   text -- no raw model HTML ever reaches the DOM. */
+#zt-root .ai-turn h1,#zt-root .ai-turn h2,#zt-root .ai-turn h3{color:var(--yellow);font-size:12.5px;margin:9px 0 4px;}
+#zt-root .ai-turn p{margin:5px 0;}
+#zt-root .ai-turn ul,#zt-root .ai-turn ol{margin:5px 0 5px 18px;}
+#zt-root .ai-turn code{background:#1a1200;padding:0 3px;color:var(--green);}
+#zt-root .ai-turn pre{background:#0a0800;border:1px solid #221500;padding:6px 8px;overflow-x:auto;margin:6px 0;}
+#zt-root .ai-turn pre code{background:none;padding:0;}
+#zt-root .ai-turn a{color:var(--cyan);}
+#zt-root .ai-turn .tbl-scroll{overflow-x:auto;margin:6px 0;}
+#zt-root .ai-turn table{border-collapse:collapse;font-size:11px;}
+#zt-root .ai-turn th,#zt-root .ai-turn td{border:1px solid #402a00;padding:2px 7px;text-align:left;}
+#zt-root .ai-turn th{color:var(--yellow);}
+#zt-root .ai-composer{display:flex;gap:6px;padding-top:8px;border-top:1px solid #402a00;}
+#zt-root .ai-input{flex:1;background:#050300;border:1px solid var(--amber);color:var(--amber);font-family:'Courier New',monospace;font-size:12px;padding:6px 8px;resize:none;}
+#zt-root .ai-input::placeholder{color:#7a5200;}
+#zt-root .ai-send{background:#0a0a0a;border:1px solid var(--yellow);color:var(--yellow);font-family:'Courier New',monospace;font-size:11px;font-weight:bold;padding:0 16px;cursor:pointer;}
+#zt-root .ai-send:hover{background:#2a2200;}
+#zt-root .ai-send:disabled{opacity:.4;cursor:default;}
+#zt-root .ai-empty{color:#7a5200;padding:12px 4px;}
+#zt-root .ai-empty-h{margin-bottom:9px;}
+#zt-root .ai-chips{display:flex;flex-wrap:wrap;gap:6px;}
+#zt-root .ai-chip{border:1px solid #402a00;color:var(--amber);padding:5px 9px;cursor:pointer;font-size:11px;text-align:left;}
+#zt-root .ai-chip:hover{background:#221500;color:var(--yellow);}
 
 </style>
 
@@ -778,11 +816,12 @@ function renderAlertsSB(){
 }
 
 function gp(name) {
-  ['uni','det','feed','risk','heat','msg','econ','earn','world','news']
+  ['uni','det','feed','risk','heat','msg','econ','earn','world','news','ai']
     .forEach(p => { document.getElementById('panel-' + p).classList.toggle('on', p === name); });
   const tabs = document.querySelectorAll('#zt-root .TABS .TAB');
-  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8, news:9 };
+  const idx = { uni:0, det:1, feed:2, risk:3, heat:4, msg:5, econ:6, earn:7, world:8, news:9, ai:10 };
   tabs.forEach((t, i) => t.classList.toggle('on', i === idx[name]));
+  if (name === 'ai') aiOnOpen();
   if (name === 'feed') rf();
   if (name === 'heat') setTimeout(rhm, 60);
   if (name === 'risk') rpx();
@@ -1576,50 +1615,186 @@ function showCmdErr(msg){
   showCmdErr._t = setTimeout(function(){ el.classList.remove('show'); }, 3000);
 }
 
-function showCopilotPanel(text){
-  document.getElementById("copilot-body").textContent = text; 
-  document.getElementById('copilot-panel').classList.add("show");
-  // Nothing in the reply will be interpreted as HTML. 
+// --- AI tab: multi-turn conversation over /api/copilot -------------------------------------
+// The running conversation. Sent back (trimmed) so a follow-up like "and its gas capacity?"
+// resolves against what was already discussed. The server re-caps this as a backstop.
+var AI_HISTORY = [];
+var AI_MAX_TURNS = 10;   // send at most the last 10 exchanges (20 messages)
+var AI_EXAMPLES = [
+  "Who owns Duke Energy? Separate real corporate parents from institutional holders and individuals.",
+  "Which 5 companies have the most natural gas generation capacity in the FERC data?",
+  "Show me the most recent Form 4 insider transactions for NVDA.",
+  "What did NVDA's latest 10-K say about data center demand?",
+  "What is the 2s10s spread and where is the Treasury yield curve right now?"
+];
+
+function aiThread(){ return document.getElementById('ai-thread'); }
+
+// --- safe markdown -> HTML -----------------------------------------------------------------
+// The overlay this replaced rendered answers as textContent precisely to avoid injecting the
+// model's HTML. This restores markdown (tables, bold, code) WITHOUT that risk: the whole
+// string is HTML-escaped FIRST, then only a fixed whitelist of markdown constructs is turned
+// into tags. No raw model text ever reaches innerHTML, and links are limited to http(s).
+function aiEscape(s){
+  return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
-function hideCopilot(){
-  document.getElementById("copilot-panel").classList.remove("show");
+function aiInline(s){                       // s is already escaped
+  s = s.replace(/`([^`]+)`/g, function(_,c){ return '<code>'+c+'</code>'; });
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+        '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  return s;
+}
+function aiSplitRow(line){
+  return line.trim().replace(/^\|/,'').replace(/\|$/,'').split('|')
+    .map(function(c){ return c.trim(); });
+}
+function mdToHtml(md){
+  var lines = aiEscape(md).split('\n');
+  var out = [], i = 0;
+  var isSep = function(l){ return l.indexOf('|')>=0 && l.indexOf('-')>=0 && /^[\s:|-]+$/.test(l.trim()); };
+  var isSpecial = function(l){
+    return /^\s*```/.test(l) || /^\s*#{1,6}\s+/.test(l) || /^\s*[-*]\s+/.test(l) ||
+           /^\s*\d+\.\s+/.test(l);
+  };
+  while(i < lines.length){
+    var line = lines[i];
+    if(/^\s*```/.test(line)){                              // fenced code
+      var code = []; i++;
+      while(i < lines.length && !/^\s*```/.test(lines[i])){ code.push(lines[i]); i++; }
+      i++;
+      out.push('<pre><code>'+code.join('\n')+'</code></pre>'); continue;
+    }
+    if(line.indexOf('|')>=0 && i+1 < lines.length && isSep(lines[i+1])){   // table
+      var header = aiSplitRow(line); i += 2; var rows = [];
+      while(i < lines.length && lines[i].indexOf('|')>=0 && lines[i].trim()!==''){
+        rows.push(aiSplitRow(lines[i])); i++;
+      }
+      out.push('<div class="tbl-scroll"><table><thead><tr>'+
+        header.map(function(c){ return '<th>'+aiInline(c)+'</th>'; }).join('')+
+        '</tr></thead><tbody>'+
+        rows.map(function(r){ return '<tr>'+r.map(function(c){ return '<td>'+aiInline(c)+'</td>'; }).join('')+'</tr>'; }).join('')+
+        '</tbody></table></div>'); continue;
+    }
+    var h = line.match(/^\s*(#{1,6})\s+(.*)$/);            // heading
+    if(h){ var lv = Math.min(h[1].length,3); out.push('<h'+lv+'>'+aiInline(h[2])+'</h'+lv+'>'); i++; continue; }
+    if(/^\s*[-*]\s+/.test(line)){                          // unordered list
+      var ul = [];
+      while(i < lines.length && /^\s*[-*]\s+/.test(lines[i])){
+        ul.push('<li>'+aiInline(lines[i].replace(/^\s*[-*]\s+/,''))+'</li>'); i++;
+      }
+      out.push('<ul>'+ul.join('')+'</ul>'); continue;
+    }
+    if(/^\s*\d+\.\s+/.test(line)){                         // ordered list
+      var ol = [];
+      while(i < lines.length && /^\s*\d+\.\s+/.test(lines[i])){
+        ol.push('<li>'+aiInline(lines[i].replace(/^\s*\d+\.\s+/,''))+'</li>'); i++;
+      }
+      out.push('<ol>'+ol.join('')+'</ol>'); continue;
+    }
+    if(line.trim()===''){ i++; continue; }                // blank
+    var para = [];                                        // paragraph
+    while(i < lines.length && lines[i].trim()!=='' && !isSpecial(lines[i]) &&
+          !(lines[i].indexOf('|')>=0 && i+1<lines.length && isSep(lines[i+1]))){
+      para.push(lines[i]); i++;
+    }
+    out.push('<p>'+para.map(aiInline).join('<br>')+'</p>');
+  }
+  return out.join('');
 }
 
-// Primes the command line with the prefix and puts the caret after it, so the user types
-// only the question. Teaches `AI ` by demonstration -- after using the button once, the
-// prefix is visible in the bar they already type everything else into.
-function startAI(){
-  var el = document.getElementById('cmdin');
-  if(!el) return;
-  el.value = 'AI ';
-  el.focus();
-  el.setSelectionRange(el.value.length, el.value.length);
-}
-
-  window.startAI = startAI;
-  window.hideCopilot = hideCopilot;
-  document.addEventListener('keydown', function(e){
-    if(e.key === 'Escape') hideCopilot();
-    // F11 would otherwise toggle browser fullscreen, which is why it has to be claimed
-    // explicitly -- the other F-keys in that bar are labels, not bindings.
-    if(e.key === 'F11'){ e.preventDefault(); startAI(); }
+function aiRenderChips(){
+  var box = document.getElementById('ai-chips');
+  if(!box) return;
+  box.textContent = '';
+  AI_EXAMPLES.forEach(function(q){
+    var c = document.createElement('div');
+    c.className = 'ai-chip'; c.textContent = q;
+    c.addEventListener('click', function(){ askCopilot(q); });
+    box.appendChild(c);
   });
+}
+function aiOnOpen(){
+  if(!AI_HISTORY.length) aiRenderChips();
+  var input = document.getElementById('ai-input');
+  if(input) input.focus();
+}
+function aiNewChat(){
+  AI_HISTORY = [];
+  aiThread().innerHTML =
+    '<div class="ai-empty" id="ai-empty"><div class="ai-empty-h">Ask about anything the '+
+    'terminal tracks. For example:</div><div class="ai-chips" id="ai-chips"></div></div>';
+  aiRenderChips();
+}
+function aiAddTurn(role, html, cls){
+  var empty = document.getElementById('ai-empty');
+  if(empty) empty.remove();
+  var div = document.createElement('div');
+  div.className = 'ai-turn ' + role + (cls ? ' '+cls : '');
+  div.innerHTML = '<div class="ai-role">'+(role==='user'?'YOU':'COPILOT')+
+                  '</div><div class="ai-turn-body">'+html+'</div>';
+  aiThread().appendChild(div);
+  aiThread().scrollTop = aiThread().scrollHeight;
+  return div;
+}
+function aiSend(){
+  var input = document.getElementById('ai-input');
+  if(input){ var q = input.value.trim(); input.value=''; askCopilot(q); }
+}
+
+// Opens the AI tab and focuses the composer. Reached by the F11 / AI button and by typing
+// `AI <question>` in the command bar, which routes into askCopilot below.
+function startAI(){ gp('ai'); var i = document.getElementById('ai-input'); if(i) i.focus(); }
 
 async function askCopilot(question){
-  if(!question){ showCmdErr("USAGE: AI <your question>"); return;}
-  showCopilotPanel("THINKING...");
+  question = (question||'').trim();
+  if(!question) return;
+  gp('ai');
+  aiAddTurn('user', aiEscape(question));         // .user is pre-wrap, so newlines survive
+  AI_HISTORY.push({role:'user', content: question});
+  var pending = aiAddTurn('assistant', 'THINKING...', 'thinking');
+  var send = document.getElementById('ai-send'); if(send) send.disabled = true;
   try{
-    const res = await fetch('/api/copilot', {
-      method: "POST",
-      headers: {"Content-Type" : "application/json"},
-      body: JSON.stringify({question: question})
+    // Send prior turns only -- the server appends `question` itself, so including it here
+    // would duplicate it. Trim to the last AI_MAX_TURNS exchanges.
+    var prior = AI_HISTORY.slice(0, -1).slice(-AI_MAX_TURNS * 2);
+    var res = await fetch('/api/copilot', {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({question: question, history: prior})
     });
-    const data = await res.json();
-    showCopilotPanel(data.answer);
+    var data = await res.json();
+    var answer = data.answer || '';
+    pending.classList.remove('thinking');
+    pending.querySelector('.ai-turn-body').innerHTML = mdToHtml(answer);
+    AI_HISTORY.push({role:'assistant', content: answer});
   } catch(err){
-    showCopilotPanel('COPILOT ERROR:' + err.message)
+    pending.classList.remove('thinking');
+    pending.querySelector('.ai-turn-body').textContent = 'COPILOT ERROR: ' + err.message;
+  } finally {
+    if(send) send.disabled = false;
+    aiThread().scrollTop = aiThread().scrollHeight;
+    var input = document.getElementById('ai-input'); if(input) input.focus();
   }
 }
+
+window.startAI = startAI;
+window.aiSend = aiSend;
+window.aiNewChat = aiNewChat;
+document.addEventListener('keydown', function(e){
+  // F11 would otherwise toggle browser fullscreen, so it is claimed explicitly. The other
+  // F-keys in that bar are labels, not bindings.
+  if(e.key === 'F11'){ e.preventDefault(); startAI(); }
+});
+// Enter sends; Shift+Enter inserts a newline. Attached once at load -- the textarea is in the
+// initial DOM.
+(function(){
+  var input = document.getElementById('ai-input');
+  if(input) input.addEventListener('keydown', function(e){
+    if(e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); aiSend(); }
+  });
+})();
 function squarify(items, x, y, w, h, tot) {
   if (!items.length) return [];
   const rects = []; let rem = [...items], cx = x, cy = y, cw = w, ch = h;

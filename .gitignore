@@ -20,6 +20,10 @@ zlcg.db
 ferc.db
 ferc.db-wal
 ferc.db-shm
+# RAG embedding cache + its WAL/shm siblings. Rebuildable from docs + SEC, so never committed.
+rag.db
+rag.db-wal
+rag.db-shm
 
 # Local editor / agent state
 .claude/settings.local.json

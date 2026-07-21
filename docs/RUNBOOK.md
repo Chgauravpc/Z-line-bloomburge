@@ -29,6 +29,7 @@ and `.env.*` are gitignored.
 |---|---|---|
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
+| `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` is not advertised. |
 | `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
 
 ```bash
@@ -177,9 +178,15 @@ auditing what the copilot actually did.
 
 ### 4.2c Copilot answers a question about the system with the wrong doc section
 
-`search_docs` is keyword-based term-frequency over `docs/*.md` (79 sections), not semantic
-search, and **the model reformulates the user's question before searching**. Both facts
-matter when an answer looks confidently wrong.
+**With an `EMBEDDINGS_API_KEY` set, `search_docs` is semantic** (cosine over embeddings via
+`rag_index`), which is the direct fix for this failure — meaning-based retrieval does not
+reward a terse section that merely repeats the query's words. This entry describes the
+**keyword fallback** the copilot uses when embeddings are unavailable; if you are seeing it,
+confirming the key is set is the first move.
+
+`docs_index` (the fallback) is keyword term-frequency over `docs/*.md` (79 sections), not
+semantic search, and **the model reformulates the user's question before searching**. Both
+facts matter when an answer looks confidently wrong.
 
 Observed 2026-07-20 on a question about partial regulatory coverage: the copilot answered
 from §4.3 below — a troubleshooting entry about the feature being misconfigured — when the
@@ -200,9 +207,12 @@ the sections returned. Without it this is guesswork.
 **Mitigations in place:** the system prompt's ground rules explicitly outrank `search_docs`,
 and say a troubleshooting section is not an answer to a coverage question.
 
-**If it recurs:** the fix is better scoring in `server/docs_index.py` (the length
-normalisation is the lever), or a more distinctive heading on the section being missed —
-not a vector database, for the reasons in that module's docstring.
+**If it recurs on the keyword fallback:** set `EMBEDDINGS_API_KEY` to switch to semantic
+retrieval; failing that, better scoring in `server/docs_index.py` (the length normalisation
+is the lever) or a more distinctive heading on the section being missed. `rag.db` is a
+rebuildable cache — deleting it and restarting re-embeds the corpus, which is the fix if a
+doc edit is not reflected in answers (embeddings re-embed only changed sections on restart,
+so this is rarely needed).
 
 ### 4.3 FERC panel empty for every ticker
 1. `FERC_ENABLED` is `False` in `config.py` (§1).

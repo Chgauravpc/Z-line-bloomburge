@@ -18,8 +18,8 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from server import (
-    config, docs_index, ferc_sql, ferc_store, llm, llm_budget, sec_client, stream_client,
-    yf_client,
+    config, embeddings, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
+    stream_client, yf_client,
 )
 from server.routers import news as news_router
 from server.cache import cache
@@ -60,7 +60,10 @@ DATA_CAVEATS = (
     "- Generation capacity in FERC data is the filer's attributed ownership share, not plant "
     "nameplate capacity.\n"
     "- Quote data can be stale when the market is closed. If figures look unchanged, say the "
-    "market may be closed rather than reporting a flat tape as news.\n\n"
+    "market may be closed rather than reporting a flat tape as news.\n"
+    "- search_filings returns a company's OWN as-filed words from its 10-K/10-Q. Quote them "
+    "as the company's statement, not as verified fact -- filings are self-authored and often "
+    "promotional or dated. Attribute ('NVDA's 10-K says...'), never endorse.\n\n"
     "THESE GROUND RULES OUTRANK search_docs. Documentation search is keyword-based and can "
     "return a section that is merely similar rather than the one that answers the question "
     "-- in particular, a troubleshooting section about a feature being misconfigured is NOT "
@@ -117,8 +120,17 @@ def _build_system_prompt() -> str:
 SYSTEM_PROMPT = SYSTEM_PROMPT_BASE
 
 
+class Turn(BaseModel):
+    role: str
+    content: str
+
+
 class AskBody(BaseModel):
     question: str
+    # Prior conversation, for the AI tab's multi-turn context. Optional and defaulted, so the
+    # command bar and any single-question caller keep working unchanged. Roles other than
+    # user/assistant and empty content are dropped in ask() before they reach the model.
+    history: list[Turn] = []
 
 
 def get_quote(ticker: str) -> str:
@@ -432,8 +444,7 @@ def search_docs(query: str) -> str:
     refreshes, what the database schema means, known limitations and failure modes, and
     why things are built the way they are. Call this for questions about the terminal
     itself rather than about markets."""
-    results = docs_index.search(query, limit=config.DOCS_TOOL_MAX_SECTIONS,
-                                max_chars=config.DOCS_TOOL_MAX_CHARS)
+    results = rag_index.search(query, kind="doc", top_k=config.DOCS_TOOL_MAX_SECTIONS)
     # Logged like ferc_sql logs its statements, and for the same reason: the model
     # reformulates the user's question before searching, and without the actual query a
     # wrong answer is undiagnosable. This is not hypothetical -- "why do SOME utilities
@@ -476,6 +487,31 @@ def query_ferc_sql(sql: str) -> str:
     if not rows:
         return "query returned no rows"
     return str({"rowCount": len(rows), "rows": rows})
+
+
+def search_filings(ticker: str, query: str) -> str:
+    """Search the text of a company's recent SEC filings (its latest 10-K and 10-Q) for what
+    it disclosed about a topic, e.g. 'data center demand', 'supply chain risk', 'stock
+    buybacks'. Returns the most relevant passages with a citation to the form and filing date.
+    Call this for questions about what a company SAID in its filings, its risk factors,
+    strategy, or management discussion -- not for headline numbers, which get_quote and
+    get_sec_detail already return."""
+    rows = rag_index.ensure_ticker_filings(ticker)
+    if not rows:
+        # No embeddings key, or the company files nothing parseable. Say which is likelier
+        # rather than implying the filing does not exist.
+        return (f"no searchable filing text for {ticker.upper()} -- either its 10-K/10-Q "
+                "could not be retrieved, or filing-text search is not configured on this "
+                "deployment")
+    results = rag_index.search(query, kind="sec", ticker=ticker, top_k=config.RAG_TOP_K)
+    if not results:
+        return (f"nothing in {ticker.upper()}'s recent filings matches that -- try different "
+                "wording, or the topic may not be discussed")
+    return str({
+        "passages": results,
+        "note": "these are the company's own as-filed words; cite the source and quote, "
+                "do not endorse. e.g. (NVDA 10-K 2025-02-21)",
+    })
 
 
 # Hand-written JSON schemas. The previous Anthropic implementation derived these from the
@@ -695,8 +731,42 @@ FERC_TOOL_SCHEMAS = [
     },
 ]
 
+# Filing-text search has no keyword fallback (unlike search_docs), so it is advertised only
+# when it can actually run: SEC on, and an embeddings key present at startup. Gating on
+# embeddings.available() keeps a keyless deployment from offering a tool that can only refuse.
+SEC_FILING_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_filings",
+            "description": (
+                "Search the text of a company's recent SEC filings (its latest 10-K and "
+                "10-Q) for what it disclosed about a topic, e.g. 'data center demand', "
+                "'supply chain risk', 'stock buybacks'. Returns the most relevant passages "
+                "with a citation to the form and filing date. Call this for questions about "
+                "what a company SAID in its filings, its risk factors, strategy, or "
+                "management discussion -- not for headline numbers, which get_quote and "
+                "get_sec_detail already return."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. NVDA"},
+                    "query": {"type": "string",
+                              "description": "The topic to search the filings for"},
+                },
+                "required": ["ticker", "query"],
+            },
+        },
+    },
+]
+
+_FILINGS_TOOL_ENABLED = config.SEC_ENABLED and embeddings.available()
+
 if config.FERC_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + FERC_TOOL_SCHEMAS
+if _FILINGS_TOOL_ENABLED:
+    TOOL_SCHEMAS = TOOL_SCHEMAS + SEC_FILING_TOOL_SCHEMAS
 
 TOOL_FNS = {
     "get_quote": get_quote,
@@ -711,6 +781,8 @@ TOOL_FNS = {
 if config.FERC_ENABLED:
     TOOL_FNS["get_ferc_overview"] = get_ferc_overview
     TOOL_FNS["query_ferc_sql"] = query_ferc_sql
+if _FILINGS_TOOL_ENABLED:
+    TOOL_FNS["search_filings"] = search_filings
 
 
 @router.post("/api/copilot")
@@ -732,9 +804,17 @@ def ask(body: AskBody):
                           f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
                           "Resets at midnight UTC, or add OpenRouter credit to raise it."}
 
-    # System prompt as a message, not a kwarg -- see the note in server/llm.py.
+    # System prompt as a message, not a kwarg -- see the note in server/llm.py. Prior turns
+    # (if any) sit between the system prompt and the new question so a follow-up like "and its
+    # gas capacity?" resolves against what was already discussed. Only user/assistant turns
+    # with content survive -- a client cannot inject a second system message or a tool role --
+    # and the transcript is capped as a backstop to the frontend's own trimming.
+    prior = [{"role": t.role, "content": t.content} for t in body.history
+             if t.role in ("user", "assistant") and t.content]
+    prior = prior[-config.COPILOT_HISTORY_MAX_MSGS:]
     messages = [
         {"role": "system", "content": _build_system_prompt()},
+        *prior,
         {"role": "user", "content": body.question},
     ]
 

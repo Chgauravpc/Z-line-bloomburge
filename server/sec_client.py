@@ -549,6 +549,58 @@ def _accn_dir(cik: str, accn: str) -> str:
     return f"{_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}"
 
 
+# --- filing full text, for the copilot's RAG layer (server/rag_index.py) --------------------
+
+# _text (below) collapses every tag to a space, which is right for a small fragment but
+# destroys paragraph structure -- and rag_index chunks on blank lines. These preserve block
+# boundaries: script/style content is dropped, block-close tags and <br> become blank lines,
+# then the remaining inline tags collapse to spaces.
+_SCRIPT_RE = re.compile(r"(?is)<(script|style)[^>]*>.*?</\1>")
+_BLOCK_RE = re.compile(r"(?i)</(p|div|h[1-6]|li|tr|table|section|article|header|footer)>|<br\s*/?>")
+_WS_LINE_RE = re.compile(r"[ \t]+")
+_BLANKS_RE = re.compile(r"\n{3,}")
+
+
+def _filing_to_text(html: str) -> str:
+    """Block-aware HTML -> plain text for embedding. Keeps paragraph breaks so rag_index can
+    split a filing on them; collapses inline whitespace so a vector is not dominated by the
+    layout of the original document."""
+    html = _SCRIPT_RE.sub(" ", html)
+    html = _BLOCK_RE.sub("\n\n", html)
+    text = unescape(_TAG_RE.sub(" ", html)).replace("\xa0", " ")
+    lines = [_WS_LINE_RE.sub(" ", ln).strip() for ln in text.split("\n")]
+    return _BLANKS_RE.sub("\n\n", "\n".join(lines)).strip()
+
+
+def rag_filing_docs(ticker: str, forms) -> list[dict]:
+    """The newest filing of each requested form (e.g. 10-K, 10-Q) as
+    [{accession, form, filed, cik, doc}], for rag_index to fetch and embed. Reuses the same
+    keyForms map the detail panel uses, so RAG and the UI point at the same filing. Empty when
+    the company has no CIK or none of those forms."""
+    cik = _cik(ticker)
+    if not cik:
+        return []
+    key_forms = _submissions_for(ticker).get("keyForms") or {}
+    out = []
+    for form in forms:
+        row = key_forms.get(form)
+        if row and row.get("primaryDocument"):
+            out.append({"accession": row["accn"], "form": row["form"],
+                        "filed": row["filingDate"], "cik": cik,
+                        "doc": row["primaryDocument"]})
+    return out
+
+
+def rag_filing_text(doc: dict) -> str:
+    """Fetch one filing's primary document and return it as plain text. `doc` is a row from
+    rag_filing_docs. Empty string on any fetch failure -- rag_index treats that as 'nothing to
+    embed for this filing' rather than an error."""
+    html = _get(_archive_url(doc["cik"], doc["accession"], doc["doc"]), json=False)
+    if not html:
+        return ""
+    return _filing_to_text(html)
+
+
 # --- segment revenue (as-filed, from the rendered statements) -------------------------------
 
 # companyfacts is dimensionless -- every datapoint is start/end/val/accn/fy/fp/form/filed/frame

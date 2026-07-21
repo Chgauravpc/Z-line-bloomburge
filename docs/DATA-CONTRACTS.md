@@ -408,3 +408,32 @@ client remaps to `0000034088`. Logged at INFO on every startup.
 
 Foreign private issuers (Emera, Fortis, National Grid) file 40-F/20-F, which this overlay
 does **not** parse. Those tickers are excluded from the universe for that reason.
+
+### 6.1 Filing text as a RAG corpus
+
+`search_filings` embeds the **text** of a company's latest 10-K and 10-Q (`SEC_RAG_FORMS`)
+so the copilot can answer what a filer *said*, not just its numbers. The primary document is
+fetched on demand the first time a ticker is asked about, converted to plain text
+(`sec_client._filing_to_text`, block-aware so paragraphs survive), chunked to
+`RAG_CHUNK_CHARS`, embedded, and cached in `rag.db` keyed by accession number — so a new
+filing adds chunks without duplicating old ones, and `SEC_RAG_MAX_CHUNKS_PER_TICKER` caps how
+much one company can inject.
+
+**Contract for consumers:** this text is the issuer's **own as-filed words** — self-authored,
+often promotional, and as old as the filing. The system prompt requires the copilot to
+attribute ("NVDA's 10-K says…"), never to endorse. Treat a retrieved passage as a quotation,
+not a verified fact.
+
+## 7. Embeddings (RAG retrieval)
+
+`search_docs` and `search_filings` retrieve by cosine similarity over embeddings, provider
+**OpenAI-compatible** (`config.EMBEDDINGS_API_URL`, model `text-embedding-3-small`), keyed by
+`EMBEDDINGS_API_KEY` (or `OPENAI_API_KEY`), read at call time. Vectors are cached in `rag.db`
+with the model id per row, so changing the model invalidates old vectors cleanly.
+
+**Degrade contract:** no key → `search_docs` falls back to `docs_index` keyword search and
+`search_filings` is not advertised. The copilot never hard-fails on a missing embeddings key;
+it loses semantic matching, not the tool. This mirrors every other subsystem's
+"missing key disables the feature, not the terminal" rule. Embeddings bill a different
+provider than OpenRouter, so they are **not** counted against the copilot's daily request
+budget.

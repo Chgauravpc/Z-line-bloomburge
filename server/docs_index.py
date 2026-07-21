@@ -79,7 +79,12 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _load() -> list[dict]:
-    """Parse docs/*.md into flat sections. Returns [] if docs/ is missing."""
+    """Parse docs/*.md into flat sections. Returns [] if docs/ is missing.
+
+    Deliberately .md only: the section split relies on ## / ### headings, and the one flat
+    .txt reference in docs/ has none, so it would land as a single huge section that dominates
+    term-frequency scoring. That file is instead chunked into the embeddings corpus (see
+    rag_index._txt_chunks), where semantic search handles a flat reference well."""
     out: list[dict] = []
     if not DOCS_DIR.is_dir():
         log.warning("docs directory not found at %s", DOCS_DIR)

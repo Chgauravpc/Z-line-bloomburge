@@ -395,6 +395,10 @@ LLM_TIMEOUT_SEC = (10, 60)                # (connect, read) -- a tool round-trip
 LLM_MAX_TOOL_ROUNDS = 6                   # bounds the agent loop; see llm.run_tools
 LLM_APP_URL = "https://github.com/zlinecapital/zlcg"   # OpenRouter HTTP-Referer header
 LLM_APP_TITLE = "ZLCG Terminal"                        # OpenRouter X-Title header
+# Server-side backstop on how many prior conversation messages the AI tab may replay for
+# multi-turn context. The frontend trims already; this caps a hand-crafted request so a
+# client cannot grow one prompt unbounded. 20 messages ~= the last 10 Q&A exchanges.
+COPILOT_HISTORY_MAX_MSGS = 20
 
 # Daily request ceiling, enforced by server/llm_budget.py. This is OUR OWN count of
 # outbound attempts, not something OpenRouter reports -- they publish no remaining-quota
@@ -451,6 +455,40 @@ FERC_SQL_TIMEOUT_SEC = 3.0
 # subsequent round of the agent loop.
 DOCS_TOOL_MAX_SECTIONS = 3
 DOCS_TOOL_MAX_CHARS = 1200
+
+# --- RAG / embeddings (server/embeddings.py, rag_store.py, rag_index.py) -----------------
+# Semantic retrieval over the doc corpus (docs/*) and, on demand, SEC filing text. This is
+# an OVERLAY on the keyword search above, not a replacement: when EMBEDDINGS_ENABLED is off
+# or no key is present, rag_index.search falls back to docs_index.search, so the copilot
+# degrades to keyword matching rather than losing the tool. Same in-band-degrade contract
+# the rest of the system keeps.
+#
+# The key is NOT pinned here (same rule as OPENROUTER_API_KEY): embeddings.key() reads
+# EMBEDDINGS_API_KEY, falling back to OPENAI_API_KEY, at call time. OpenRouter has no
+# first-class embeddings endpoint, so this points at OpenAI directly. The endpoint is
+# OpenAI-compatible, so any drop-in (a self-hosted gateway) works by moving EMBEDDINGS_API_URL.
+EMBEDDINGS_ENABLED = True
+EMBEDDINGS_API_URL = "https://api.openai.com/v1/embeddings"
+# text-embedding-3-small: 1536-d, cheap (~$0.02 / 1M tokens). The model id is stored on every
+# cached row (rag_store.chunk.model), so changing this value invalidates old vectors cleanly
+# -- they are ignored on read and re-embedded on the next build rather than mixed with new.
+EMBEDDINGS_MODEL = "text-embedding-3-small"
+# OpenAI's /embeddings accepts many inputs per call; batch the corpus to stay well under the
+# request-size limit while keeping the number of round-trips small.
+EMBEDDINGS_BATCH = 96
+RAG_TOP_K = 3                  # sections returned per search; matches DOCS_TOOL_MAX_SECTIONS
+RAG_CHUNK_CHARS = 1500         # target size of a SEC filing chunk, split on paragraph breaks
+# Cosine floor below which a match is treated as no match. text-embedding-3-small puts
+# unrelated text around 0.1-0.25 and genuinely related text at 0.35+, so this filters noise
+# and lets search return "nothing found" rather than the least-irrelevant section. Keyword
+# fallback has this behaviour for free (a zero term-hit scores out); this restores it here.
+RAG_MIN_SCORE = 0.28
+# Cap the number of chunks one company's filings may contribute. A 10-K runs to hundreds of
+# pages; without a cap a single ticker could dominate rag.db and the model's context.
+SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
+# Which filing forms get embedded for search_filings. The narrative disclosure lives in the
+# annual/quarterly reports; 8-Ks and ownership forms are handled by other tools.
+SEC_RAG_FORMS = ("10-K", "10-Q")
 
 # News + alerts
 # NEWS_REFRESH_SEC: a full per-ticker yfinance news sweep over ~515 tickers takes
