@@ -34,7 +34,13 @@ class FakeSession:
         self.requests = []
 
     def post(self, url, headers=None, json=None, timeout=None):
-        self.requests.append(json)
+        # Snapshot the top-level keys at send time. The real requests lib serialises the
+        # body immediately, but run_tools reuses one payload dict within a round (mutating
+        # `model` to fail over) and rebuilds it across rounds, so recording the reference
+        # would make every entry show the *last* model/tools. A shallow copy captures the
+        # scalar keys (model) per call; `messages` intentionally stays a live reference so
+        # transcript-length assertions still read the final state.
+        self.requests.append(dict(json) if json is not None else None)
         if not self._responses:
             raise AssertionError("FakeSession ran out of scripted responses")
         return self._responses.pop(0)
@@ -366,3 +372,78 @@ def test_a_repeated_upstream_502_gives_up_rather_than_recursing(monkeypatch):
 
     assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
     assert len(fake.requests) == 2, "exactly one retry, no recursion"
+
+
+# --- model failover added 2026-07-21 ----------------------------------------------------
+
+def _model_404():
+    """The shape a withdrawn ':free' slug takes: HTTP 404, not a 200-body error."""
+    return FakeResponse(
+        {"error": {"code": 404, "message": "This model is unavailable for free"}},
+        status_code=404,
+    )
+
+
+def test_a_withdrawn_model_fails_over_to_the_fallback(monkeypatch):
+    """The gap this closes: LLM_MODEL_FALLBACK was defined but unread, so a slug withdrawn
+    without notice meant a COPILOT ERROR until a human hand-edited config.py. A 404 now
+    retries the round on the fallback slug."""
+    from server import config
+
+    fake = FakeSession([_model_404(), _assistant_text("answered on the fallback")])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    assert out == "answered on the fallback"
+    assert len(fake.requests) == 2, "primary once, then the fallback"
+    assert fake.requests[0]["model"] == config.LLM_MODEL
+    assert fake.requests[1]["model"] == config.LLM_MODEL_FALLBACK
+
+
+def test_both_models_withdrawn_returns_none(monkeypatch):
+    """If even the fallback is gone there is nothing left to try -- degrade, do not loop."""
+    fake = FakeSession([_model_404(), _model_404()])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 2, "primary and fallback, then give up -- no third try"
+
+
+def test_the_fallback_sticks_for_the_rest_of_the_loop(monkeypatch):
+    """Once we have failed over, the dead primary must not be re-probed every round -- that
+    would spend a wasted 404 request per round. After the first failover, subsequent rounds
+    go straight to the fallback slug."""
+    from server import config
+
+    fake = FakeSession([
+        _model_404(),                                       # round 0: primary is gone
+        _assistant_tool_call("c1", "t", "{}"),              # round 0: fallback calls a tool
+        _assistant_text("done"),                            # round 1: fallback answers
+    ])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    out = llm.run_tools(
+        [{"role": "user", "content": "q"}],
+        [{"type": "function", "function": {"name": "t", "parameters": {}}}],
+        {"t": lambda: "tool output"},
+    )
+    assert out == "done"
+    assert len(fake.requests) == 3
+    assert [r["model"] for r in fake.requests] == [
+        config.LLM_MODEL, config.LLM_MODEL_FALLBACK, config.LLM_MODEL_FALLBACK
+    ], "no second 404 probe of the withdrawn primary on the next round"
+
+
+def test_failover_is_disabled_when_no_fallback_is_configured(monkeypatch):
+    """LLM_MODEL_FALLBACK = "" means the operator opted out; a 404 then degrades to None
+    rather than retrying the same dead slug."""
+    monkeypatch.setattr(llm.config, "LLM_MODEL_FALLBACK", "")
+    fake = FakeSession([_model_404()])
+    monkeypatch.setattr(llm, "_session", fake)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert len(fake.requests) == 1, "no fallback configured -- exactly one attempt"

@@ -46,6 +46,13 @@ class LLMRateLimitError(Exception):
     """Raised on HTTP 429. Callers back off and retry rather than caching a miss."""
 
 
+class LLMModelUnavailableError(Exception):
+    """Raised on HTTP 404, which from this fixed, correct endpoint means the *model* slug
+    is gone, not the URL. Free ':free' models are withdrawn without notice, so run_tools
+    catches this and fails over to config.LLM_MODEL_FALLBACK rather than surfacing a
+    COPILOT ERROR that a human has to fix by hand-editing config.py."""
+
+
 def api_key() -> str:
     return os.environ.get("OPENROUTER_API_KEY", "").strip()
 
@@ -98,6 +105,16 @@ def _post(payload: dict, _retrying: bool = False):
         return None
     if resp.status_code == 429:
         raise LLMRateLimitError(payload.get("model", "?"))
+    if resp.status_code == 404:
+        # A 404 from a fixed, correct endpoint is about the model, not the path: the ':free'
+        # slug was withdrawn (they vanish without notice). Unlike other non-200s this is
+        # recoverable -- run_tools retries on the fallback slug -- so it raises rather than
+        # returning None. Note this is HTTP 404, distinct from a 200-body {"error":{"code":
+        # 404}} envelope, which is handled below as an ordinary (non-recoverable) upstream
+        # error to avoid a failover storm on a merely-congested provider.
+        log.warning("openrouter 404 for model %s -- slug likely withdrawn: %s",
+                    payload.get("model", "?"), resp.text[:300])
+        raise LLMModelUnavailableError(payload.get("model", "?"))
     if resp.status_code != 200:
         # 401 here almost always means the key is missing/invalid -- surface it loudly.
         if resp.status_code == 401:
@@ -127,6 +144,18 @@ def _post(payload: dict, _retrying: bool = False):
             return _post(payload, _retrying=True)
         return None
     return body
+
+
+def _model_chain(primary: str) -> list[str]:
+    """The order to attempt models in for one round: the primary, then LLM_MODEL_FALLBACK
+    if it is set and distinct. Deduped so a fallback equal to the primary is not tried
+    twice, and so that once run_tools has already failed over, the dead primary is not
+    re-probed on every subsequent round."""
+    chain = [primary]
+    fallback = config.LLM_MODEL_FALLBACK
+    if fallback and fallback not in chain:
+        chain.append(fallback)
+    return chain
 
 
 def run_tools(messages: list, tools: list, tool_fns: dict, *,
@@ -168,7 +197,24 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
         if tools and not final_round:
             payload["tools"] = tools
 
-        body = _post(payload)
+        # A ':free' slug can be withdrawn mid-flight, which comes back as a 404 (see
+        # _post). Fail over to the configured fallback once, then keep whatever answered as
+        # `model` for the rest of the loop so the dead slug is not re-probed every round.
+        body = None
+        for candidate in _model_chain(model):
+            payload["model"] = candidate
+            try:
+                body = _post(payload)
+            except LLMModelUnavailableError:
+                log.warning("model %s unavailable -- trying next in the chain", candidate)
+                continue
+            model = candidate
+            break
+        else:
+            log.error("no usable model: every slug in %s was withdrawn",
+                      _model_chain(model))
+            return None
+
         if body is None:
             return None
 

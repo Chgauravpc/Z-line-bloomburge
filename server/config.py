@@ -382,10 +382,12 @@ LLM_ENABLED = True
 # copilot path, where the system prompt constrains it -- but if raw reasoning ever shows up
 # in the UI, that is the cause, and gpt-oss-20b is the fallback to try.
 LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
-# Free capacity is shared and frequently congested; a 429 here is usually the upstream
-# provider rather than our account quota, and it carries a Retry-After. See llm._post.
-# NOTE: nothing reads this yet -- llm.py does not implement fallback. It records the
-# tested second choice so a swap is a one-line edit.
+# Automatic failover target. When LLM_MODEL returns HTTP 404 -- the shape a withdrawn
+# ':free' slug takes -- llm.run_tools retries the same round on this slug and then sticks
+# with it for the rest of the loop (see llm._model_chain). gpt-oss-20b calls tools
+# correctly; its known flaw is garbling a number in prose (see the LLM_MODEL notes above),
+# which is why it is the fallback and not the default, but a garbled answer beats a
+# COPILOT ERROR when the primary has vanished. Set to "" to disable failover.
 LLM_MODEL_FALLBACK = "openai/gpt-oss-20b:free"
 LLM_MAX_TOKENS = 4000                     # the old Anthropic path asked for 16000 and
                                           # never came close; answers are terse by design

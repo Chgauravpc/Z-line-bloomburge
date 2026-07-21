@@ -133,7 +133,8 @@ Three distinct causes:
 |---|---|---|
 | `openrouter ConnectionError -- retrying once` then `retry also failed` | Network down, not a blip | Check connectivity. A single retry is automatic; a second failure gives up rather than storming. |
 | `LLMRateLimitError` / in-band `COPILOT BUSY` | 50 req/day free tier exhausted | Wait, or make the one-time $10 purchase for 1,000/day. |
-| `This model is unavailable for free` | Free model slug withdrawn without notice | Change `LLM_MODEL` in `config.py`. |
+| `openrouter 404 for model … -- slug likely withdrawn` then `model … unavailable -- trying next` | Free model slug withdrawn without notice | Handled automatically — the copilot fails over to `LLM_MODEL_FALLBACK` for the rest of that request. To make it permanent, promote the fallback to `LLM_MODEL` and pick a new fallback (see below). |
+| `no usable model: every slug in […] was withdrawn` | Both `LLM_MODEL` and `LLM_MODEL_FALLBACK` are gone (or the fallback is `""`) | Re-pick both slugs. `GET https://openrouter.ai/api/v1/models`, filter for ids ending `:free` with `tools` in `supported_parameters`. |
 | `openrouter upstream error (code=502)` … `ResourceExhausted` | Free-tier provider momentarily out of capacity. Common under load — it cost two consecutive questions during testing. | Retried once automatically. If it persists, the provider is saturated; switch `LLM_MODEL`, or add credit to route to paid capacity. |
 
 `COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
@@ -325,8 +326,6 @@ LLM key returns in-band `COPILOT OFFLINE`.
 | Gap | Impact | Effort |
 |---|---|---|
 | yfinance throttle feedback loop (§4.1) | **Prices stall during market hours** | Small |
-| No retry on transient OpenRouter errors | User sees `COPILOT ERROR` on a blip | Small |
-| `LLM_MODEL_FALLBACK` defined but unread | No failover when a free slug is withdrawn | Small |
 | `rate_base` in `v_form1_annual` never populated | Empty UI column | Small |
 | Form 1 verified on 5 PUDL tables, not a full `pudl.sqlite` | Inference, not tested | Medium |
 | 29 of 34 FERC datasets not ingested | Missing PPAs, vertical assets, Form 556 | ~half day mechanical, days semantic |

@@ -351,15 +351,22 @@ Headers `HTTP-Referer` and `X-Title` are sent for attribution.
 | 429 | Carries `retry_after_seconds`; surfaced as `LLMRateLimitError`. |
 | Free model slugs | **Withdrawn without notice.** `qwen/qwen3-235b-a22b:free` began returning "This model is unavailable for free". |
 
-**Current model:** `nvidia/nemotron-3-super-120b-a12b:free`.
-`LLM_MODEL_FALLBACK` is defined but **nothing reads it** — known gap.
+**Current model:** `nvidia/nemotron-3-super-120b-a12b:free`, with automatic failover to
+`LLM_MODEL_FALLBACK` (`openai/gpt-oss-20b:free`). When the primary returns **HTTP 404** —
+the shape a withdrawn `:free` slug takes — `llm.run_tools` retries the round on the
+fallback and stays on it for the rest of the loop (`llm._model_chain`). Set the fallback to
+`""` to opt out. A 200-body `{"error":...}` envelope does **not** trigger failover — only a
+real 404 does — so a merely-congested provider is not mistaken for a withdrawn model.
 
 Model selection is a product decision, not just a cost one: `openai/gpt-oss-20b:free`
 produced `+ $ Jude? 0.14` where a price change belonged. Garbled numeric output is
-disqualifying in a terminal people read prices off.
+disqualifying in a terminal people read prices off — which is why it is the *fallback*, not
+the default. A garbled answer still beats a `COPILOT ERROR` when the primary has vanished.
 
-Transient `ConnectionError`s to OpenRouter do occur and are **not** retried — a blip
-surfaces to the user as `COPILOT ERROR`. Known gap.
+Transient `ConnectionError`s and `Timeout`s to OpenRouter are retried **once** (the retry
+counts against the daily budget); any other exception is a bug in our request and is not
+retried. A 200-body upstream `502`/`503` (free-tier capacity exhausted) is also retried
+once.
 
 ---
 
