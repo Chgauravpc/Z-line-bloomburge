@@ -99,7 +99,8 @@ def build_docs(db_path=None) -> int:
     missing = [c for c in desired if c["content_hash"] not in cached]
     vectors = None
     if missing:
-        vectors = embeddings.embed_texts([c["body"] for c in missing])
+        vectors = embeddings.embed_texts([c["body"] for c in missing], input_type="document",
+                                         retry_429=True)
         if vectors is None:
             # Embedding failed -- leave the existing cache untouched (do not delete), so a
             # transient outage degrades to whatever was already indexed rather than wiping it.
@@ -195,7 +196,8 @@ def ensure_ticker_filings(ticker: str, db_path=None) -> int:
             source = f"{t} {doc['form']} {doc['filed']} (part {i + 1})"
             rows.append({"source": source, "body": body,
                          "content_hash": _hash("sec", source, body)})
-        vectors = embeddings.embed_texts([r["body"] for r in rows])
+        vectors = embeddings.embed_texts([r["body"] for r in rows], input_type="document",
+                                         retry_429=True)
         if vectors is None:
             log.warning("rag: embedding failed for %s %s", t, doc["accession"])
             continue

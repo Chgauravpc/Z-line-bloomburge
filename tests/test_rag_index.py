@@ -27,7 +27,8 @@ def db_path(tmp_path):
 @pytest.fixture
 def fake_embeddings(monkeypatch):
     monkeypatch.setattr(embeddings, "available", lambda: True)
-    monkeypatch.setattr(embeddings, "embed_texts", lambda texts: [_vec(t) for t in texts])
+    # **kw absorbs input_type, which rag_index passes as "document" when indexing.
+    monkeypatch.setattr(embeddings, "embed_texts", lambda texts, **kw: [_vec(t) for t in texts])
     monkeypatch.setattr(embeddings, "embed_query", lambda t: _vec(t))
 
 

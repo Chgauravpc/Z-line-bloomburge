@@ -18,6 +18,7 @@ unavailable" and falls back to docs_index. Nothing here raises.
 import logging
 import math
 import os
+import time
 
 import requests
 
@@ -26,6 +27,13 @@ from server import config
 log = logging.getLogger("zlcg.embeddings")
 
 _session = requests.Session()
+
+
+class EmbeddingsRateLimitError(Exception):
+    """Raised on HTTP 429. Voyage's free tier without a payment method is throttled to 3
+    RPM / 10K TPM, so a full corpus build trips this routinely. embed_texts retries it with
+    backoff ONLY on the indexing path (retry_429=True); the live query path fails fast to the
+    keyword fallback rather than making a user wait out a 25s sleep."""
 
 
 def key() -> str:
@@ -47,20 +55,30 @@ def _headers() -> dict:
     return {"Authorization": f"Bearer {key()}", "Content-Type": "application/json"}
 
 
-def _embed_batch(texts: list[str]) -> list[list[float]] | None:
+def _embed_batch(texts: list[str], input_type: str | None = None) -> list[list[float]] | None:
     """One POST for up to EMBEDDINGS_BATCH inputs. None on any failure.
 
     The API returns objects carrying their own `index`; we sort by it rather than trusting
     response order, because a caller matching vectors back to inputs positionally would
     corrupt the whole corpus if the provider ever reordered.
+
+    input_type ("query" | "document") is Voyage's asymmetric-retrieval hint and is sent only
+    when config.EMBEDDINGS_INPUT_TYPE is on -- an OpenAI-style endpoint 400s on the unknown
+    field, so it stays off for those providers.
     """
     payload = {"model": config.EMBEDDINGS_MODEL, "input": texts}
+    if input_type and config.EMBEDDINGS_INPUT_TYPE:
+        payload["input_type"] = input_type
     try:
         resp = _session.post(config.EMBEDDINGS_API_URL, headers=_headers(), json=payload,
                              timeout=config.LLM_TIMEOUT_SEC)
     except Exception as exc:
         log.warning("embeddings request failed (%s)", type(exc).__name__)
         return None
+    if resp.status_code == 429:
+        # Distinct from other failures: recoverable by waiting. embed_texts decides whether to
+        # wait (indexing) or give up to the keyword fallback (a live query).
+        raise EmbeddingsRateLimitError(resp.text[:200])
     if resp.status_code != 200:
         if resp.status_code == 401:
             log.error("embeddings API rejected the key (401) -- is EMBEDDINGS_API_KEY valid?")
@@ -80,17 +98,36 @@ def _embed_batch(texts: list[str]) -> list[list[float]] | None:
         return None
 
 
-def embed_texts(texts: list[str]) -> list[list[float]] | None:
+def embed_texts(texts: list[str], *, input_type: str | None = None,
+                retry_429: bool = False) -> list[list[float]] | None:
     """Embed a list of texts, batched. Returns one vector per input in input order, or None
     if any batch fails -- a partial corpus is worse than a clean fallback, because a caller
-    cannot tell which rows are missing."""
+    cannot tell which rows are missing.
+
+    input_type is "document" when indexing the corpus and "query" when embedding a search
+    (see embed_query). It only reaches the wire on a provider that supports it.
+
+    retry_429: on the indexing path, wait out a 429 (free-tier throttle) and retry, up to
+    config.EMBEDDINGS_RATELIMIT_MAX_RETRIES times. Off by default so a live query drops to the
+    keyword fallback immediately rather than blocking the user on a sleep."""
     if not texts:
         return []
     if not available():
         return None
     out: list[list[float]] = []
     for i in range(0, len(texts), config.EMBEDDINGS_BATCH):
-        batch = _embed_batch(texts[i:i + config.EMBEDDINGS_BATCH])
+        chunk = texts[i:i + config.EMBEDDINGS_BATCH]
+        for attempt in range(config.EMBEDDINGS_RATELIMIT_MAX_RETRIES + 1):
+            try:
+                batch = _embed_batch(chunk, input_type=input_type)
+                break
+            except EmbeddingsRateLimitError:
+                if not retry_429 or attempt == config.EMBEDDINGS_RATELIMIT_MAX_RETRIES:
+                    log.warning("embeddings rate-limited (429) -- giving up this call")
+                    return None
+                log.info("embeddings 429 -- waiting %ds then retrying (attempt %d)",
+                         config.EMBEDDINGS_RATELIMIT_SLEEP_SEC, attempt + 1)
+                time.sleep(config.EMBEDDINGS_RATELIMIT_SLEEP_SEC)
         if batch is None:
             return None
         out.extend(batch)
@@ -98,8 +135,9 @@ def embed_texts(texts: list[str]) -> list[list[float]] | None:
 
 
 def embed_query(text: str) -> list[float] | None:
-    """Embed a single query string. None on failure."""
-    result = embed_texts([text])
+    """Embed a single query string. None on failure. Tagged input_type='query' so an
+    asymmetric model (Voyage) embeds it in the space it uses for questions, not documents."""
+    result = embed_texts([text], input_type="query")
     if not result:
         return None
     return result[0]

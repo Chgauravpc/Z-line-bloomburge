@@ -124,6 +124,50 @@ def test_embed_texts_none_on_http_error(monkeypatch):
     assert embeddings.embed_texts(["a"]) is None
 
 
+def test_429_fails_fast_without_retry(monkeypatch):
+    # A live query (retry_429=False) must NOT wait -- it drops to keyword search immediately.
+    slept = []
+    monkeypatch.setattr(embeddings.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(embeddings, "_session", FakeSession(status_code=429))
+    assert embeddings.embed_texts(["a"]) is None
+    assert slept == [], "a query should not sleep on 429"
+
+
+def test_429_is_retried_on_the_indexing_path(monkeypatch):
+    # 429 twice, then success -- the indexing path waits it out and completes.
+    monkeypatch.setattr(embeddings.time, "sleep", lambda s: None)
+
+    class Throttled(FakeSession):
+        def __init__(self):
+            super().__init__()
+            self.n = 0
+
+        def post(self, url, headers=None, json=None, timeout=None):
+            self.n += 1
+            if self.n <= 2:
+                return FakeResponse({"detail": "rate limited"}, status_code=429)
+            return super().post(url, headers=headers, json=json, timeout=timeout)
+
+    monkeypatch.setattr(embeddings, "_session", Throttled())
+    out = embeddings.embed_texts(["a"], retry_429=True)
+    assert out == [[1.0, 1.0]]
+
+
+def test_429_gives_up_after_max_retries(monkeypatch):
+    monkeypatch.setattr(embeddings.time, "sleep", lambda s: None)
+    monkeypatch.setattr(config, "EMBEDDINGS_RATELIMIT_MAX_RETRIES", 2)
+    monkeypatch.setattr(embeddings, "_session", FakeSession(status_code=429))
+    assert embeddings.embed_texts(["a"], retry_429=True) is None
+
+
+def test_embed_query_does_not_retry_429(monkeypatch):
+    slept = []
+    monkeypatch.setattr(embeddings.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(embeddings, "_session", FakeSession(status_code=429))
+    assert embeddings.embed_query("hello") is None
+    assert slept == []
+
+
 def test_embed_texts_none_if_a_later_batch_fails(monkeypatch):
     # A partial corpus is worse than a clean fallback: if any batch fails, the whole call
     # returns None so the caller cannot silently index a subset.
@@ -142,6 +186,31 @@ def test_embed_texts_none_if_a_later_batch_fails(monkeypatch):
 
     monkeypatch.setattr(embeddings, "_session", FailSecond())
     assert embeddings.embed_texts(["a", "b", "c"]) is None
+
+
+def test_query_is_tagged_input_type_query(monkeypatch):
+    monkeypatch.setattr(config, "EMBEDDINGS_INPUT_TYPE", True)
+    fake = FakeSession()
+    monkeypatch.setattr(embeddings, "_session", fake)
+    embeddings.embed_query("hello")
+    assert fake.calls[0].get("input_type") == "query"
+
+
+def test_document_is_tagged_input_type_document(monkeypatch):
+    monkeypatch.setattr(config, "EMBEDDINGS_INPUT_TYPE", True)
+    fake = FakeSession()
+    monkeypatch.setattr(embeddings, "_session", fake)
+    embeddings.embed_texts(["a", "b"], input_type="document")
+    assert fake.calls[0].get("input_type") == "document"
+
+
+def test_input_type_omitted_when_provider_does_not_support_it(monkeypatch):
+    # OpenAI's endpoint 400s on an unknown field, so input_type must not be sent when off.
+    monkeypatch.setattr(config, "EMBEDDINGS_INPUT_TYPE", False)
+    fake = FakeSession()
+    monkeypatch.setattr(embeddings, "_session", fake)
+    embeddings.embed_query("hello")
+    assert "input_type" not in fake.calls[0]
 
 
 def test_embed_query_returns_single_vector(monkeypatch):

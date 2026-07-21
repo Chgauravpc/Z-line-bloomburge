@@ -464,25 +464,48 @@ DOCS_TOOL_MAX_CHARS = 1200
 # the rest of the system keeps.
 #
 # The key is NOT pinned here (same rule as OPENROUTER_API_KEY): embeddings.key() reads
-# EMBEDDINGS_API_KEY, falling back to OPENAI_API_KEY, at call time. OpenRouter has no
-# first-class embeddings endpoint, so this points at OpenAI directly. The endpoint is
-# OpenAI-compatible, so any drop-in (a self-hosted gateway) works by moving EMBEDDINGS_API_URL.
+# EMBEDDINGS_API_KEY, falling back to OPENAI_API_KEY, at call time.
+#
+# Provider is Voyage AI. Chosen over OpenAI/Gemini for the free tier: Voyage grants a large
+# ONE-TIME token allotment rather than a daily-reset quota, so there is no per-day 429 wall
+# and none of the "free-tier quota stuck at 0" metering failures reported against Gemini's
+# embeddings free tier in late 2025. The corpus here is tiny (the whole doc set is one batch,
+# SEC filings embed one ticker at a time), so that grant lasts effectively forever.
+#
+# Voyage's endpoint is OpenAI-shaped (model + input list -> data[].embedding sorted by
+# index), so embeddings.py speaks to it unchanged; switching providers is just these two URLs
+# and the model name. To use the finance-domain model instead, set EMBEDDINGS_MODEL to
+# "voyage-finance-2" -- tuned on filings/earnings text, a natural fit for the SEC corpus.
 EMBEDDINGS_ENABLED = True
-EMBEDDINGS_API_URL = "https://api.openai.com/v1/embeddings"
-# text-embedding-3-small: 1536-d, cheap (~$0.02 / 1M tokens). The model id is stored on every
-# cached row (rag_store.chunk.model), so changing this value invalidates old vectors cleanly
-# -- they are ignored on read and re-embedded on the next build rather than mixed with new.
-EMBEDDINGS_MODEL = "text-embedding-3-small"
-# OpenAI's /embeddings accepts many inputs per call; batch the corpus to stay well under the
-# request-size limit while keeping the number of round-trips small.
-EMBEDDINGS_BATCH = 96
+EMBEDDINGS_API_URL = "https://api.voyageai.com/v1/embeddings"
+# voyage-3.5-lite: 1024-d, fast, and on the most generous free grant. The model id is stored
+# on every cached row (rag_store.chunk.model), so changing this value invalidates old vectors
+# cleanly -- they are ignored on read and re-embedded on the next build, never mixed.
+EMBEDDINGS_MODEL = "voyage-3.5-lite"
+# Voyage improves retrieval with an input_type of "query" vs "document" (asymmetric
+# embeddings). embeddings.py sends it when this is True; set False for a provider that rejects
+# the field (OpenAI's endpoint 400s on an unknown parameter).
+EMBEDDINGS_INPUT_TYPE = True
+# Inputs per request. Kept small on purpose: Voyage's free tier WITHOUT a payment method is
+# throttled to 10K tokens/minute, and a single request over that budget 429s outright. At
+# ~375 tokens for a full-size chunk, 16 keeps a request near ~6K tokens, comfortably under the
+# per-request ceiling; the cross-request throttle is handled by the 429 backoff below. Adding
+# a payment method unlocks Voyage's standard limits (much higher), at which point this and the
+# retry settings barely matter -- raise EMBEDDINGS_BATCH to make builds instant.
+EMBEDDINGS_BATCH = 16
+# 429 backoff for the INDEXING path only (build_docs / ensure_ticker_filings). A live query
+# never waits -- it drops to keyword search. 25s ~ one free-tier request slot (3 RPM); six
+# retries covers a multi-batch corpus build across the per-minute token window.
+EMBEDDINGS_RATELIMIT_SLEEP_SEC = 25
+EMBEDDINGS_RATELIMIT_MAX_RETRIES = 6
 RAG_TOP_K = 3                  # sections returned per search; matches DOCS_TOOL_MAX_SECTIONS
 RAG_CHUNK_CHARS = 1500         # target size of a SEC filing chunk, split on paragraph breaks
-# Cosine floor below which a match is treated as no match. text-embedding-3-small puts
-# unrelated text around 0.1-0.25 and genuinely related text at 0.35+, so this filters noise
-# and lets search return "nothing found" rather than the least-irrelevant section. Keyword
-# fallback has this behaviour for free (a zero term-hit scores out); this restores it here.
-RAG_MIN_SCORE = 0.28
+# Cosine floor below which a match is treated as no match, so search can return "nothing
+# found" rather than the least-irrelevant section (the keyword fallback gets this for free --
+# a zero term-hit scores out). The right value is MODEL-DEPENDENT: Voyage embeddings are not
+# zero-centred, so unrelated pairs sit higher than OpenAI's ~0.1-0.25. 0.4 is a conservative
+# start for voyage-3.5-lite; tune against real scores once the first questions are logged.
+RAG_MIN_SCORE = 0.40
 # Cap the number of chunks one company's filings may contribute. A 10-K runs to hundreds of
 # pages; without a cap a single ticker could dominate rag.db and the model's context.
 SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
