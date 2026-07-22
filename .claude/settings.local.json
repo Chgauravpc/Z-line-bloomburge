@@ -4,7 +4,30 @@
       "mcp__visualize__read_me",
       "mcp__visualize__show_widget",
       "Bash(npm install *)",
-      "Bash(curl -s http://localhost:5173/)"
+      "Bash(curl -s http://localhost:5173/)",
+      "WebFetch(domain:interchange.puc.texas.gov)",
+      "WebFetch(domain:www.eia.gov)",
+      "WebFetch(domain:ramikrispin.github.io)",
+      "WebFetch(domain:parse.bot)",
+      "mcp__claude-in-chrome__list_connected_browsers",
+      "WebFetch(domain:apps.puc.state.or.us)",
+      "WebSearch",
+      "Bash(git checkout *)",
+      "Bash(python -m pytest tests/test_eia_client.py tests/test_eia_store.py -q)",
+      "Bash(cat pytest.ini)",
+      "Bash(ls venv *)",
+      "Bash(.venv/bin/python -m pytest tests/test_eia_client.py tests/test_eia_store.py -q)",
+      "Bash(.venv/bin/pip install *)",
+      "Bash(.venv/bin/python --version)",
+      "Bash(grep -rn \"python_requires\\\\|python-version\" pyproject.toml setup.py runtime.txt)",
+      "Bash(.venv/bin/python -m pytest tests/test_ferc_store.py -q)",
+      "Read(//usr/local/bin/**)",
+      "Bash(command -v python3.10 python3.11 python3.12 python3.13)",
+      "Bash(/usr/bin/env python3 --version)",
+      "Bash(brew list *)",
+      "Bash(.venv/bin/python -m pytest -q)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
     ]
   }
 }
