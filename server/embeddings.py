@@ -15,6 +15,8 @@ Defensive contract, matching llm.py: embed_texts / embed_query return None on an
 unavailable" and falls back to docs_index. Nothing here raises.
 """
 
+from __future__ import annotations
+
 import logging
 import math
 import os

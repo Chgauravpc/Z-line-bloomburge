@@ -9,15 +9,16 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import (config, embeddings, ferc_client, ferc_project, ferc_store, fred_client,
-                    news_client, puc_client, rag_index, rag_store, sec_client, stream_client,
-                    yf_client)
+from server import (config, eia_client, embeddings, ferc_client, ferc_project, ferc_store,
+                    fred_client, news_client, puc_client, rag_index, rag_store, sec_client,
+                    stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
+from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
-from server.routers import (auth, copilot, econ, feed, ferc, history, keys, messages, news,
-                            puc, sec, stream, universe, world)
+from server.routers import (auth, copilot, econ, eia, feed, ferc, history, keys, messages,
+                            news, puc, sec, stream, universe, world)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -182,6 +183,13 @@ async def refresh_ferc():
         })
 
 
+async def refresh_eia():
+    if not eia_client.available():
+        log.warning("EIA enabled but EIA_API_KEY is unset -- skipping sync")
+        return
+    await asyncio.to_thread(eia_client.sync_all)
+
+
 async def refresh_puc():
     if not puc_client.available():
         log.warning("PUC enabled but no state adapters are configured -- skipping sync")
@@ -293,6 +301,10 @@ FERC_TASKS = [
     ("ferc", config.FERC_REFRESH_SEC, refresh_ferc),
 ]
 
+EIA_TASKS = [
+    ("eia", config.EIA_REFRESH_SEC, refresh_eia),
+]
+
 PUC_TASKS = [
     ("puc", config.PUC_REFRESH_SEC, refresh_puc),
 ]
@@ -319,6 +331,13 @@ async def lifespan(app: FastAPI):
             log.info("ferc.db ready at schema version %d", version)
         except Exception:
             log.exception("ferc.db init failed -- FERC features disabled this run")
+
+    if config.EIA_ENABLED:
+        try:
+            version = await asyncio.to_thread(init_eia_db)
+            log.info("eia.db ready at schema version %d", version)
+        except Exception:
+            log.exception("eia.db init failed -- EIA features disabled this run")
 
     if config.PUC_ENABLED:
         try:
@@ -367,6 +386,14 @@ async def lifespan(app: FastAPI):
         else:
             log.warning("FERC_ENABLED but FERC_API_KEY is unset -- FERC loops not started")
 
+    if config.EIA_ENABLED:
+        if eia_client.available():
+            tasks += [asyncio.create_task(_loop(name, interval, fn))
+                      for name, interval, fn in EIA_TASKS]
+            log.info("started %d EIA refresh loops", len(EIA_TASKS))
+        else:
+            log.warning("EIA_ENABLED but EIA_API_KEY is unset -- EIA loops not started")
+
     if config.PUC_ENABLED:
         if puc_client.available():
             tasks += [asyncio.create_task(_loop(name, interval, fn))
@@ -396,6 +423,7 @@ app.include_router(stream.router)
 app.include_router(sec.router)
 app.include_router(copilot.router)
 app.include_router(ferc.router)
+app.include_router(eia.router)
 app.include_router(puc.router)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")

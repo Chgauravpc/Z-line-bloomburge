@@ -348,6 +348,30 @@ FERC_TIMEOUT_SEC = (10, 120)      # (connect, read) -- full-dataset pulls are la
 # dataset (details + dictionary + data), so this is not a binding constraint.
 FERC_RATE_LIMIT_PER_HOUR = 1000
 
+EIA_ENABLED = True
+EIA_API_BASE = "https://api.eia.gov/v2"
+EIA_REFRESH_SEC = 24 * 60 * 60
+EIA_TIMEOUT_SEC = 20
+EIA_PAGE_LENGTH = 5000
+EIA_MAX_ROWS_PER_ROUTE = 20_000
+EIA_ROUTES = [
+    {
+        "path": "electricity/retail-sales",
+        "candidate_data_columns": ["customers", "price", "revenue", "sales"],
+        "preferred_frequency": "annual",
+    },
+    {
+        "path": "electricity/electric-power-operational-data",
+        "candidate_data_columns": ["generation", "total-consumption"],
+        "preferred_frequency": "annual",
+    },
+    {
+        "path": "electricity/operating-generator-capacity",
+        "candidate_data_columns": ["nameplate-capacity-mw", "net-summer-capacity-mw"],
+        "preferred_frequency": "monthly",
+    },
+]
+
 PUC_ENABLED = True
 PUC_REFRESH_SEC = 24 * 60 * 60
 PUC_SYNC_LIMIT = 200
