@@ -61,7 +61,15 @@ the loop that streams quotes.
 | `fred_client.py` | 71 | FRED — treasury yields, macro series |
 | `news_client.py` | 173 | RSS wires + per-ticker news |
 | `ferc_client.py` | 473 | `api.data.ferc.gov` bulk datasets |
-| `llm.py` | 168 | OpenRouter chat-completions + hand-rolled tool loop |
+| `llm.py` | 261 | OpenRouter chat-completions + hand-rolled tool loop |
+| `embeddings.py` | 126 | OpenAI-compatible `/v1/embeddings` + pure-Python cosine |
+
+### RAG layer (copilot retrieval)
+| Module | Lines | Responsibility |
+|---|---|---|
+| `docs_index.py` | 168 | Keyword TF search over `docs/*.md`; the fallback when embeddings are off |
+| `rag_store.py` | 118 | `rag.db` — migration-versioned cache of chunk embeddings |
+| `rag_index.py` | 330 | Build/search: doc embeddings + query-time SEC-filing retrieval (raw cache → keyword pre-filter → embed few), cosine ranking, keyword fallback |
 
 ### FERC pipeline (see §6)
 | Module | Lines | Responsibility |
@@ -242,8 +250,9 @@ schema description matches its function docstring.
 
 ### The tool roster
 
-Nine tools as of 2026-07-20 (two before that). Every data surface the terminal renders to
-a human is now reachable by the copilot, plus these documents themselves.
+Up to ten tools (two before 2026-07-20). Every data surface the terminal renders to a human
+is reachable by the copilot, plus these documents themselves and — when embeddings are
+configured — the text of SEC filings.
 
 | Tool | Reads | Notes |
 |---|---|---|
@@ -255,12 +264,29 @@ a human is now reachable by the copilot, plus these documents themselves.
 | `get_ferc_overview(ticker)` | `ferc.db` via `ferc_store.company_overview` | shares its query with `/api/ferc/{ticker}` |
 | `get_history(ticker, period)` | `hist:*` then `yf_client.fetch_history` | **aggregates only**, never bars — see below |
 | `query_ferc_sql(sql)` | `ferc.db` via `ferc_sql.run_query` | model-generated SQL; see `docs/SCHEMA.md §2.5` |
-| `search_docs(query)` | `docs/*.md` via `docs_index` | questions about the system itself; every result carries a `file#section` citation |
+| `search_docs(query)` | `docs/*` via `rag_index` (semantic) → `docs_index` (keyword fallback) | questions about the system itself; every result carries a `file#section` citation |
+| `search_filings(ticker, query)` | SEC 10-K/10-Q text via `rag_index`, cached raw then embedded per-query into `rag.db` | the company's own as-filed words; gated on `SEC_ENABLED` (degrades to keyword ranking without embeddings) |
 
-The two FERC tools are gated on `config.FERC_ENABLED` and absent from `TOOL_SCHEMAS`/`TOOL_FNS`
-when it is off. A tool whose source is disabled is worse than a missing one: the model
-calls it, gets a refusal string, and has spent a metered round learning what the schema
-could have told it for free.
+The two FERC tools are gated on `config.FERC_ENABLED`; `search_filings` is gated on
+`config.SEC_ENABLED` alone. Unlike before, it does **not** require an embeddings key: without
+one it keyword-ranks the cached filing text instead of embedding it, so it still returns real
+passages. A tool whose *source* is disabled is worse than a missing one — the model calls it,
+gets a refusal string, and has spent a metered round — which is why the gate tracks the data
+source, not the optional embeddings key.
+
+**The RAG layer.** `search_docs` retrieves by *meaning*, not keyword overlap: `server/
+embeddings.py` embeds the query (OpenAI-compatible `/v1/embeddings`, pure-Python cosine — no
+numpy), and `server/rag_index.py` ranks it against section vectors cached in `rag.db` (its own
+migration-versioned SQLite file, mirroring `ferc_store`). The doc corpus is embedded at
+startup. **SEC filings are handled query-first to bound cost**: `search_filings` caches a
+company's filing text *raw* (one fetch, no embedding tokens) on first mention, then per query
+keyword-pre-filters to `RAG_SEC_PREFILTER_K` (~8) candidate chunks and embeds **only those**,
+persisting the vectors so overlapping questions reuse them. Embedding a whole 10-K up front
+(~22K tokens) exceeds a free embeddings tier's per-request budget; embedding a handful of
+query-relevant chunks does not. With no embeddings key the whole layer degrades to keyword
+ranking — `docs_index` for docs, an in-filing TF rank for filings — so the copilot still
+answers, just without semantic matching. Embeddings hit a different provider than the
+OpenRouter chat budget, so they are not charged against the 50/day cap.
 
 **Two sizing rules that are easy to get wrong.** Tool schemas are re-sent on *every round*
 of the agent loop (`llm.run_tools` rebuilds `payload["tools"]` each iteration), and so are
@@ -313,9 +339,17 @@ The command bar (`bbg>`) dispatches on the first token: `BUY`, `ALERT`, `WATCH`,
 `UNWATCH`, `DEMO`, panel names, and `AI ` for the copilot. Anything unrecognised is
 treated as a ticker lookup.
 
-Function-key bar F1–F10 switch panels; **F11 opens the copilot** by priming the command
-line with `AI `. The copilot had no UI entry point at all until 2026-07-19 — it was
-reachable only by knowing the prefix existed.
+Function-key bar F1–F10 switch panels; **F11 and the `11·AI` tab open the copilot.** The
+copilot is a first-class panel (tab 11), not the pop-over overlay it was through mid-2026:
+that overlay was single-shot and rendered answers as raw `textContent`, so the model's
+markdown tables came out as literal pipes. The tab holds a **multi-turn conversation** — the
+frontend keeps the running exchange in `AI_HISTORY` and posts the trimmed prior turns as
+`history` so a follow-up like "and its gas capacity?" resolves against what was already asked
+(`/api/copilot` re-caps this at `COPILOT_HISTORY_MAX_MSGS` as a backstop). Answers are
+rendered as markdown by an **escape-first, whitelist-only** renderer (`mdToHtml`): the string
+is HTML-escaped, then only a fixed set of markdown constructs becomes tags and links are
+limited to `http(s)`, so no raw model HTML ever reaches the DOM. Typing `AI <question>` in
+the command bar routes into the same tab. Example-prompt chips seed the empty state.
 
 **Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
 `p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every

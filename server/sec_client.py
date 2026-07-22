@@ -19,6 +19,7 @@ public domain (usa.gov/publicdomain/label/1.0/), freely displayable and redistri
 import logging
 import re
 import time
+from collections import Counter
 from datetime import date
 from html import unescape
 from urllib.parse import quote
@@ -383,6 +384,37 @@ def _archive_url(cik: str, accn: str, doc: str) -> str:
     return f"{_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}/{doc}"
 
 
+# ticker -> CIK whose /Archives folder actually holds the documents. Usually the ticker's own
+# CIK, but a company mid-CIK-migration breaks that: XOM's ticker maps to a new alias entity
+# (2115436) that files nothing itself, while every XOM document still lives under registrant
+# 34088 -- so a URL built from the alias 404s. Resolved lazily and cached per process.
+_ARCHIVE_CIK: dict[str, str] = {}
+
+
+def _archive_cik(ticker: str, cik: str, accessions: list[str]) -> str:
+    """The CIK under which this company's filing documents are stored on www.sec.gov/Archives.
+
+    A real filer's folder holds every one of its documents -- including those an agent submitted
+    under a different accession prefix -- so the ticker's own CIK is right in the common case.
+    The exception is an alias entity whose CIK never appears as an accession prefix (it files
+    nothing): its documents live under the true registrant, and the alias 404s. Detect that by
+    the CIK's absence from its own filings' prefixes, then resolve the registrant via EDGAR's
+    10-K filer lookup, falling back to the most common accession prefix, then the original CIK.
+    """
+    key = ticker.upper()
+    prefixes = [str(int(a[:10])) for a in accessions if a[:10].isdigit()]
+    # No filings to judge by, or the entity self-files (its CIK owns the folder): unchanged.
+    if not prefixes or str(int(cik)) in prefixes:
+        return cik
+    if key in _ARCHIVE_CIK:
+        return _ARCHIVE_CIK[key]
+    resolved = _edgar_cik_by_ticker(ticker) or Counter(prefixes).most_common(1)[0][0]
+    _ARCHIVE_CIK[key] = resolved or cik
+    log.info("SEC archive CIK for %s: ticker maps to %s but documents live under %s",
+             key, int(cik), int(_ARCHIVE_CIK[key]))
+    return _ARCHIVE_CIK[key]
+
+
 # The 8-K item code is the difference between "AAPL filed an 8-K" (noise) and "AAPL is
 # reporting earnings" / "AAPL's CFO just left" (signal). Only the codes worth a headline are
 # named; anything else falls through as its bare number rather than being dropped, since an
@@ -503,8 +535,13 @@ def fetch_recent_filings(ticker: str) -> dict:
         vals = recent.get(name) or []
         return list(vals) + [""] * (len(forms) - len(vals))
 
+    # The folder CIK for archive URLs is resolved from the accession numbers, not assumed to be
+    # the ticker's mapped CIK -- an alias entity (e.g. XOM -> 2115436) would otherwise 404 every
+    # document link. See _archive_cik.
+    archive_cik = _archive_cik(ticker, cik, recent.get("accessionNumber") or [])
+
     rows = [
-        _filing_row(cik, form, date, accn, doc, rdate, acc, items, desc)
+        _filing_row(archive_cik, form, date, accn, doc, rdate, acc, items, desc)
         for form, date, accn, doc, rdate, acc, items, desc in zip(
             forms, col("filingDate"), col("accessionNumber"), col("primaryDocument"),
             col("reportDate"), col("acceptanceDateTime"), col("items"),
@@ -547,6 +584,60 @@ def _key_form(ticker: str, *slots: str) -> dict | None:
 
 def _accn_dir(cik: str, accn: str) -> str:
     return f"{_WWW}/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}"
+
+
+# --- filing full text, for the copilot's RAG layer (server/rag_index.py) --------------------
+
+# _text (below) collapses every tag to a space, which is right for a small fragment but
+# destroys paragraph structure -- and rag_index chunks on blank lines. These preserve block
+# boundaries: script/style content is dropped, block-close tags and <br> become blank lines,
+# then the remaining inline tags collapse to spaces.
+_SCRIPT_RE = re.compile(r"(?is)<(script|style)[^>]*>.*?</\1>")
+_BLOCK_RE = re.compile(r"(?i)</(p|div|h[1-6]|li|tr|table|section|article|header|footer)>|<br\s*/?>")
+_WS_LINE_RE = re.compile(r"[ \t]+")
+_BLANKS_RE = re.compile(r"\n{3,}")
+
+
+def _filing_to_text(html: str) -> str:
+    """Block-aware HTML -> plain text for embedding. Keeps paragraph breaks so rag_index can
+    split a filing on them; collapses inline whitespace so a vector is not dominated by the
+    layout of the original document."""
+    html = _SCRIPT_RE.sub(" ", html)
+    html = _BLOCK_RE.sub("\n\n", html)
+    text = unescape(_TAG_RE.sub(" ", html)).replace("\xa0", " ")
+    lines = [_WS_LINE_RE.sub(" ", ln).strip() for ln in text.split("\n")]
+    return _BLANKS_RE.sub("\n\n", "\n".join(lines)).strip()
+
+
+def rag_filing_docs(ticker: str, forms) -> list[dict]:
+    """The newest filing of each requested form (e.g. 10-K, 10-Q) as
+    [{accession, form, filed, cik, doc}], for rag_index to fetch and embed. Reuses the same
+    keyForms map the detail panel uses, so RAG and the UI point at the same filing. Empty when
+    the company has no CIK or none of those forms."""
+    cik = _cik(ticker)
+    if not cik:
+        return []
+    key_forms = _submissions_for(ticker).get("keyForms") or {}
+    # Same archive-CIK resolution the UI links use, so RAG fetches from the folder that exists.
+    archive_cik = _archive_cik(ticker, cik, [r["accn"] for r in key_forms.values()])
+    out = []
+    for form in forms:
+        row = key_forms.get(form)
+        if row and row.get("primaryDocument"):
+            out.append({"accession": row["accn"], "form": row["form"],
+                        "filed": row["filingDate"], "cik": archive_cik,
+                        "doc": row["primaryDocument"]})
+    return out
+
+
+def rag_filing_text(doc: dict) -> str:
+    """Fetch one filing's primary document and return it as plain text. `doc` is a row from
+    rag_filing_docs. Empty string on any fetch failure -- rag_index treats that as 'nothing to
+    embed for this filing' rather than an error."""
+    html = _get(_archive_url(doc["cik"], doc["accession"], doc["doc"]), json=False)
+    if not html:
+        return ""
+    return _filing_to_text(html)
 
 
 # --- segment revenue (as-filed, from the rendered statements) -------------------------------

@@ -29,6 +29,7 @@ and `.env.*` are gitignored.
 |---|---|---|
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
+| `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
 | `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
 
 ```bash
@@ -177,9 +178,15 @@ auditing what the copilot actually did.
 
 ### 4.2c Copilot answers a question about the system with the wrong doc section
 
-`search_docs` is keyword-based term-frequency over `docs/*.md` (79 sections), not semantic
-search, and **the model reformulates the user's question before searching**. Both facts
-matter when an answer looks confidently wrong.
+**With an `EMBEDDINGS_API_KEY` set, `search_docs` is semantic** (cosine over embeddings via
+`rag_index`), which is the direct fix for this failure — meaning-based retrieval does not
+reward a terse section that merely repeats the query's words. This entry describes the
+**keyword fallback** the copilot uses when embeddings are unavailable; if you are seeing it,
+confirming the key is set is the first move.
+
+`docs_index` (the fallback) is keyword term-frequency over `docs/*.md` (79 sections), not
+semantic search, and **the model reformulates the user's question before searching**. Both
+facts matter when an answer looks confidently wrong.
 
 Observed 2026-07-20 on a question about partial regulatory coverage: the copilot answered
 from §4.3 below — a troubleshooting entry about the feature being misconfigured — when the
@@ -200,9 +207,12 @@ the sections returned. Without it this is guesswork.
 **Mitigations in place:** the system prompt's ground rules explicitly outrank `search_docs`,
 and say a troubleshooting section is not an answer to a coverage question.
 
-**If it recurs:** the fix is better scoring in `server/docs_index.py` (the length
-normalisation is the lever), or a more distinctive heading on the section being missed —
-not a vector database, for the reasons in that module's docstring.
+**If it recurs on the keyword fallback:** set `EMBEDDINGS_API_KEY` to switch to semantic
+retrieval; failing that, better scoring in `server/docs_index.py` (the length normalisation
+is the lever) or a more distinctive heading on the section being missed. `rag.db` is a
+rebuildable cache — deleting it and restarting re-embeds the corpus, which is the fix if a
+doc edit is not reflected in answers (embeddings re-embed only changed sections on restart,
+so this is rarely needed).
 
 ### 4.3 FERC panel empty for every ticker
 1. `FERC_ENABLED` is `False` in `config.py` (§1).
@@ -237,6 +247,21 @@ loudly. **Never "fix" either by hardcoding an id.**
 Logged at ERROR. The pull was truncated; because absent rows are soft-retained, the data
 looks healthy. Re-run the sync. If it persists, the dataset has outgrown the single-request
 model and needs a different strategy.
+
+### 4.7 SEC filing "open" links 404 for one company
+Symptom: the filing links in a company's SEC panel (and its key-form strip) all 404, while
+every other company is fine. Cause: `company_tickers.json` mapped the ticker to a **newly-
+assigned alias CIK** that owns no `/Archives` folder, while the documents still live under the
+company's original registrant CIK. Seen with **XOM** (mapped to `2115436`; documents under
+`34088`).
+
+Handled automatically: `sec_client._archive_cik` detects the mismatch (the mapped CIK never
+appears among the company's own accession-number prefixes) and resolves the registrant via
+EDGAR's 10-K filer lookup, cached per process. A log line records it:
+`SEC archive CIK for XOM: ticker maps to 2115436 but documents live under 34088`. If a *new*
+company shows 404 links and no such line appears, the mismatch detection missed it — check
+whether the mapped CIK does appear as a self-filed accession prefix (a partial self-filer would
+defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the correct folder.
 
 ---
 

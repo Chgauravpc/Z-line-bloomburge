@@ -9,8 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import (config, ferc_client, ferc_project, ferc_store, fred_client,
-                    news_client, sec_client, stream_client, yf_client)
+from server import (config, embeddings, ferc_client, ferc_project, ferc_store, fred_client,
+                    news_client, rag_index, rag_store, sec_client, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
 from server.ferc_store import init_ferc_db
@@ -306,6 +306,20 @@ async def lifespan(app: FastAPI):
             log.info("ferc.db ready at schema version %d", version)
         except Exception:
             log.exception("ferc.db init failed -- FERC features disabled this run")
+
+    # RAG embedding cache: init the store, then embed the doc corpus off the event loop so a
+    # slow first embedding (or a missing key) never delays startup. build_docs is a no-op
+    # without an embeddings key, in which case search_docs stays on the keyword fallback.
+    if config.EMBEDDINGS_ENABLED:
+        try:
+            await asyncio.to_thread(rag_store.init_rag_db)
+            if embeddings.available():
+                asyncio.create_task(asyncio.to_thread(rag_index.build_docs))
+                log.info("rag.db ready -- embedding the doc corpus in the background")
+            else:
+                log.info("rag.db ready -- no embeddings key, search_docs uses keyword search")
+        except Exception:
+            log.exception("rag.db init failed -- copilot doc search falls back to keyword")
 
     tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
     log.info("started %d background refresh loops", len(tasks))
