@@ -509,6 +509,12 @@ RAG_MIN_SCORE = 0.40
 # Cap the number of chunks one company's filings may contribute. A 10-K runs to hundreds of
 # pages; without a cap a single ticker could dominate rag.db and the model's context.
 SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
+# Filing text is cached RAW (fetched + chunked once, no embedding cost) and embedded LAZILY at
+# query time: a cheap keyword pre-filter narrows a filing's chunks to this many candidates, and
+# only those get embedded before the cosine rank. This is what keeps search_filings inside a
+# free embeddings tier's per-request token budget -- embedding ~8 relevant chunks per question
+# instead of an entire 10-K up front. Vectors are persisted, so overlapping questions reuse them.
+RAG_SEC_PREFILTER_K = 8
 # Which filing forms get embedded for search_filings. The narrative disclosure lives in the
 # annual/quarterly reports; 8-Ks and ownership forms are handled by other tools.
 SEC_RAG_FORMS = ("10-K", "10-Q")

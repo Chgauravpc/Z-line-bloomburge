@@ -69,7 +69,7 @@ the loop that streams quotes.
 |---|---|---|
 | `docs_index.py` | 168 | Keyword TF search over `docs/*.md`; the fallback when embeddings are off |
 | `rag_store.py` | 118 | `rag.db` — migration-versioned cache of chunk embeddings |
-| `rag_index.py` | 220 | Build/search: doc + lazy SEC-filing embeddings, cosine ranking, keyword fallback |
+| `rag_index.py` | 330 | Build/search: doc embeddings + query-time SEC-filing retrieval (raw cache → keyword pre-filter → embed few), cosine ranking, keyword fallback |
 
 ### FERC pipeline (see §6)
 | Module | Lines | Responsibility |
@@ -265,23 +265,28 @@ configured — the text of SEC filings.
 | `get_history(ticker, period)` | `hist:*` then `yf_client.fetch_history` | **aggregates only**, never bars — see below |
 | `query_ferc_sql(sql)` | `ferc.db` via `ferc_sql.run_query` | model-generated SQL; see `docs/SCHEMA.md §2.5` |
 | `search_docs(query)` | `docs/*` via `rag_index` (semantic) → `docs_index` (keyword fallback) | questions about the system itself; every result carries a `file#section` citation |
-| `search_filings(ticker, query)` | SEC 10-K/10-Q text via `rag_index`, embedded lazily into `rag.db` | the company's own as-filed words; gated on embeddings + `SEC_ENABLED` |
+| `search_filings(ticker, query)` | SEC 10-K/10-Q text via `rag_index`, cached raw then embedded per-query into `rag.db` | the company's own as-filed words; gated on `SEC_ENABLED` (degrades to keyword ranking without embeddings) |
 
 The two FERC tools are gated on `config.FERC_ENABLED`; `search_filings` is gated on
-`config.SEC_ENABLED` **and** an embeddings key present at startup (it has no keyword fallback,
-so a keyless deployment must not advertise it). A tool whose source is disabled is worse than
-a missing one: the model calls it, gets a refusal string, and has spent a metered round
-learning what the schema could have told it for free.
+`config.SEC_ENABLED` alone. Unlike before, it does **not** require an embeddings key: without
+one it keyword-ranks the cached filing text instead of embedding it, so it still returns real
+passages. A tool whose *source* is disabled is worse than a missing one — the model calls it,
+gets a refusal string, and has spent a metered round — which is why the gate tracks the data
+source, not the optional embeddings key.
 
 **The RAG layer.** `search_docs` retrieves by *meaning*, not keyword overlap: `server/
 embeddings.py` embeds the query (OpenAI-compatible `/v1/embeddings`, pure-Python cosine — no
 numpy), and `server/rag_index.py` ranks it against section vectors cached in `rag.db` (its own
 migration-versioned SQLite file, mirroring `ferc_store`). The doc corpus is embedded at
-startup; SEC filings are embedded **lazily** the first time `search_filings` names a ticker,
-so cost tracks demand rather than pre-embedding 524 companies. With no embeddings key the
-whole layer degrades to the original `docs_index` keyword search — the copilot still answers,
-just without semantic matching. Embeddings hit a different provider than the OpenRouter chat
-budget, so they are not charged against the 50/day cap.
+startup. **SEC filings are handled query-first to bound cost**: `search_filings` caches a
+company's filing text *raw* (one fetch, no embedding tokens) on first mention, then per query
+keyword-pre-filters to `RAG_SEC_PREFILTER_K` (~8) candidate chunks and embeds **only those**,
+persisting the vectors so overlapping questions reuse them. Embedding a whole 10-K up front
+(~22K tokens) exceeds a free embeddings tier's per-request budget; embedding a handful of
+query-relevant chunks does not. With no embeddings key the whole layer degrades to keyword
+ranking — `docs_index` for docs, an in-filing TF rank for filings — so the copilot still
+answers, just without semantic matching. Embeddings hit a different provider than the
+OpenRouter chat budget, so they are not charged against the 50/day cap.
 
 **Two sizing rules that are easy to get wrong.** Tool schemas are re-sent on *every round*
 of the agent loop (`llm.run_tools` rebuilds `payload["tools"]` each iteration), and so are

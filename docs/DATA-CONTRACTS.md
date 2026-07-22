@@ -411,13 +411,17 @@ does **not** parse. Those tickers are excluded from the universe for that reason
 
 ### 6.1 Filing text as a RAG corpus
 
-`search_filings` embeds the **text** of a company's latest 10-K and 10-Q (`SEC_RAG_FORMS`)
-so the copilot can answer what a filer *said*, not just its numbers. The primary document is
-fetched on demand the first time a ticker is asked about, converted to plain text
-(`sec_client._filing_to_text`, block-aware so paragraphs survive), chunked to
-`RAG_CHUNK_CHARS`, embedded, and cached in `rag.db` keyed by accession number — so a new
-filing adds chunks without duplicating old ones, and `SEC_RAG_MAX_CHUNKS_PER_TICKER` caps how
-much one company can inject.
+`search_filings` retrieves the **text** of a company's latest 10-K and 10-Q (`SEC_RAG_FORMS`)
+so the copilot can answer what a filer *said*, not just its numbers. It is **query-first** to
+bound embedding cost. The primary document is fetched on demand the first time a ticker is asked
+about, converted to plain text (`sec_client._filing_to_text`, block-aware so paragraphs
+survive), chunked to `RAG_CHUNK_CHARS`, and cached in `rag.db` **raw** (no embedding) keyed by
+accession number — so a new filing adds chunks without duplicating old ones, and
+`SEC_RAG_MAX_CHUNKS_PER_TICKER` caps how much one company can store. Then, per query, a keyword
+pre-filter narrows the filing's chunks to `RAG_SEC_PREFILTER_K` candidates and **only those are
+embedded** before the cosine rank; the vectors are written back so overlapping questions reuse
+them. Embedding a whole 10-K up front (~22K tokens) exceeds a free embeddings tier's per-request
+budget — embedding a handful of query-relevant chunks does not.
 
 **Contract for consumers:** this text is the issuer's **own as-filed words** — self-authored,
 often promotional, and as old as the filing. The system prompt requires the copilot to
@@ -426,14 +430,17 @@ not a verified fact.
 
 ## 7. Embeddings (RAG retrieval)
 
-`search_docs` and `search_filings` retrieve by cosine similarity over embeddings, provider
-**OpenAI-compatible** (`config.EMBEDDINGS_API_URL`, model `text-embedding-3-small`), keyed by
-`EMBEDDINGS_API_KEY` (or `OPENAI_API_KEY`), read at call time. Vectors are cached in `rag.db`
-with the model id per row, so changing the model invalidates old vectors cleanly.
+`search_docs` and `search_filings` retrieve by cosine similarity over embeddings from an
+**OpenAI-compatible** provider (`config.EMBEDDINGS_API_URL` / `config.EMBEDDINGS_MODEL`;
+currently Voyage `voyage-3.5-lite`), keyed by `EMBEDDINGS_API_KEY` (or `OPENAI_API_KEY`), read
+at call time. Vectors are cached in `rag.db` with the model id per row, so changing the model
+invalidates old vectors cleanly (a filing chunk whose vector is from a superseded model is
+re-embedded on demand).
 
 **Degrade contract:** no key → `search_docs` falls back to `docs_index` keyword search and
-`search_filings` is not advertised. The copilot never hard-fails on a missing embeddings key;
-it loses semantic matching, not the tool. This mirrors every other subsystem's
-"missing key disables the feature, not the terminal" rule. Embeddings bill a different
-provider than OpenRouter, so they are **not** counted against the copilot's daily request
-budget.
+`search_filings` **keyword-ranks the cached filing text** instead of embedding it — both still
+answer, they just lose semantic matching, and `search_filings` remains advertised (gated on
+`SEC_ENABLED`, not on the embeddings key). The copilot never hard-fails on a missing embeddings
+key; it loses semantic matching, not the tool. This mirrors every other subsystem's "missing
+key disables the feature, not the terminal" rule. Embeddings bill a different provider than
+OpenRouter, so they are **not** counted against the copilot's daily request budget.

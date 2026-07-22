@@ -146,39 +146,80 @@ def test_build_docs_noop_without_embeddings(db_path, monkeypatch):
     assert rag_index.build_docs(db_path) == 0
 
 
-# --- lazy SEC filings -----------------------------------------------------------------------
+# --- query-time SEC filing injection --------------------------------------------------------
 
-def test_ensure_ticker_filings_embeds_and_caches(db_path, fake_embeddings, monkeypatch):
+def _fake_filing(monkeypatch, text, accession="0001-24-000001", form="10-K",
+                 filed="2025-02-21"):
+    """Point sec_client at one canned filing whose primary document is `text`."""
     from server import sec_client
     monkeypatch.setattr(config, "SEC_ENABLED", True)
     monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [
-        {"accession": "0001-24-000001", "form": "10-K", "filed": "2025-02-21",
-         "cik": "320193", "doc": "x.htm"}])
-    # Two short paragraphs sit well under RAG_CHUNK_CHARS, so they pack into one chunk --
-    # correct behaviour; the point here is that the filing is embedded and cached at all.
-    monkeypatch.setattr(sec_client, "rag_filing_text",
-                        lambda doc: "alpha alpha demand\n\nbeta risk factors")
+        {"accession": accession, "form": form, "filed": filed, "cik": "320193", "doc": "x.htm"}])
+    monkeypatch.setattr(sec_client, "rag_filing_text", lambda doc: text)
 
-    n = rag_index.ensure_ticker_filings("NVDA", db_path)
-    assert n >= 1
-    # A second call re-uses the cache (same accession) rather than re-embedding.
-    assert rag_index.ensure_ticker_filings("NVDA", db_path) == n
 
-    results = rag_index.search("alpha", kind="sec", ticker="NVDA", db_path=db_path)
+def test_search_filings_caches_raw_then_ranks(db_path, fake_embeddings, monkeypatch):
+    _fake_filing(monkeypatch, "alpha alpha demand\n\nbeta risk factors")
+    results = rag_index.search_filings("NVDA", "alpha", db_path=db_path)
     assert results
     assert results[0]["source"].startswith("NVDA 10-K 2025-02-21")
+    assert "content" in results[0]
 
 
-def test_ensure_ticker_filings_scoped_by_ticker(db_path, fake_embeddings, monkeypatch):
+def test_search_filings_is_scoped_by_ticker(db_path, fake_embeddings, monkeypatch):
     from server import sec_client
     monkeypatch.setattr(config, "SEC_ENABLED", True)
     monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [
-        {"accession": f"{t}-1", "form": "10-K", "filed": "2025-01-01",
-         "cik": "1", "doc": "x.htm"}])
-    monkeypatch.setattr(sec_client, "rag_filing_text",
-                        lambda doc: "alpha content here")
-    rag_index.ensure_ticker_filings("AAA", db_path)
-    rag_index.ensure_ticker_filings("BBB", db_path)
-    # A ticker-scoped search must not leak another company's chunks.
-    results = rag_index.search("alpha", kind="sec", ticker="AAA", db_path=db_path)
-    assert results and all("AAA" in r["source"] for r in results)
+        {"accession": f"{t}-1", "form": "10-K", "filed": "2025-01-01", "cik": "1",
+         "doc": "x.htm"}])
+    monkeypatch.setattr(sec_client, "rag_filing_text", lambda doc: "alpha content here")
+    rag_index.search_filings("AAA", "alpha", db_path=db_path)
+    results = rag_index.search_filings("BBB", "alpha", db_path=db_path)
+    # A query about BBB must never surface AAA's chunks, and vice versa.
+    assert results and all("BBB" in r["source"] for r in results)
+    aaa = rag_index.search_filings("AAA", "alpha", db_path=db_path)
+    assert aaa and all("AAA" in r["source"] for r in aaa)
+
+
+def test_search_filings_embeds_only_prefiltered_candidates(db_path, fake_embeddings, monkeypatch):
+    # Ten distinct paragraphs; only two mention the query term. However large the filing, the
+    # pre-filter must cap how many chunks are embedded in a single query -- the cost guarantee.
+    paras = [f"alpha topic {i}" if i < 2 else f"unrelated gamma matter {i}" for i in range(10)]
+    _fake_filing(monkeypatch, "\n\n".join(paras))
+    monkeypatch.setattr(config, "RAG_CHUNK_CHARS", 20)      # one paragraph per chunk
+    monkeypatch.setattr(config, "RAG_SEC_PREFILTER_K", 3)
+
+    embedded = []
+    monkeypatch.setattr(embeddings, "embed_texts",
+                        lambda texts, **kw: embedded.append(len(texts)) or [_vec(t) for t in texts])
+    rag_index.search_filings("NVDA", "alpha", db_path=db_path)
+    assert embedded and all(c <= 3 for c in embedded), embedded
+
+
+def test_search_filings_reuses_persisted_vectors(db_path, fake_embeddings, monkeypatch):
+    _fake_filing(monkeypatch, "alpha alpha demand\n\nbeta risk factors")
+    calls = []
+    monkeypatch.setattr(embeddings, "embed_texts",
+                        lambda texts, **kw: calls.append(len(texts)) or [_vec(t) for t in texts])
+    rag_index.search_filings("NVDA", "alpha", db_path=db_path)
+    first = sum(calls)
+    calls.clear()
+    # The same query again: the candidate chunks already carry current-model vectors, so the
+    # write-back means nothing is re-embedded -- overlapping questions spend nothing.
+    rag_index.search_filings("NVDA", "alpha", db_path=db_path)
+    assert first > 0 and sum(calls) == 0
+
+
+def test_search_filings_degrades_to_keyword_without_embeddings(db_path, monkeypatch):
+    monkeypatch.setattr(embeddings, "available", lambda: False)
+    _fake_filing(monkeypatch, "alpha alpha demand\n\nbeta unrelated risk")
+    results = rag_index.search_filings("NVDA", "alpha", db_path=db_path)
+    # No embeddings key, but the filing text is still fetched, cached, and keyword-ranked.
+    assert results and "alpha" in results[0]["content"]
+
+
+def test_search_filings_empty_when_no_filing_text(db_path, fake_embeddings, monkeypatch):
+    from server import sec_client
+    monkeypatch.setattr(config, "SEC_ENABLED", True)
+    monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [])
+    assert rag_index.search_filings("NVDA", "alpha", db_path=db_path) == []

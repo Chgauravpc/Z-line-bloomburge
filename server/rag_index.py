@@ -9,8 +9,10 @@ matching rather than returning nothing. Same in-band-degrade contract as the res
 Two corpora, two build strategies:
   * Docs are tiny (~79 sections) and change only on a deploy, so build_docs() embeds the
     whole corpus up front at startup and reconciles on every run (idempotent by content_hash).
-  * SEC filings are large and there are 524 tickers, so ensure_ticker_filings() embeds a
-    company's filings LAZILY -- the first time a filing question names it -- and caches them.
+  * SEC filings are large and there are 524 tickers, so search_filings() caches a company's
+    filing text RAW on first mention (no embedding cost), then at query time keyword-pre-filters
+    to a handful of candidate chunks and embeds ONLY those. Embedding a 10-K whole exceeds a free
+    embeddings tier's per-request token budget; embedding ~8 query-relevant chunks does not.
 
 Retrieval preserves the citation contract docs_index established: every result carries a
 `source` a reader can check the answer against. See docs_index.py's module docstring.
@@ -154,33 +156,35 @@ def _paragraph_chunks(text: str, target: int) -> list[str]:
     return chunks
 
 
-def ensure_ticker_filings(ticker: str, db_path=None) -> int:
-    """Embed a company's recent 10-K/10-Q text into rag.db if not already cached, and return
-    the number of chunks now available for it. Lazy by design: called the first time a filing
-    question names a ticker, so cost tracks demand instead of pre-embedding 524 names.
+# Sentinel embedding for a chunk that is cached RAW -- fetched and stored, not yet embedded.
+# Filing chunks start life this way; search_filings embeds a handful of them per query on demand.
+_UNEMBEDDED = ""
 
-    Keyed by accession number, so a new filing adds chunks without duplicating prior ones and
-    older filings' chunks remain searchable. Returns 0 (and logs) on any fetch/embed failure,
-    which leaves search(kind='sec') to return nothing rather than raise.
+
+def _cache_raw_filings(ticker: str, db_path=None) -> int:
+    """Fetch, chunk, and cache a company's recent 10-K/10-Q text into rag.db as RAW rows (no
+    embedding), if not already cached. Returns the number of raw chunks now stored for the ticker.
+
+    This is the expensive-once step, and it costs no embedding tokens: the network fetch and
+    HTML->text happen a single time per filing, keyed by accession so a new filing adds chunks
+    without duplicating prior ones. Embedding is deferred to search_filings. Returns 0 (and logs)
+    on any fetch failure, which leaves search_filings with nothing to rank rather than raising.
     """
-    if not (embeddings.available() and config.SEC_ENABLED):
+    if not config.SEC_ENABLED:
         return 0
     t = ticker.upper()
-    model = config.EMBEDDINGS_MODEL
 
     try:
-        accessions = sec_client.rag_filing_docs(t, config.SEC_RAG_FORMS)
+        docs = sec_client.rag_filing_docs(t, config.SEC_RAG_FORMS)
     except Exception as exc:
         log.warning("rag: could not list filings for %s: %s", t, exc)
-        accessions = []
+        docs = []
 
     with rag_store.get_rag_db(db_path) as conn:
         have = {r["accession"] for r in conn.execute(
-            "SELECT DISTINCT accession FROM chunk WHERE kind='sec' AND ticker=? AND model=?",
-            (t, model))}
+            "SELECT DISTINCT accession FROM chunk WHERE kind='sec' AND ticker=?", (t,))}
 
-    new_docs = [d for d in accessions if d["accession"] not in have]
-    for doc in new_docs:
+    for doc in [d for d in docs if d["accession"] not in have]:
         try:
             text = sec_client.rag_filing_text(doc)
         except Exception as exc:
@@ -188,33 +192,140 @@ def ensure_ticker_filings(ticker: str, db_path=None) -> int:
             continue
         if not text:
             continue
-        pieces = _paragraph_chunks(text, config.RAG_CHUNK_CHARS)[:config.SEC_RAG_MAX_CHUNKS_PER_TICKER]
+        pieces = _paragraph_chunks(
+            text, config.RAG_CHUNK_CHARS)[:config.SEC_RAG_MAX_CHUNKS_PER_TICKER]
         if not pieces:
             continue
         rows = []
         for i, body in enumerate(pieces):
             source = f"{t} {doc['form']} {doc['filed']} (part {i + 1})"
-            rows.append({"source": source, "body": body,
-                         "content_hash": _hash("sec", source, body)})
-        vectors = embeddings.embed_texts([r["body"] for r in rows], input_type="document",
-                                         retry_429=True)
-        if vectors is None:
-            log.warning("rag: embedding failed for %s %s", t, doc["accession"])
-            continue
+            rows.append((source, t, doc["accession"], _hash("sec", source, body), body,
+                         _UNEMBEDDED, config.EMBEDDINGS_MODEL, _now()))
         with rag_store.get_rag_db(db_path) as conn:
             conn.executemany(
                 "INSERT OR IGNORE INTO chunk (kind, source, ticker, accession, content_hash, "
                 "body, embedding, model, updated_at) VALUES ('sec', ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(r["source"], t, doc["accession"], r["content_hash"], r["body"],
-                  json.dumps(v), model, _now())
-                 for r, v in zip(rows, vectors)])
-        log.info("rag: embedded %d chunk(s) of %s %s %s",
+                rows)
+        log.info("rag: cached %d raw chunk(s) of %s %s %s",
                  len(rows), t, doc["form"], doc["filed"])
 
     with rag_store.get_rag_db(db_path) as conn:
         return conn.execute(
-            "SELECT COUNT(*) c FROM chunk WHERE kind='sec' AND ticker=? AND model=?",
-            (t, model)).fetchone()["c"]
+            "SELECT COUNT(*) c FROM chunk WHERE kind='sec' AND ticker=?", (t,)).fetchone()["c"]
+
+
+def _keyword_rank(query: str, rows: list, k: int) -> list:
+    """The cheap pre-filter: rank cached chunks by keyword overlap with the query and return the
+    top k, so only a handful ever get embedded. Reuses docs_index's tokenizer (stem + stopword
+    drop) so filing text is scored the same way the keyword doc search scores docs. Length-
+    normalised so a long chunk cannot win on raw term count alone. Falls back to the first k rows
+    when the query shares no term with any chunk -- the semantic rank may still separate them."""
+    q = set(docs_index._tokenize(query))
+    if not q:
+        return rows[:k]
+    scored = []
+    for r in rows:
+        toks = docs_index._tokenize(r["body"])
+        if not toks:
+            continue
+        overlap = sum(1 for tok in toks if tok in q)
+        if overlap:
+            scored.append((overlap / (len(toks) ** 0.5), r))
+    if not scored:
+        return rows[:k]
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [r for _s, r in scored[:k]]
+
+
+def _valid_vector(row) -> list | None:
+    """The row's embedding as a float list if it was embedded at the CURRENT model, else None.
+    A raw sentinel and a vector from a superseded model both read as None, so both are re-embedded
+    on demand -- the raw body never depends on the model, but a cosine comparison does."""
+    if row["model"] != config.EMBEDDINGS_MODEL:
+        return None
+    try:
+        vec = json.loads(row["embedding"])
+    except (ValueError, TypeError):
+        return None
+    return vec if vec else None
+
+
+def _sec_results(rows: list, top_k: int) -> list[dict]:
+    out = []
+    for r in rows[:top_k]:
+        body = r["body"]
+        if len(body) > config.DOCS_TOOL_MAX_CHARS:
+            body = body[:config.DOCS_TOOL_MAX_CHARS].rstrip() + "\n... (section truncated)"
+        out.append({"source": r["source"], "content": body})
+    return out
+
+
+def search_filings(ticker: str, query: str, top_k: int | None = None, db_path=None) -> list[dict]:
+    """Answer a filing-text question for one company, embedding only the chunks the query needs.
+
+    Pipeline: cache the ticker's filing text raw -> keyword pre-filter to RAG_SEC_PREFILTER_K
+    candidates -> embed just those (and the query) -> cosine rank -> top_k. Newly embedded vectors
+    are written back, so a later overlapping question reuses them and spends nothing. Degrades to
+    the keyword ranking itself when embeddings are unavailable or the query cannot be embedded --
+    the candidates are already narrowed to the one filing, so that is still a useful answer.
+    Returns [{source, content}] with the filing citation, or [] when no filing text could be
+    cached for the ticker.
+    """
+    top_k = top_k or config.RAG_TOP_K
+    if not query.strip():
+        return []
+
+    _cache_raw_filings(ticker, db_path)
+    t = ticker.upper()
+    try:
+        with rag_store.get_rag_db_readonly(db_path) as conn:
+            rows = conn.execute(
+                "SELECT content_hash, source, body, embedding, model FROM chunk "
+                "WHERE kind='sec' AND ticker=?", (t,)).fetchall()
+    except Exception:
+        return []
+    if not rows:
+        return []
+
+    candidates = _keyword_rank(query, rows, config.RAG_SEC_PREFILTER_K)
+    if not embeddings.available():
+        return _sec_results(candidates, top_k)
+
+    # Embed only the candidates that lack a current-model vector, then persist them so the next
+    # overlapping question reuses them for free.
+    to_embed = [r for r in candidates if _valid_vector(r) is None]
+    embedded: dict = {}
+    if to_embed:
+        vectors = embeddings.embed_texts([r["body"] for r in to_embed], input_type="document",
+                                         retry_429=True)
+        if vectors is None:
+            return _sec_results(candidates, top_k)   # embed failed -> keyword ranking stands
+        now = _now()
+        with rag_store.get_rag_db(db_path) as conn:
+            conn.executemany(
+                "UPDATE chunk SET embedding=?, model=?, updated_at=? WHERE content_hash=?",
+                [(json.dumps(v), config.EMBEDDINGS_MODEL, now, r["content_hash"])
+                 for r, v in zip(to_embed, vectors)])
+        embedded = {r["content_hash"]: v for r, v in zip(to_embed, vectors)}
+
+    qv = embeddings.embed_query(query)
+    if qv is None:
+        return _sec_results(candidates, top_k)
+
+    scored = []
+    for r in candidates:
+        vec = embedded.get(r["content_hash"]) or _valid_vector(r)
+        if vec is None:
+            continue
+        score = embeddings.cosine(qv, vec)
+        if score >= config.RAG_MIN_SCORE:
+            scored.append((score, r))
+    if not scored:
+        # Nothing cleared the doc-tuned floor. The keyword pre-filter already isolated the most
+        # on-topic passages of this one filing, so return those rather than nothing.
+        return _sec_results(candidates, top_k)
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return _sec_results([r for _s, r in scored], top_k)
 
 
 # --- Retrieval ------------------------------------------------------------------------------

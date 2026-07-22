@@ -29,7 +29,7 @@ and `.env.*` are gitignored.
 |---|---|---|
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
-| `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` is not advertised. |
+| `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
 | `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
 
 ```bash
@@ -247,6 +247,21 @@ loudly. **Never "fix" either by hardcoding an id.**
 Logged at ERROR. The pull was truncated; because absent rows are soft-retained, the data
 looks healthy. Re-run the sync. If it persists, the dataset has outgrown the single-request
 model and needs a different strategy.
+
+### 4.7 SEC filing "open" links 404 for one company
+Symptom: the filing links in a company's SEC panel (and its key-form strip) all 404, while
+every other company is fine. Cause: `company_tickers.json` mapped the ticker to a **newly-
+assigned alias CIK** that owns no `/Archives` folder, while the documents still live under the
+company's original registrant CIK. Seen with **XOM** (mapped to `2115436`; documents under
+`34088`).
+
+Handled automatically: `sec_client._archive_cik` detects the mismatch (the mapped CIK never
+appears among the company's own accession-number prefixes) and resolves the registrant via
+EDGAR's 10-K filer lookup, cached per process. A log line records it:
+`SEC archive CIK for XOM: ticker maps to 2115436 but documents live under 34088`. If a *new*
+company shows 404 links and no such line appears, the mismatch detection missed it — check
+whether the mapped CIK does appear as a self-filed accession prefix (a partial self-filer would
+defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the correct folder.
 
 ---
 

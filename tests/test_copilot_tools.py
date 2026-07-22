@@ -493,26 +493,30 @@ def test_system_prompt_forbids_inventing_fields():
 # --- RAG filing-text tool: gating + description invariant -----------------------------------
 
 def test_search_filings_schema_matches_its_docstring():
-    """The docstring==description invariant only checks tools currently in TOOL_SCHEMAS, and
-    search_filings is gated out without an embeddings key -- so pin it directly, or a drift in
-    the gated tool would ship unnoticed until someone sets the key in production."""
+    """Pin the docstring==description invariant for search_filings directly. It is covered by
+    the generic invariant whenever SEC is on, but pinning it here keeps the check even if a
+    deployment turns SEC off and drops it from TOOL_SCHEMAS."""
     def norm(text):
         return " ".join((text or "").split())
     schema = copilot.SEC_FILING_TOOL_SCHEMAS[0]["function"]
     assert norm(copilot.search_filings.__doc__) == norm(schema["description"])
 
 
-def test_search_filings_is_gated_out_without_embeddings():
-    """No embeddings key in the test environment, so the tool that has no keyword fallback
-    must not be advertised -- offering it would spend a metered round to return a refusal."""
-    assert "search_filings" not in copilot.TOOL_FNS
-    assert "search_filings" not in {s["function"]["name"] for s in copilot.TOOL_SCHEMAS}
+def test_search_filings_is_offered_whenever_sec_is_on():
+    """Filing-text search now keyword-degrades without an embeddings key (it ranks the cached
+    filing text instead of embedding it), so it is advertised whenever SEC data is enabled --
+    it is no longer gated behind an embeddings key as it once was."""
+    if not copilot.config.SEC_ENABLED:
+        return
+    assert "search_filings" in copilot.TOOL_FNS
+    assert "search_filings" in {s["function"]["name"] for s in copilot.TOOL_SCHEMAS}
 
 
-def test_search_filings_reports_when_unconfigured():
-    """Called directly (bypassing the gate), it degrades in-band rather than raising."""
+def test_search_filings_reports_when_no_text(monkeypatch):
+    """When no filing text can be retrieved it degrades in-band rather than raising."""
+    monkeypatch.setattr(copilot.rag_index, "search_filings", lambda *a, **k: [])
     out = copilot.search_filings("NVDA", "data center demand")
-    assert "NVDA" in out and "search" in out.lower()
+    assert "NVDA" in out and "retriev" in out.lower()
 
 
 # --- multi-turn conversation ----------------------------------------------------------------

@@ -18,7 +18,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from server import (
-    config, embeddings, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
+    config, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
     stream_client, yf_client,
 )
 from server.routers import news as news_router
@@ -496,17 +496,12 @@ def search_filings(ticker: str, query: str) -> str:
     Call this for questions about what a company SAID in its filings, its risk factors,
     strategy, or management discussion -- not for headline numbers, which get_quote and
     get_sec_detail already return."""
-    rows = rag_index.ensure_ticker_filings(ticker)
-    if not rows:
-        # No embeddings key, or the company files nothing parseable. Say which is likelier
-        # rather than implying the filing does not exist.
-        return (f"no searchable filing text for {ticker.upper()} -- either its 10-K/10-Q "
-                "could not be retrieved, or filing-text search is not configured on this "
-                "deployment")
-    results = rag_index.search(query, kind="sec", ticker=ticker, top_k=config.RAG_TOP_K)
+    results = rag_index.search_filings(ticker, query)
     if not results:
-        return (f"nothing in {ticker.upper()}'s recent filings matches that -- try different "
-                "wording, or the topic may not be discussed")
+        # No filing text could be cached: either its 10-K/10-Q could not be retrieved, or the
+        # ticker has none. Say so rather than implying the filing does not exist.
+        return (f"no searchable filing text for {ticker.upper()} -- its recent 10-K/10-Q "
+                "could not be retrieved")
     return str({
         "passages": results,
         "note": "these are the company's own as-filed words; cite the source and quote, "
@@ -731,9 +726,9 @@ FERC_TOOL_SCHEMAS = [
     },
 ]
 
-# Filing-text search has no keyword fallback (unlike search_docs), so it is advertised only
-# when it can actually run: SEC on, and an embeddings key present at startup. Gating on
-# embeddings.available() keeps a keyless deployment from offering a tool that can only refuse.
+# Filing-text search now degrades to keyword ranking over the cached filing text when no
+# embeddings key is present (rag_index.search_filings), so unlike before it is advertised
+# whenever SEC data is on -- see the _FILINGS_TOOL_ENABLED gate below.
 SEC_FILING_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -761,7 +756,10 @@ SEC_FILING_TOOL_SCHEMAS = [
     },
 ]
 
-_FILINGS_TOOL_ENABLED = config.SEC_ENABLED and embeddings.available()
+# Filing-text search degrades cleanly without an embeddings key -- it keyword-ranks the cached
+# filing text instead of embedding it (rag_index.search_filings) -- so the tool is offered
+# whenever SEC data is on, not only when embeddings are configured.
+_FILINGS_TOOL_ENABLED = config.SEC_ENABLED
 
 if config.FERC_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + FERC_TOOL_SCHEMAS
