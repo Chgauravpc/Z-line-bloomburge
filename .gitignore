@@ -26,5 +26,4 @@ rag.db-wal
 rag.db-shm
 
 # Local editor / agent state
-.claude/settings.local.json
-.claude/worktrees/
+.claude/
