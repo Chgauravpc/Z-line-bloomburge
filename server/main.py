@@ -10,14 +10,15 @@ from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
 from server import (config, eia_client, embeddings, ferc_client, ferc_project, ferc_store,
-                    fred_client, news_client, rag_index, rag_store, sec_client, stream_client,
-                    yf_client)
+                    fred_client, news_client, puc_client, rag_index, rag_store, sec_client,
+                    stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
+from server.puc_store import init_puc_db
 from server.routers import (auth, copilot, econ, eia, feed, ferc, history, keys, messages,
-                            news, sec, stream, universe, world)
+                            news, puc, sec, stream, universe, world)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -189,6 +190,13 @@ async def refresh_eia():
     await asyncio.to_thread(eia_client.sync_all)
 
 
+async def refresh_puc():
+    if not puc_client.available():
+        log.warning("PUC enabled but no state adapters are configured -- skipping sync")
+        return
+    await asyncio.to_thread(puc_client.sync_all)
+
+
 async def refresh_world():
     symbols = [s for _, s in
                config.WORLD_INDICES + config.WORLD_FX + config.WORLD_COMMODITIES + config.WORLD_CRYPTO]
@@ -297,6 +305,10 @@ EIA_TASKS = [
     ("eia", config.EIA_REFRESH_SEC, refresh_eia),
 ]
 
+PUC_TASKS = [
+    ("puc", config.PUC_REFRESH_SEC, refresh_puc),
+]
+
 
 async def _loop(name, interval, fn):
     while True:
@@ -326,6 +338,14 @@ async def lifespan(app: FastAPI):
             log.info("eia.db ready at schema version %d", version)
         except Exception:
             log.exception("eia.db init failed -- EIA features disabled this run")
+
+    if config.PUC_ENABLED:
+        try:
+            version = await asyncio.to_thread(init_puc_db)
+            log.info("puc.db ready at schema version %d", version)
+            puc_client.init_adapters_from_config()
+        except Exception:
+            log.exception("puc.db init failed -- State PUC features disabled this run")
 
     # RAG embedding cache: init the store, then embed the doc corpus off the event loop so a
     # slow first embedding (or a missing key) never delays startup. build_docs is a no-op
@@ -374,6 +394,14 @@ async def lifespan(app: FastAPI):
         else:
             log.warning("EIA_ENABLED but EIA_API_KEY is unset -- EIA loops not started")
 
+    if config.PUC_ENABLED:
+        if puc_client.available():
+            tasks += [asyncio.create_task(_loop(name, interval, fn))
+                      for name, interval, fn in PUC_TASKS]
+            log.info("started %d PUC refresh loops", len(PUC_TASKS))
+        else:
+            log.warning("PUC_ENABLED but no state adapters are configured -- PUC loops not started")
+
     yield
     for task in tasks:
         task.cancel()
@@ -396,6 +424,7 @@ app.include_router(sec.router)
 app.include_router(copilot.router)
 app.include_router(ferc.router)
 app.include_router(eia.router)
+app.include_router(puc.router)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 

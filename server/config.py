@@ -372,6 +372,11 @@ EIA_ROUTES = [
     },
 ]
 
+PUC_ENABLED = True
+PUC_REFRESH_SEC = 24 * 60 * 60
+PUC_SYNC_LIMIT = 200
+PUC_STATE_SOCRATA_CONFIGS: dict[str, dict] = {}
+
 # LLM (server/llm.py) -- OpenRouter, OpenAI chat-completions shape.
 #
 # The API key is the one value NOT pinned here: it is read from OPENROUTER_API_KEY at call
