@@ -1,0 +1,24 @@
+# Line endings.
+#
+# Everything committed here is already LF -- `git ls-files --eol` reports `i/lf` for every
+# text file. What was missing was anything pinning the *working tree*, so a Windows clone
+# with core.autocrlf=true checked all of it out as CRLF. Prettier defaults to LF, so
+# `npx eslint .` in zentinel-ai/ reported ~11,000 "Delete `CR`" errors -- enough noise to
+# make the linter useless for finding a real problem.
+#
+# `text=auto eol=lf` normalises on the way in (no change: already LF) and checks out LF on
+# every platform, so the lint result no longer depends on who cloned the repo.
+* text=auto eol=lf
+
+# Explicit, so a stray byte pattern can never get one of these misdetected as text and
+# corrupted by newline translation.
+*.wasm  binary
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.webp  binary
+*.woff  binary
+*.woff2 binary
+*.xlsx  binary
+*.db    binary
+*.pdf   binary
