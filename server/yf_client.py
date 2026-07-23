@@ -21,12 +21,12 @@ def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFram
     return pd.DataFrame()
 
 
-def _bulk_daily(symbols: list[str], period: str = "5d") -> dict[str, dict]:
+def _bulk_daily(symbols: list[str], period: str = "5d", threads: bool = True) -> dict[str, dict]:
     try:
         with _YF_LOCK:
             data = yf.download(
                 tickers=symbols, period=period, interval="1d",
-                group_by="ticker", threads=True, progress=False, auto_adjust=False,
+                group_by="ticker", threads=threads, progress=False, auto_adjust=False,
             )
     except Exception:
         log.exception("bulk daily download failed for %d symbols", len(symbols))
@@ -171,12 +171,12 @@ def fetch_earnings(ticker: str) -> dict:
 
 
 def fetch_world_quotes(symbols: list[str]) -> dict[str, dict]:
-    return _bulk_daily(symbols, period="5d")
+    return _bulk_daily(symbols, period="5d", threads=False)
 
 
 def fetch_yield_quotes(yield_tickers: dict[str, str]) -> dict[str, float]:
     symbols = list(yield_tickers.values())
-    raw = _bulk_daily(symbols, period="5d")
+    raw = _bulk_daily(symbols, period="5d", threads=False)
     out: dict[str, float] = {}
     for tenor, sym in yield_tickers.items():
         row = raw.get(sym)
