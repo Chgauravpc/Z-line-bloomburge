@@ -1,14 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  Download,
-  FileSpreadsheet,
-  Paperclip,
-  Sparkles,
-  Table2,
-  Upload,
-  X,
-} from "lucide-react";
+import { Download, FileSpreadsheet, Paperclip, Sparkles, Table2, Upload, X } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useModelChat, useModelUpload } from "@/hooks/use-model-copilot";
 import type { ModelChatTurn, ModelDownload } from "@/lib/repositories/types";
@@ -80,8 +72,7 @@ function ModelPage() {
             summary: res.summary ?? "",
           });
         },
-        onError: (err) =>
-          setNotice(err instanceof Error ? err.message : "Upload failed."),
+        onError: (err) => setNotice(err instanceof Error ? err.message : "Upload failed."),
       });
     },
     [upload],
@@ -159,13 +150,11 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Every derived cell is written as a live Excel formula over the figures you
-              supply — subtotals, EBIT, free cash flow, discount factors, enterprise value.
-              The copilot never writes a computed number and never invents one:{" "}
-              <span className="text-foreground">
-                anything it does not have, it asks you for
-              </span>
-              . Line items keep your own labels.
+              Every derived cell is written as a live Excel formula over the figures you supply —
+              subtotals, EBIT, free cash flow, discount factors, enterprise value. The copilot never
+              writes a computed number and never invents one:{" "}
+              <span className="text-foreground">anything it does not have, it asks you for</span>.
+              Line items keep your own labels.
             </p>
           </div>
         </section>
@@ -252,7 +241,9 @@ function ModelPage() {
               </button>
             </div>
             <div className="mono mt-1.5 text-[10px] text-muted-foreground">
-              {upload.isPending ? "reading file…" : "Enter to send · Shift+Enter for a new line · .xlsx / .csv up to 2MB"}
+              {upload.isPending
+                ? "reading file…"
+                : "Enter to send · Shift+Enter for a new line · .xlsx / .csv up to 2MB"}
             </div>
           </div>
         </section>
@@ -265,8 +256,8 @@ function EmptyState({ onPick }: { onPick: (q: string) => void }) {
   return (
     <div className="text-[12px] text-muted-foreground">
       <div className="mb-3">
-        Tell the copilot what to build. It will ask you for any figure or assumption it does
-        not have.
+        Tell the copilot what to build. It will ask you for any figure or assumption it does not
+        have.
       </div>
       <div className="flex flex-col gap-1.5">
         {SUGGESTIONS.map((s) => (
