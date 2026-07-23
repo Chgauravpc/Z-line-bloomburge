@@ -368,6 +368,23 @@ counts against the daily budget); any other exception is a bug in our request an
 retried. A 200-body upstream `502`/`503` (free-tier capacity exhausted) is also retried
 once.
 
+### 4.1 The modeling copilot's contract with the model
+
+`/api/model/chat` shares this key and this budget, but not the trust model. The AI console
+lets the model write prose containing numbers; the modeling copilot produces a **spreadsheet**,
+where a number in a cell reads as computed whether or not anything computed it.
+
+So the contract there is structural rather than instructional: the model's only route to the
+file is `build_model(spec)`, and a spec has **no field for a derived value** — no subtotal, no
+margin, no EBIT, no free cash flow, no enterprise value. Those are Excel formulas written by
+`server/modeling/`. A spec short of an input comes back as `MISSING INPUTS` listing what to
+ask the user for, and no workbook is produced. Uploaded figures and SEC seeds are passed
+through verbatim with the user's own labels.
+
+Practical consequence for anyone changing that code: **never add a spec field that accepts a
+computed figure**, however convenient. `tests/test_modeling_engine.py` fails the build if a
+section or assumption key ever collides with a derived-row key. See [MODELING.md](MODELING.md).
+
 ---
 
 ## 5. yfinance

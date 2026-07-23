@@ -12,6 +12,7 @@ const KEYS: { key: string; label: string; to?: string; action?: () => void }[] =
   { key: "F8", label: "WORLD", to: "/world" },
   { key: "F9", label: "NEWS", to: "/news" },
   { key: "F10", label: "SCREENER", to: "/screener" },
+  { key: "F11", label: "MODEL", to: "/model" },
   { key: "F12", label: "AI CONSOLE", action: () => aiConsoleState.toggle() },
 ];
 

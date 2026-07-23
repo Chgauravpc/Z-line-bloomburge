@@ -216,6 +216,33 @@ export type CopilotResponse = {
   answer: string;
 };
 
+export type ModelDownload = {
+  token: string;
+  filename: string;
+  url: string;
+};
+
+export type ModelChatResponse = {
+  answer: string;
+  /** Present only on the turn where the copilot actually built a workbook. */
+  download?: ModelDownload;
+};
+
+/** The upload endpoint answers 200 either way -- `error` is a rejection the user reads. */
+export type ModelUploadResponse = {
+  uploadToken?: string;
+  filename?: string;
+  periods?: string[];
+  rowCount?: number;
+  summary?: string;
+  error?: string;
+};
+
+export type ModelChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 export type QuoteSnapshotMessage = {
   type: "snapshot";
   d: Record<string, [number, number, number]>;

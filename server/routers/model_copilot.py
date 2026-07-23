@@ -1,0 +1,367 @@
+"""Modeling Copilot -- builds auditable Excel financial models from figures you supply.
+
+A second, separate copilot from server/routers/copilot.py. That one answers questions about
+live data; this one collects raw figures and assumptions and hands back a workbook.
+
+The whole design exists to make one failure impossible. The known failure mode of this
+system is a model inventing a plausible figure next to real ones, and a spreadsheet is the
+worst place for it: a number in a cell reads as computed whether or not anything computed
+it. So the LLM here never writes a value into a workbook. It has exactly one path to the
+file -- build_model(spec) -- and a spec has no field for a subtotal, a margin, or any other
+derived figure. Line items and their actuals come from the user, SEC data, or an upload;
+everything else is an Excel formula written by server/modeling/. A figure the copilot does
+not have, it asks for.
+
+Uploaded files are parsed in memory (server/modeling/uploads.py) and held in a
+process-local TTL buffer. Nothing here writes to disk.
+"""
+
+import json
+import logging
+
+from fastapi import APIRouter, File, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel
+
+from server import config, llm, llm_budget, modeling, sec_client
+from server.cache import cache
+from server.config import UNIVERSE
+from server.modeling import schema, store, uploads
+
+log = logging.getLogger("zlcg.model_copilot")
+
+router = APIRouter()
+
+_UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
+
+XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+SYSTEM_PROMPT = (
+    "You are the Z-Line Modeling Copilot. You build auditable financial models in Excel for "
+    "financial professionals: income statements, balance sheets, cash flow statements, "
+    "linked three-statement models, and DCF valuations.\n\n"
+
+    "HOW THE WORKBOOK IS PRODUCED. You never write numbers into cells. You gather two "
+    "things -- RAW INPUTS (historical actuals, as line items with the user's own labels) and "
+    "ASSUMPTIONS (growth, margins, tax rate, WACC, terminal growth, exit multiple) -- and "
+    "call build_model. A deterministic engine lays out those inputs and writes every derived "
+    "cell as a live Excel formula. Subtotals, margins, EBIT, net income, free cash flow, "
+    "discount factors, enterprise value: all formulas. You cannot supply any of them and "
+    "must not try.\n\n"
+
+    "NEVER INVENT A FIGURE. This is the whole point of the tool. If you do not have a "
+    "number, ASK THE USER FOR IT. Do not estimate revenue, do not assume an industry-typical "
+    "margin, do not fill a WACC because 9% is common. A model built on one invented input is "
+    "worse than no model, because every real figure around it makes the invented one look "
+    "verified. Asking a short, specific question is always the right move.\n\n"
+
+    "LINE ITEMS ARE THE USER'S. Use the labels the user or their data actually uses. Do not "
+    "impose a standard chart of accounts, do not rename their lines, do not add line items "
+    "they did not give you to make a statement look complete. A three-line income statement "
+    "built from three real lines is correct; a twelve-line one with nine invented lines is "
+    "not. In particular, NEVER pad a section with a placeholder row of zeros to fill it -- "
+    "if you have no figures for a section, leave that section out entirely.\n\n"
+
+    "SIGNS. Pass costs through exactly as the user or their file expressed them, and keep "
+    "one convention within a section: either all positive magnitudes or all negative. The "
+    "engine detects which and orients its formulas to match. Do not flip signs yourself, and "
+    "if a source mixes them, ask the user which they meant.\n\n"
+
+    "WORKING METHOD.\n"
+    "1. Establish what model they want and for which entity and periods.\n"
+    "2. Gather inputs. If they named a ticker, call get_sec_financials -- it returns only "
+    "what the terminal actually holds, which is a headline seed, not a full statement. If "
+    "they attached a file, call get_uploaded_inputs. Otherwise ask.\n"
+    "3. Call build_model. If it comes back with missing items, ask the user for exactly "
+    "those, in one short numbered list. Do not re-call build_model until you have them.\n"
+    "4. When it succeeds, tell the user the workbook is ready and list every assumption you "
+    "used and where each input came from (user / SEC / upload). Be terse.\n\n"
+
+    "Never claim to know what a model outputs. You write formulas; Excel computes them. Do "
+    "not state an enterprise value, a per-share value, or any other result -- you have not "
+    "computed it and must not guess it. Say the workbook computes it on open."
+)
+
+
+class Turn(BaseModel):
+    role: str
+    content: str
+
+
+class ChatBody(BaseModel):
+    question: str
+    history: list[Turn] = []
+    ticker: str | None = None
+    uploadToken: str | None = None
+
+
+class Session:
+    """Per-request state the tools close over: what was attached, and what got built."""
+
+    def __init__(self, upload_token: str | None):
+        self.upload_token = upload_token
+        self.download: dict | None = None
+
+
+def _get_sec_financials(ticker: str) -> str:
+    """Seed raw historical figures for a ticker from the terminal's own SEC data."""
+    t = (ticker or "").upper().strip()
+    facts = (cache.get("sec:facts") or {}).get(t) or {}
+    if not facts:
+        facts = sec_client.memoized("sec:facts", t, sec_client.fetch_company_facts) or {}
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    if not facts:
+        return (f"no SEC financial data for {t} -- ask the user for the figures, do not "
+                "supply your own")
+
+    out = {
+        "ticker": t,
+        "company": meta[0] if meta else None,
+        "asOf": facts.get("asOf"),
+        "unit": "USD (absolute, not millions)",
+        "latestQuarter": {
+            k: v for k, v in (("revenue", facts.get("rev")),
+                              ("netIncome", facts.get("netIncome")),
+                              ("eps", facts.get("eps"))) if v is not None
+        },
+        "balanceSheet": {
+            k: v for k, v in (("assets", facts.get("assets")),
+                              ("liabilities", facts.get("liabilities")),
+                              ("equity", facts.get("equity"))) if v is not None
+        },
+        "sharesOutstanding": facts.get("shares"),
+        "quarterlyRevenueTrend": facts.get("trend") or [],
+        "note": ("These are as-filed headline totals, NOT a full statement -- there is no "
+                 "cost or expense breakdown here. Treat them as a seed and ask the user for "
+                 "anything else the model needs. Do not derive missing lines from them."),
+    }
+    return str({k: v for k, v in out.items() if v not in (None, {}, [])})
+
+
+def _get_uploaded_inputs(session: Session) -> str:
+    parsed = store.uploads.get(session.upload_token) if session.upload_token else None
+    if not parsed:
+        return ("no file is attached to this conversation -- ask the user to drag one in, or "
+                "ask them for the figures directly")
+    return str({
+        "filename": parsed["filename"],
+        "periods": parsed["periods"],
+        "rows": parsed["rows"],
+        "note": ("These are the user's own labels and figures, read verbatim from their "
+                 "file. Group them into the model's sections keeping the labels exactly as "
+                 "they are."),
+    })
+
+
+def _build_model(session: Session, spec) -> str:
+    if isinstance(spec, str):
+        try:
+            spec = json.loads(spec)
+        except ValueError:
+            return "error: spec must be a JSON object"
+    if not isinstance(spec, dict):
+        return "error: spec must be a JSON object"
+
+    try:
+        data, summary = modeling.build(spec)
+    except modeling.SpecIncomplete as exc:
+        # Returned as text, not raised: the tool loop feeds this back so the model asks the
+        # user for these. This is the branch that replaces guessing.
+        return ("MISSING INPUTS -- do not build yet, and do not supply these yourself. Ask "
+                "the user for exactly:\n- " + "\n- ".join(exc.problems))
+    except Exception as exc:
+        log.warning("model build failed: %s", exc, exc_info=True)
+        return f"error building the workbook: {exc}"
+
+    filename = modeling.filename_for(spec, summary["modelType"])
+    token = store.workbooks.put({"filename": filename, "data": data})
+    session.download = {"token": token, "filename": filename,
+                        "url": f"/api/model/download/{token}"}
+    log.info("built %s for %s (%d bytes)", summary["modelType"],
+             summary["company"] or "?", len(data))
+    return str({
+        "status": "workbook built and ready to download",
+        "usedInputs": summary["lineItems"],
+        "usedAssumptions": summary["assumptions"],
+        "periods": summary["periods"],
+        "forecastPeriods": summary["forecastPeriods"],
+        "note": ("Every derived cell is a formula -- you do not know and must not state what "
+                 "the model computes to."),
+    })
+
+
+def _spec_doc() -> str:
+    lines = []
+    for key, m in schema.MODEL_TYPES.items():
+        if m.composite:
+            lines.append(f"- {key}: {m.title}. Combines {', '.join(m.composite)}.")
+            continue
+        secs = ", ".join(f"{s.key}{'*' if s.required else ''}" for s in m.sections)
+        assums = ", ".join(f"{a.key}{'?' if a.optional else ''}" for a in m.assumptions)
+        lines.append(f"- {key}: sections [{secs}] assumptions [{assums or 'none'}]")
+    return "\n".join(lines)
+
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sec_financials",
+            "description": (
+                "Look up a company's as-filed SEC headline financials to seed a model: "
+                "latest revenue, net income, EPS, total assets, liabilities, equity, shares "
+                "outstanding, and a quarterly revenue trend. Returns only what the terminal "
+                "holds -- there is no cost or expense breakdown, so this is a starting point "
+                "and never a complete statement. Call it when the user names a ticker."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. AAPL"},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_uploaded_inputs",
+            "description": (
+                "Read the spreadsheet or CSV the user attached to this conversation. Returns "
+                "their line-item labels and figures by period, verbatim. Call this whenever "
+                "the user mentions a file they dragged in."
+            ),
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "build_model",
+            "description": (
+                "Build the Excel workbook from raw inputs and assumptions. Every derived "
+                "cell is written as a live Excel formula by the engine -- you supply ONLY "
+                "actual figures and assumption values, never a subtotal, margin, EBIT, net "
+                "income, free cash flow or valuation. If anything is missing this returns "
+                "the list of what to ask the user for; ask for exactly those and call again."
+                "\n\nspec fields: model_type, company, units (e.g. 'USD millions'), periods "
+                "(historical column headings), forecast_periods (optional), sections (an "
+                "object mapping a section key to a list of {label, values, role?} where "
+                "values has one number per historical period and label is the USER'S OWN "
+                "wording; omit a section entirely rather than padding it with a zero row), "
+                "assumptions (an object of assumption key to number; percentages "
+                "as decimals, so 8% is 0.08). Optional role on a row is one of "
+                f"{', '.join(schema.ROLES)} and links statements together.\n\n"
+                f"Model types:\n{_spec_doc()}\n(* = required section, ? = optional assumption)"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "spec": {
+                        "type": "object",
+                        "description": "The model specification described above.",
+                    },
+                },
+                "required": ["spec"],
+            },
+        },
+    },
+]
+
+
+def _tools(session: Session) -> dict:
+    return {
+        "get_sec_financials": _get_sec_financials,
+        "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
+        "build_model": lambda spec=None, **_: _build_model(session, spec),
+    }
+
+
+@router.post("/api/model/upload")
+async def upload(file: UploadFile = File(...)):
+    """Parse a dragged .xlsx/.csv in memory and hand back a token. HTTP 200 either way --
+    a rejected upload is a normal outcome the user needs to read, not an error state."""
+    if not config.MODELING_ENABLED:
+        return {"error": "MODELING OFFLINE: the modeling copilot is disabled."}
+
+    # Read capped: an unbounded read would let a large upload allocate before any size
+    # check could run.
+    data = await file.read(config.MODELING_UPLOAD_MAX_BYTES + 1)
+    try:
+        parsed = uploads.parse(file.filename or "", data)
+    except uploads.UploadRejected as exc:
+        return {"error": str(exc)}
+
+    token = store.uploads.put(parsed)
+    return {
+        "uploadToken": token,
+        "filename": parsed["filename"],
+        "periods": parsed["periods"],
+        "rowCount": len(parsed["rows"]),
+        "summary": uploads.summarize(parsed),
+    }
+
+
+@router.get("/api/model/download/{token}")
+def download(token: str):
+    entry = store.workbooks.get(token)
+    if not entry:
+        return Response("This download has expired -- rebuild the model to get a fresh link.",
+                        status_code=404, media_type="text/plain")
+    return Response(
+        entry["data"], media_type=XLSX_MEDIA,
+        headers={"Content-Disposition": f'attachment; filename="{entry["filename"]}"'},
+    )
+
+
+@router.post("/api/model/chat")
+def chat(body: ChatBody):
+    """One conversational turn. Always HTTP 200 with {answer, download?} -- like /api/copilot,
+    failures are reported in-band because the frontend renders whatever comes back."""
+    if not config.MODELING_ENABLED:
+        return {"answer": "MODELING OFFLINE: the modeling copilot is disabled."}
+    if not llm.available():
+        return {"answer": "MODELING OFFLINE: no API key configured yet. "
+                          "Set OPENROUTER_API_KEY and restart the server."}
+    if llm_budget.soft_limit_reached():
+        return {"answer": "MODELING BUSY: near today's request quota "
+                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
+                          "Resets at midnight UTC, or add OpenRouter credit to raise it."}
+
+    session = Session(body.uploadToken)
+
+    prior = [{"role": t.role, "content": t.content} for t in body.history
+             if t.role in ("user", "assistant") and t.content]
+    prior = prior[-config.MODELING_HISTORY_MAX_MSGS:]
+
+    context = []
+    if body.ticker:
+        context.append(f"The user is looking at {body.ticker.upper()}.")
+    if session.upload_token and store.uploads.get(session.upload_token):
+        parsed = store.uploads.get(session.upload_token)
+        context.append(f"A file is attached: {parsed['filename']} -- "
+                       f"{uploads.summarize(parsed)}. Call get_uploaded_inputs to read it.")
+
+    question = body.question
+    if context:
+        question = " ".join(context) + "\n\n" + question
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        *prior,
+        {"role": "user", "content": question},
+    ]
+
+    try:
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+    except llm.LLMRateLimitError:
+        return {"answer": "MODELING BUSY: rate limited upstream. Try again shortly."}
+
+    if answer is None:
+        return {"answer": "MODELING ERROR: the model call failed. Check server logs."}
+
+    out: dict = {"answer": answer}
+    if session.download:
+        out["download"] = session.download
+    return out

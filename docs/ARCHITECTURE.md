@@ -78,8 +78,17 @@ the loop that streams quotes.
 | `ferc_project.py` | 555 | Raw rows → curated tables; the ticker map |
 | `ferc_form1.py` | 349 | PUDL → `form1_facts` (CLI, not a loop) |
 
+### Modeling engine (see [MODELING.md](MODELING.md))
+| Module | Responsibility |
+|---|---|
+| `modeling/schema.py` | Model shapes — sections, relationships, required assumptions. **No line items.** |
+| `modeling/builder.py` | openpyxl layer: writes caller figures as literals, everything else as formulas |
+| `modeling/templates.py` | One builder per model type, plus the DCF bridge and sensitivity grid |
+| `modeling/uploads.py` | In-memory `.xlsx`/`.csv` parsing |
+| `modeling/store.py` | TTL buffers for uploads and built workbooks — no disk |
+
 ### Routers
-21 routes across 13 files. Full list in [RUNBOOK.md](RUNBOOK.md).
+Full list in [RUNBOOK.md](RUNBOOK.md).
 
 ## 4. The cache
 
@@ -332,24 +341,22 @@ requests through), with HTTP 429 → `LLMRateLimitError` unchanged as the real b
 
 ## 8. Frontend
 
-`index.html` — one file, no build step, no framework, no bundler. Vanilla JS with global
-state (`MKT`, `PF`, `CS`). Served as a static file by FastAPI.
+`zentinel-ai/` — a TanStack Start (React 19 + Vite + Tailwind) app, file-based routing under
+`src/routes/`, data access isolated in `src/lib/repositories/` and surfaced through
+`src/hooks/`. It is a separate dev server that proxies `/api`, `/ws` and `/vendor` to this
+backend (`vite.config.ts`); FastAPI itself serves only the API and `/vendor`. This replaced
+the single-file vanilla-JS `index.html` terminal in mid-2026 — anything in these docs still
+describing global `MKT`/`PF`/`CS` state or an `mdToHtml` renderer refers to that removed file.
 
-The command bar (`bbg>`) dispatches on the first token: `BUY`, `ALERT`, `WATCH`,
-`UNWATCH`, `DEMO`, panel names, and `AI ` for the copilot. Anything unrecognised is
-treated as a ticker lookup.
+The AI copilot is a slide-over console (`components/ai-console.tsx`, F12), posting single
+questions to `/api/copilot`.
 
-Function-key bar F1–F10 switch panels; **F11 and the `11·AI` tab open the copilot.** The
-copilot is a first-class panel (tab 11), not the pop-over overlay it was through mid-2026:
-that overlay was single-shot and rendered answers as raw `textContent`, so the model's
-markdown tables came out as literal pipes. The tab holds a **multi-turn conversation** — the
-frontend keeps the running exchange in `AI_HISTORY` and posts the trimmed prior turns as
-`history` so a follow-up like "and its gas capacity?" resolves against what was already asked
-(`/api/copilot` re-caps this at `COPILOT_HISTORY_MAX_MSGS` as a backstop). Answers are
-rendered as markdown by an **escape-first, whitelist-only** renderer (`mdToHtml`): the string
-is HTML-escaped, then only a fixed set of markdown constructs becomes tags and links are
-limited to `http(s)`, so no raw model HTML ever reaches the DOM. Typing `AI <question>` in
-the command bar routes into the same tab. Example-prompt chips seed the empty state.
+**The MODEL tab (`12·MODEL`, F11, `routes/model.tsx`) is the modeling copilot** — a separate
+surface from the AI console, because it is a different job: it holds a multi-turn
+conversation over `/api/model/chat`, accepts a dragged `.xlsx`/`.csv`, and renders a download
+button on the turn where a workbook was actually built. It keeps its own history and posts
+the trimmed prior turns as `history`; the server re-caps at `MODELING_HISTORY_MAX_MSGS` as a
+backstop. See [MODELING.md](MODELING.md).
 
 **Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
 `p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every

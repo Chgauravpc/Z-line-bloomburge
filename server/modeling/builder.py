@@ -1,0 +1,307 @@
+"""Turns a validated spec into a worksheet whose every derived cell is an Excel formula.
+
+Two rules the rest of this package depends on:
+
+  * Caller figures go into cells as numbers, exactly once, in the historical columns. They
+    are the only literals in the file.
+  * Everything else -- subtotals, relationships, forecast columns, checks -- is a formula
+    string referencing those cells. openpyxl does NOT evaluate formulas, and that is the
+    point rather than a limitation: nothing in this process ever computes a number that
+    lands in the workbook, so there is no path by which a figure can appear that the
+    spreadsheet cannot re-derive in front of the user.
+
+Layout is two-pass. Pass one assigns a row number to every row that will exist, so a
+formula may reference a row defined below it (cash flow's beginning-cash points at ending
+cash). Pass two writes the cells.
+"""
+
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+
+from server.modeling import schema
+
+LABEL_COL = 1
+FIRST_DATA_COL = 2
+
+TITLE_FONT = Font(bold=True, size=13)
+SUB_FONT = Font(italic=True, size=9, color="666666")
+HEAD_FONT = Font(bold=True, size=10, color="FFFFFF")
+SECTION_FONT = Font(bold=True, size=10)
+TOTAL_FONT = Font(bold=True)
+CHECK_FONT = Font(bold=True, italic=True)
+HEAD_FILL = PatternFill("solid", fgColor="1F3864")
+ASSUM_FILL = PatternFill("solid", fgColor="FFF2CC")
+TOP_BORDER = Border(top=Side(style="thin"))
+TOPBOT_BORDER = Border(top=Side(style="thin"), bottom=Side(style="double"))
+
+FMT = {
+    "pct": "0.0%",
+    "x": '0.0"x"',
+    "num": "#,##0",
+    "money": "#,##0.0;(#,##0.0)",
+}
+MONEY = "#,##0.0;(#,##0.0)"
+
+
+def col(idx: int) -> str:
+    return get_column_letter(idx)
+
+
+class Sheet:
+    """A worksheet under construction: tracks where each named row landed."""
+
+    def __init__(self, ws, periods: list[str], forecast: list[str]):
+        self.ws = ws
+        self.periods = list(periods)
+        self.forecast = list(forecast)
+        self.all_periods = self.periods + self.forecast
+        self.rows: dict[str, int] = {}
+        self.assumption_rows: dict[str, int] = {}
+        # section key -> +1 / -1, filled by write_statement from the supplied data.
+        self.orientations: dict[str, int] = {}
+        self.cursor = 1
+
+    # --- geometry -------------------------------------------------------------------
+    @property
+    def n_hist(self) -> int:
+        return len(self.periods)
+
+    @property
+    def first_forecast_col(self) -> int:
+        return FIRST_DATA_COL + self.n_hist
+
+    def data_cols(self) -> range:
+        return range(FIRST_DATA_COL, FIRST_DATA_COL + len(self.all_periods))
+
+    def ref(self, name: str, c: int) -> str | None:
+        row = self.rows.get(name)
+        return f"{col(c)}{row}" if row else None
+
+    def assumption(self, key: str) -> str | None:
+        row = self.assumption_rows.get(key)
+        return f"${col(FIRST_DATA_COL)}${row}" if row else None
+
+    # --- writing --------------------------------------------------------------------
+    def blank(self, n: int = 1) -> None:
+        self.cursor += n
+
+    def title(self, text: str, subtitle: str = "") -> None:
+        self.ws.cell(self.cursor, LABEL_COL, text).font = TITLE_FONT
+        self.cursor += 1
+        if subtitle:
+            self.ws.cell(self.cursor, LABEL_COL, subtitle).font = SUB_FONT
+            self.cursor += 1
+        self.cursor += 1
+
+    def note(self, text: str) -> None:
+        if not text:
+            return
+        cell = self.ws.cell(self.cursor, LABEL_COL, text)
+        cell.font = SUB_FONT
+        cell.alignment = Alignment(wrap_text=False)
+        self.cursor += 2
+
+    def assumptions_block(self, model: schema.ModelType, values: dict) -> None:
+        head = self.ws.cell(self.cursor, LABEL_COL, "ASSUMPTIONS")
+        head.font = HEAD_FONT
+        head.fill = HEAD_FILL
+        self.ws.cell(self.cursor, FIRST_DATA_COL).fill = HEAD_FILL
+        self.cursor += 1
+        for a in model.assumptions:
+            val = values.get(a.key)
+            if val is None:
+                continue
+            self.ws.cell(self.cursor, LABEL_COL, a.label)
+            cell = self.ws.cell(self.cursor, FIRST_DATA_COL, val)
+            cell.number_format = FMT.get(a.fmt, MONEY)
+            cell.fill = ASSUM_FILL
+            self.assumption_rows[a.key] = self.cursor
+            self.cursor += 1
+        self.cursor += 1
+
+    def period_header(self) -> None:
+        self.ws.cell(self.cursor, LABEL_COL, "").fill = HEAD_FILL
+        for i, label in enumerate(self.all_periods):
+            c = FIRST_DATA_COL + i
+            cell = self.ws.cell(self.cursor, c, label)
+            cell.font = HEAD_FONT
+            cell.fill = HEAD_FILL
+            cell.alignment = Alignment(horizontal="right")
+        self.cursor += 1
+
+    def label_row(self, text: str, font=None) -> int:
+        cell = self.ws.cell(self.cursor, LABEL_COL, text)
+        if font:
+            cell.font = font
+        row = self.cursor
+        self.cursor += 1
+        return row
+
+
+def _sum_formula(sheet: Sheet, terms, c: int, multiplier: str | None) -> str | None:
+    """Signed sum of the named rows in column `c`, optionally scaled by an assumption.
+
+    A term's sign is multiplied by its section's orientation (see schema.orientation), so a
+    cost block supplied as negatives is ADDED rather than subtracted. Without this,
+    `revenue - costs` over an exported statement computes revenue + costs -- which is not a
+    formatting nit but a wrong gross profit, in a file whose whole purpose is being right.
+    """
+    pieces = []
+    for sign, name in terms:
+        ref = sheet.ref(name, c)
+        if ref is None:
+            continue
+        sign *= sheet.orientations.get(name, 1)
+        pieces.append(("-" if sign < 0 else "+") + ref)
+    if not pieces:
+        return None
+    body = "".join(pieces).lstrip("+")
+    if multiplier:
+        m = sheet.assumption(multiplier)
+        if m is None:
+            return None
+        return f"=({body})*{m}" if len(pieces) > 1 else f"={body}*{m}"
+    return f"={body}"
+
+
+def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
+                    linker=None) -> None:
+    """Lay out one statement: caller rows, subtotals, relationships.
+
+    `linker(sheet, role, c)` may return a formula string for a forecast cell whose value
+    comes from another sheet (three-statement mode). It is only ever consulted for forecast
+    columns, so supplied actuals are never overwritten.
+    """
+    sections = spec.get("sections") or {}
+    forecast = (sheet.forecast if model.supports_forecast and model.forecast_sections
+                else [])
+    sheet.orientations.update(schema.orientations(model, spec))
+
+    # --- pass one: reserve a row for everything that will exist ---------------------
+    plan: list[tuple] = []
+    row_at = sheet.cursor
+
+    for sec in model.sections:
+        rows = sections.get(sec.key) or []
+        if not rows:
+            continue
+        plan.append(("section", sec, row_at))
+        row_at += 1
+        item_rows = []
+        for item in rows:
+            item_rows.append((item, row_at))
+            row_at += 1
+        plan.append(("items", sec, item_rows))
+        sheet.rows[sec.key] = row_at
+        plan.append(("subtotal", sec, item_rows, row_at))
+        row_at += 2
+
+    present = set(sheet.rows)
+    for d in model.derived:
+        if any(r not in present for r in d.requires):
+            continue
+        if any(r in present for r in d.excludes):
+            continue
+        if d.key in present:
+            continue
+        sheet.rows[d.key] = row_at
+        present.add(d.key)
+        plan.append(("derived", d, row_at))
+        row_at += 1
+
+    # --- pass two: write ------------------------------------------------------------
+    for entry in plan:
+        kind = entry[0]
+        if kind == "section":
+            _, sec, r = entry
+            # The detected sign convention is stated on the sheet, not applied silently --
+            # a reader checking the gross-profit formula needs to see why it adds.
+            suffix = (" (supplied as negative figures)"
+                      if sheet.orientations.get(sec.key, 1) < 0 else "")
+            sheet.ws.cell(r, LABEL_COL, sec.title + suffix).font = SECTION_FONT
+        elif kind == "items":
+            _, sec, item_rows = entry
+            for item, r in item_rows:
+                _write_item(sheet, sec, item, r, forecast, linker)
+        elif kind == "subtotal":
+            _, sec, item_rows, r = entry
+            sheet.ws.cell(r, LABEL_COL, sec.subtotal).font = TOTAL_FONT
+            if item_rows:
+                top, bot = item_rows[0][1], item_rows[-1][1]
+                for c in sheet.data_cols():
+                    if not forecast and c >= sheet.first_forecast_col:
+                        continue
+                    cell = sheet.ws.cell(r, c, f"=SUM({col(c)}{top}:{col(c)}{bot})")
+                    cell.number_format = MONEY
+                    cell.font = TOTAL_FONT
+                    cell.border = TOP_BORDER
+        elif kind == "derived":
+            _, d, r = entry
+            _write_derived(sheet, d, r, forecast)
+
+    sheet.cursor = row_at + 1
+
+
+def _write_item(sheet: Sheet, sec: schema.Section, item: dict, r: int,
+                forecast: list[str], linker) -> None:
+    sheet.ws.cell(r, LABEL_COL, str(item.get("label", "")))
+    values = item.get("values") or []
+    for i, val in enumerate(values[:sheet.n_hist]):
+        cell = sheet.ws.cell(r, FIRST_DATA_COL + i, val)
+        cell.number_format = MONEY
+    role = item.get("role")
+    if role:
+        sheet.rows[f"role:{role}"] = r
+    if not forecast:
+        return
+    growth = sheet.assumption(sec.growth) if sec.growth else None
+    for i in range(len(forecast)):
+        c = sheet.first_forecast_col + i
+        formula = linker(sheet, role, c) if (linker and role) else None
+        if formula is None and growth:
+            formula = f"={col(c - 1)}{r}*(1+{growth})"
+        if formula is None:
+            continue
+        cell = sheet.ws.cell(r, c, formula)
+        cell.number_format = MONEY
+
+
+def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str]) -> None:
+    label = sheet.ws.cell(r, LABEL_COL, d.label)
+    if d.check:
+        label.font = CHECK_FONT
+    elif d.emphasis:
+        label.font = TOTAL_FONT
+    for c in sheet.data_cols():
+        if not forecast and c >= sheet.first_forecast_col:
+            continue
+        if d.kind == "opening":
+            if c == FIRST_DATA_COL:
+                ref = sheet.assumption(d.opening_assumption or "")
+                formula = f"={ref}" if ref else None
+            else:
+                prior = sheet.ref(d.terms[0][1], c - 1) if d.terms else None
+                formula = f"={prior}" if prior else None
+        else:
+            formula = _sum_formula(sheet, d.terms, c, d.multiplier)
+        if formula is None:
+            continue
+        cell = sheet.ws.cell(r, c, formula)
+        cell.number_format = MONEY
+        if d.check:
+            cell.font = CHECK_FONT
+        elif d.emphasis:
+            cell.font = TOTAL_FONT
+            cell.border = TOPBOT_BORDER
+
+
+def finish(wb) -> None:
+    """Column widths, and the flag that makes Excel recalculate on open. Without it a
+    reader can see empty derived cells until they force a recalc, which reads as a broken
+    file rather than as an unevaluated one."""
+    for ws in wb.worksheets:
+        ws.column_dimensions["A"].width = 42
+        for i in range(FIRST_DATA_COL, FIRST_DATA_COL + 24):
+            ws.column_dimensions[col(i)].width = 14
+        ws.freeze_panes = "B1"
+    wb.calculation.fullCalcOnLoad = True

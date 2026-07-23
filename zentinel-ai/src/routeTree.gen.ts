@@ -13,6 +13,7 @@ import { Route as WorldRouteImport } from './routes/world'
 import { Route as ScreenerRouteImport } from './routes/screener'
 import { Route as PortfolioRouteImport } from './routes/portfolio'
 import { Route as NewsRouteImport } from './routes/news'
+import { Route as ModelRouteImport } from './routes/model'
 import { Route as MessagesRouteImport } from './routes/messages'
 import { Route as HeatmapRouteImport } from './routes/heatmap'
 import { Route as FeedRouteImport } from './routes/feed'
@@ -39,6 +40,11 @@ const PortfolioRoute = PortfolioRouteImport.update({
 const NewsRoute = NewsRouteImport.update({
   id: '/news',
   path: '/news',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ModelRoute = ModelRouteImport.update({
+  id: '/model',
+  path: '/model',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MessagesRoute = MessagesRouteImport.update({
@@ -84,6 +90,7 @@ export interface FileRoutesByFullPath {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -97,6 +104,7 @@ export interface FileRoutesByTo {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -111,6 +119,7 @@ export interface FileRoutesById {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -126,6 +135,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -139,6 +149,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -152,6 +163,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -166,6 +178,7 @@ export interface RootRouteChildren {
   FeedRoute: typeof FeedRoute
   HeatmapRoute: typeof HeatmapRoute
   MessagesRoute: typeof MessagesRoute
+  ModelRoute: typeof ModelRoute
   NewsRoute: typeof NewsRoute
   PortfolioRoute: typeof PortfolioRoute
   ScreenerRoute: typeof ScreenerRoute
@@ -201,6 +214,13 @@ declare module '@tanstack/react-router' {
       path: '/news'
       fullPath: '/news'
       preLoaderRoute: typeof NewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/model': {
+      id: '/model'
+      path: '/model'
+      fullPath: '/model'
+      preLoaderRoute: typeof ModelRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/messages': {
@@ -262,6 +282,7 @@ const rootRouteChildren: RootRouteChildren = {
   FeedRoute: FeedRoute,
   HeatmapRoute: HeatmapRoute,
   MessagesRoute: MessagesRoute,
+  ModelRoute: ModelRoute,
   NewsRoute: NewsRoute,
   PortfolioRoute: PortfolioRoute,
   ScreenerRoute: ScreenerRoute,
