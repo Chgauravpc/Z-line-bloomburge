@@ -1,10 +1,13 @@
 import logging
+import threading
 
 import pandas as pd
 import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
 
 log = logging.getLogger("zlcg.yf")
+
+_YF_LOCK = threading.Lock()
 
 
 def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFrame:
@@ -20,10 +23,11 @@ def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFram
 
 def _bulk_daily(symbols: list[str], period: str = "5d") -> dict[str, dict]:
     try:
-        data = yf.download(
-            tickers=symbols, period=period, interval="1d",
-            group_by="ticker", threads=True, progress=False, auto_adjust=False,
-        )
+        with _YF_LOCK:
+            data = yf.download(
+                tickers=symbols, period=period, interval="1d",
+                group_by="ticker", threads=True, progress=False, auto_adjust=False,
+            )
     except Exception:
         log.exception("bulk daily download failed for %d symbols", len(symbols))
         return {}
@@ -51,10 +55,11 @@ def _bulk_daily(symbols: list[str], period: str = "5d") -> dict[str, dict]:
 def fetch_bulk_quotes(tickers: list[str]) -> dict[str, dict]:
     daily = _bulk_daily(tickers, period="5d")
     try:
-        intraday = yf.download(
-            tickers=tickers, period="1d", interval="1m",
-            group_by="ticker", threads=True, progress=False, auto_adjust=False,
-        )
+        with _YF_LOCK:
+            intraday = yf.download(
+                tickers=tickers, period="1d", interval="1m",
+                group_by="ticker", threads=True, progress=False, auto_adjust=False,
+            )
     except Exception:
         log.exception("intraday download failed for %d tickers", len(tickers))
         intraday = None
@@ -90,7 +95,8 @@ def _num(v):
 
 def fetch_fundamentals(ticker: str) -> dict:
     try:
-        info = yf.Ticker(ticker).get_info()
+        with _YF_LOCK:
+            info = yf.Ticker(ticker).get_info()
     except YFRateLimitError:
         raise
     except Exception:
@@ -123,7 +129,8 @@ def fetch_fundamentals(ticker: str) -> dict:
 def fetch_earnings(ticker: str) -> dict:
     empty = {"eps": None, "epsE": None, "eDate": None, "eDatePast": False}
     try:
-        df = yf.Ticker(ticker).get_earnings_dates(limit=8)
+        with _YF_LOCK:
+            df = yf.Ticker(ticker).get_earnings_dates(limit=8)
     except YFRateLimitError:
         raise
     except KeyError as exc:
@@ -181,7 +188,8 @@ def fetch_yield_quotes(yield_tickers: dict[str, str]) -> dict[str, float]:
 
 def fetch_history(ticker: str, yf_period: str, yf_interval: str) -> pd.DataFrame:
     try:
-        return yf.Ticker(ticker).history(period=yf_period, interval=yf_interval, auto_adjust=False)
+        with _YF_LOCK:
+            return yf.Ticker(ticker).history(period=yf_period, interval=yf_interval, auto_adjust=False)
     except Exception:
         log.warning("history fetch failed for %s period=%s interval=%s", ticker, yf_period, yf_interval, exc_info=True)
         return pd.DataFrame()
