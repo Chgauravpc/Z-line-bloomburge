@@ -63,9 +63,13 @@ in a fresh checkout — `dist/client` is gitignored, so it exists only after a l
 `npm run build`. The API is fine; the UI simply has not been built. Startup logs the same
 thing.
 
-**Symptom: the page loads but the header reads `DEMO DATA`.** The frontend fell back to
-`lib/mock-fallback.ts` because a fetch failed — the backend is down, on another port, or
-still cold. It is not a rendering bug; check `/api/universe` directly.
+**Symptom: the page loads but a panel shows an error state and the header pill reads
+`OFFLINE`.** A data hook's fetch failed — the backend is down, on another port, or still
+cold. This used to read `DEMO DATA` and show fabricated numbers instead: `lib/mock-fallback.ts`
+silently substituted mock data on any failure. That fallback is gone
+(`docs/ARCHITECTURE.md` §8) — a failed fetch now stays failed, the panel offers a `Retry`
+button (`components/panel-state.tsx`), and no fake row appears. It is not a rendering bug;
+check `/api/universe` directly.
 
 **Symptom: an unknown `/api/...` path returns HTML.** Should be impossible —
 `server/spa.py` reserves the API prefixes and `tests/test_spa.py` pins it. If it happens,
