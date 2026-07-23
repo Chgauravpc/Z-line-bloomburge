@@ -1,30 +1,9 @@
 """FERC Form 1 ingest, sourced from PUDL rather than parsed from FERC.
 
-Form 1 is NOT in the data.ferc.gov API catalog, so it has to come from somewhere else.
-PUDL (Catalyst Cooperative, catalyst.coop) publishes a maintained ETL spanning both Form 1
-reporting eras -- the Visual FoxPro DBF years (1994-2020) and the XBRL years (2021-present)
--- normalized into one schema, rebuilt nightly, and distributed free via the AWS Open Data
-Registry. Writing that ETL by hand would take weeks and be less correct: it means handling
-two taxonomies, a mid-stream taxonomy migration, dimensional XBRL contexts, and FERC's
-respondent-id churn.
-
---- THIS IS A CLI, NOT A BACKGROUND LOOP ----------------------------------------------
-Deliberately not wired into the refresh loops. pudl.sqlite is multiple GB; downloading it
-on a timer would dominate the app's disk and bandwidth for data that changes ONCE A YEAR
-(Form 1 is an annual filing). So this runs on demand:
-
     python -m server.ferc_form1 --pudl-db path/to/pudl.sqlite
     python -m server.ferc_form1 --pudl-db path/to/pudl.sqlite --dry-run
 
 Get pudl.sqlite from https://data.catalyst.coop/ (nightly builds, no credentials needed).
-
---- TABLE AND COLUMN NAMES ARE NOT YET VERIFIED ---------------------------------------
-PUDL's table naming has changed across releases (the modern convention is prefixed like
-`out_ferc1__yearly_...`, older releases used bare names like `plants_steam_ferc1`). The
-candidates below cover both conventions and are resolved against the actual sqlite schema
-at runtime -- so a naming change surfaces as a clear "no matching table" error naming what
-was tried, rather than a crash or, worse, silently empty output.
-
 Verify with:  python -m server.ferc_form1 --pudl-db <path> --list-tables
 """
 
@@ -39,14 +18,8 @@ from server import ferc_store
 
 log = logging.getLogger("zlcg.ferc.form1")
 
-# Recorded in form1_facts.source so a figure can always be traced to the release that
-# produced it, and so a PUDL schema change is visible as a source-string change.
 PUDL_VERSION = "pudl:nightly"
 
-# Candidate PUDL tables carrying respondent identity, newest naming convention first.
-# VERIFIED 2026-07-19 against the nightly build: the first entry is the one that exists.
-# The `respondent_id`-style names below it are pre-2023 PUDL and are kept only so an old
-# local copy still loads -- none of them are present in a current build.
 RESPONDENT_TABLES = (
     "core_pudl__assn_ferc1_pudl_utilities",
     "core_ferc1__yearly_respondent_id",
@@ -56,26 +29,8 @@ RESPONDENT_TABLES = (
 )
 
 # metric -> (candidate tables, candidate value columns, required filters).
-#
-# --- WHY FILTERS EXIST -----------------------------------------------------------------
-# VERIFIED 2026-07-19. The first draft of this map assumed one column per metric, e.g. a
-# `total_operating_revenues` column on the income statement table. That is not how PUDL
-# models Form 1. These are LONG tables: the income statement carries ONE value column,
-# `dollar_value`, and a tag column, `income_type`, whose 60+ values include revenues,
-# every expense line, AND calculated subtotals. Summing it ungrouped adds revenue to
-# expenses to subtotals and produces a number with no meaning. `utility_plant_summary` has
-# the same shape via `utility_plant_asset_type` / `ending_balance`.
-#
-# Each table is also reported once per `utility_type` -- 'electric', 'gas', 'common', and
-# a 'total' rollup -- so omitting that filter double-counts every combination utility.
-# 'total' is the whole respondent, which is what a holdco-level figure should be: PG&E
-# 2023 reads $28.3B total against $21.0B electric-only, the difference being its gas
-# business.
-#
-# Filters are REQUIRED, not best-effort. If a declared filter column is missing from the
-# resolved table, the metric is skipped -- because the failure mode of applying the filter
-# loosely is a plausible-looking wrong number, which is far worse than a missing one.
-# With the filters applied, (utility, year) is unique: verified 0 duplicate groups.
+# Filters are required, not best-effort: if a declared filter column is missing from the
+# resolved table, the metric is skipped rather than summed unfiltered.
 METRICS = {
     "total_revenue": (
         ("out_ferc1__yearly_income_statements_sched114",
@@ -91,10 +46,6 @@ METRICS = {
         ("ending_balance",),
         {"utility_plant_asset_type": "utility_plant_net", "utility_type": "total"},
     ),
-    # all_plants unions steam, hydro, pumped storage and small plants. The earlier
-    # steam-only table undercounts any utility with meaningful hydro or renewables, and
-    # does so silently -- it returns a number, just the wrong one. Here SUM is correct
-    # and intended: the grain is one row per plant, so the sum is the fleet.
     "total_capacity_mw": (
         ("out_ferc1__yearly_all_plants",
          "out_ferc1__yearly_steam_plants_sched402",
@@ -152,8 +103,7 @@ def load_respondents(pudl_conn) -> dict:
 
 
 def map_respondents(respondents: dict) -> dict:
-    """{respondent_id: ticker} using the same hand-curated prefix map as the FERC
-    projections, so a name maps identically on both sides."""
+    """{respondent_id: ticker} using the same hand-curated prefix map as the FERC projections."""
     from server.ferc_project import ticker_for
     mapped = {rid: ticker_for(str(name)) for rid, name in respondents.items()}
     return {rid: t for rid, t in mapped.items() if t}
@@ -176,9 +126,6 @@ def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
                     metric, table, sorted(cols))
         return []
 
-    # A filter column that is not there means this table does not have the shape the
-    # filter was written against. Refuse rather than aggregating across the dimension we
-    # meant to pin -- see the METRICS comment.
     missing = [c for c in filters if c not in cols]
     if missing:
         log.warning("metric %s: table %s lacks filter column(s) %s -- skipping rather "
@@ -197,7 +144,6 @@ def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
         if not ticker:
             continue
         try:
-            # report_date may be a full date rather than a year.
             year_int = int(str(year)[:4])
         except (TypeError, ValueError):
             continue
@@ -210,25 +156,10 @@ def extract_metric(pudl_conn, metric: str, id_to_ticker: dict) -> list[tuple]:
 def consolidate(facts: list[tuple]) -> list[tuple]:
     """Roll per-respondent facts up to one row per (ticker, year, metric).
 
-    Form 1 is filed by OPERATING COMPANY, not by holdco. Duke Energy files as eight
-    separate respondents (Carolinas, Progress, Florida, Indiana, Ohio, Kentucky, and two
-    merchant LLCs); Alliant files as Wisconsin Power and Light plus Interstate Power. Our
-    universe is tickers, so many respondents map to one ticker.
-
-    form1_facts is keyed (ticker, report_year, metric), so without this step the upsert
-    resolved a ticker with N subsidiaries by LAST WRITE WINS -- discarding 5,186 of 8,533
-    facts on a real load and reporting one arbitrary subsidiary's revenue as the company's.
-    That is a wrong number wearing the costume of a right one, which is the failure mode
-    this pipeline exists to avoid.
-
-    SUM is the correct rollup for all three metrics: revenue, net utility plant, and
-    capacity are additive across legal entities. Note this is a SUM OF REGULATED
-    SUBSIDIARIES, not a consolidated GAAP total -- there is no intercompany elimination,
-    and unregulated affiliates file no Form 1 at all. Another reason it must never be
-    rendered beside the SEC 10-K figures (T-11).
-
-    respondent_id is retained only where exactly one respondent contributed; for a rollup
-    it is NULL, because naming one of eight would misattribute the total to it.
+    Form 1 is filed by operating company, not by holdco, so many respondents can map to
+    one ticker. SUM is the correct rollup for all three metrics; this is a sum of regulated
+    subsidiaries, not a consolidated GAAP total. respondent_id is retained only where
+    exactly one respondent contributed; otherwise it is NULL.
     """
     agg: dict = {}
     for ticker, rid, year, metric, value, units in facts:
@@ -248,7 +179,6 @@ def load(pudl_db_path, db_path=None, dry_run=False) -> dict:
     if not pudl_path.exists():
         raise FileNotFoundError(f"pudl.sqlite not found at {pudl_path}")
 
-    # Read-only: PUDL's database is an input, and a multi-GB artifact we must never modify.
     pudl_conn = sqlite3.connect(f"file:{pudl_path.as_posix()}?mode=ro", uri=True)
     try:
         respondents = load_respondents(pudl_conn)
@@ -320,9 +250,6 @@ def main(argv=None):
                          "table/column candidates when PUDL's naming changes")
     args = ap.parse_args(argv)
 
-    # A missing pudl.sqlite is the overwhelmingly common way to invoke this wrong -- the
-    # file is a multi-GB manual download. Report it as a CLI error rather than letting the
-    # FileNotFoundError traceback out, which reads like a crash in our code.
     if not Path(args.pudl_db).exists():
         print(f"error: pudl.sqlite not found at {args.pudl_db}\n"
               f"       download a nightly build from https://data.catalyst.coop/",

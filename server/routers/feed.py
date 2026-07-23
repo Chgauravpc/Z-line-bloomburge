@@ -8,10 +8,6 @@ router = APIRouter()
 
 
 def _synthetic_bid_ask(p: float) -> tuple[float, float]:
-    """Same approximation the old client-side sim used. Real bid/ask from yfinance's
-    bulk endpoints is unreliable (frequently 0/None outside market hours), so every
-    feed row is currently synthetic -- flagged via bidAskSynthetic rather than
-    presented as real NBBO."""
     sp = p * 0.0006 + 0.01
     return round(p - sp / 2, 2), round(p + sp / 2, 2)
 

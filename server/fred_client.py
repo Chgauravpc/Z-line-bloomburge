@@ -1,8 +1,3 @@
-"""FRED public no-key CSV endpoint. Used only for series yfinance doesn't expose
-(short/long Treasury tenors, Fed funds, PCE, unemployment, GDP). Failures return None
-so callers keep whatever they last cached rather than overwriting with a fabricated value.
-"""
-
 import csv
 import io
 import logging
@@ -38,7 +33,6 @@ def _fetch_series(series_id: str) -> list[tuple[date, float]]:
 
 
 def fetch_latest(series_id: str) -> Optional[float]:
-    """Most recent non-missing observation."""
     try:
         series = _fetch_series(series_id)
     except Exception:
@@ -50,8 +44,6 @@ def fetch_latest(series_id: str) -> Optional[float]:
 
 
 def fetch_latest_yoy_pct(series_id: str) -> Optional[float]:
-    """YoY % change for an index-level series (e.g. PCEPI), using the observation
-    closest to (but not after) one year before the latest date."""
     try:
         series = _fetch_series(series_id)
     except Exception:

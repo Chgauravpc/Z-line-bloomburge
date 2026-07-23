@@ -1,7 +1,3 @@
-"""SQLite storage for accounts and E2EE messaging. The server only ever stores
-ciphertext + public key material here -- private keys and plaintext never reach it.
-"""
-
 import contextlib
 import sqlite3
 from pathlib import Path

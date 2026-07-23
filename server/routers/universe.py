@@ -23,11 +23,6 @@ def get_universe(response: Response):
         f = fundamentals.get(t, {})
         e = earnings.get(t, {})
         sf = sec_facts.get(t, {})
-        # Overlay SEC as-filed values where present, falling back to yfinance:
-        #   eps  <- diluted EPS straight from the 10-Q/10-K (else yfinance reported EPS)
-        #   rev  <- as-filed revenue, dollars -> billions to match the panel's "N.NB" format
-        # shares/epsTTM are the exact denominators the client uses to recompute market cap
-        # and P/E live off the streamed price (see index.html applyTick/repaintTicks).
         eps = sf.get("eps") if sf.get("eps") is not None else e.get("eps")
         rev = (sf["rev"] / 1e9) if sf.get("rev") is not None else None
         items.append(UniverseItem(

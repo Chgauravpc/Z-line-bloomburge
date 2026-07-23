@@ -1,7 +1,3 @@
-"""Password hashing + opaque server-side sessions. Session tokens are random and
-stored server-side (revocable), not signed/self-contained like a JWT.
-"""
-
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -50,9 +46,6 @@ def delete_session(token: str) -> None:
 
 
 def user_for_token(token: Optional[str]):
-    """Shared by the Cookie-based HTTP dependencies below and the WebSocket handshake
-    in routers/messages.py, which has no access to FastAPI's Cookie() dependency
-    injection and must read the session cookie manually."""
     if not token:
         return None
     with get_db() as db:

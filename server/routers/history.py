@@ -18,7 +18,6 @@ async def _load(ticker: str, period: str, fallback: Optional[str] = None) -> His
     df = await asyncio.to_thread(yf_client.fetch_history, ticker, yf_period, yf_interval)
 
     if df.empty and period == "1D" and fallback is None:
-        # intraday bars unavailable (weekend/holiday/no data yet) -- fall back one tier
         return await _load(ticker, "5D", fallback="5D")
 
     points = []

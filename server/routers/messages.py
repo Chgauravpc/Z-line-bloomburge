@@ -12,9 +12,6 @@ log = logging.getLogger("zlcg.messages")
 
 router = APIRouter()
 
-# Single-process live-delivery registry: user_id -> connected WebSocket. Fine at this
-# app's scale; a multi-process deployment would need a pub/sub layer (e.g. Redis)
-# instead, since this dict wouldn't be shared across worker processes.
 CONNECTIONS: dict = {}
 
 

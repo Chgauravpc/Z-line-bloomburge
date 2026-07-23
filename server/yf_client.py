@@ -1,8 +1,3 @@
-"""All yfinance calls, isolated here so callers (background refresh loops) never touch
-the yfinance/pandas API directly. Every function is defensive: partial/total failures
-return empty/None rather than raising, since these run unattended in background loops.
-"""
-
 import logging
 
 import pandas as pd
@@ -24,7 +19,6 @@ def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFram
 
 
 def _bulk_daily(symbols: list[str], period: str = "5d") -> dict[str, dict]:
-    """Latest close + previous close + day chg% for a batch of symbols, one HTTP round-trip."""
     try:
         data = yf.download(
             tickers=symbols, period=period, interval="1d",
@@ -55,8 +49,6 @@ def _bulk_daily(symbols: list[str], period: str = "5d") -> dict[str, dict]:
 
 
 def fetch_bulk_quotes(tickers: list[str]) -> dict[str, dict]:
-    """Live-ish price (latest intraday minute bar, falling back to latest daily close)
-    plus previous-close-based day change %, for the whole universe in ~2 HTTP calls."""
     daily = _bulk_daily(tickers, period="5d")
     try:
         intraday = yf.download(
@@ -100,11 +92,6 @@ def fetch_fundamentals(ticker: str) -> dict:
     try:
         info = yf.Ticker(ticker).get_info()
     except YFRateLimitError:
-        # Deliberately *not* swallowed. Being rate-limited is not the same as having no
-        # fundamentals, but the blanket except below cached it as though it were: the
-        # ticker got an all-None row that never got retried, and 'div' even defaulted to
-        # 0.0, so a throttled fetch was indistinguishable from a real zero. The caller
-        # backs off and retries instead.
         raise
     except Exception:
         log.warning("fundamentals fetch failed for %s", ticker, exc_info=True)
@@ -138,25 +125,11 @@ def fetch_earnings(ticker: str) -> dict:
     try:
         df = yf.Ticker(ticker).get_earnings_dates(limit=8)
     except YFRateLimitError:
-        raise  # see fetch_fundamentals -- the caller backs off rather than caching a miss
+        raise
     except KeyError as exc:
-        # Unlike the quote and info endpoints, this one has no API behind it: yfinance
-        # scrapes the earnings page, builds a frame out of whatever HTML came back, and only
-        # then selects the column. So a throttled response does not raise YFRateLimitError
-        # here -- it parses into a frame with no 'Earnings Date' column and dies selecting
-        # it, several layers inside the library. Verified: on a connection Yahoo is limiting,
-        # .calendar raises YFRateLimitError for the same ticker this raises KeyError for.
-        #
-        # The blanket except below then cached that as an empty row, and since _sweep treats
-        # a present row as answered, the ticker was never retried -- which is what left 291
-        # of 515 stuck at N/A while coverage cheerfully reported 515/515. Re-raise as the
-        # rate limit it actually is so the sweep backs off and picks the ticker up next
-        # pass. Bounded by FETCH_MAX_RETRIES, so a genuine parse failure here costs a few
-        # retries and is then left absent -- which is honest, and gets retried later,
-        # rather than a fabricated empty that sticks forever.
         if "Earnings Date" in str(exc):
             log.info("earnings scrape throttled for %s -- leaving it for the next sweep", ticker)
-            raise YFRateLimitError from exc  # takes no message; _sweep only reads the type
+            raise YFRateLimitError from exc
         log.warning("earnings fetch failed for %s", ticker, exc_info=True)
         return empty
     except Exception:
@@ -195,7 +168,6 @@ def fetch_world_quotes(symbols: list[str]) -> dict[str, dict]:
 
 
 def fetch_yield_quotes(yield_tickers: dict[str, str]) -> dict[str, float]:
-    """^IRX/^FVX/^TNX/^TYX quote the actual percentage yield directly (e.g. 4.57 = 4.57%)."""
     symbols = list(yield_tickers.values())
     raw = _bulk_daily(symbols, period="5d")
     out: dict[str, float] = {}
@@ -216,17 +188,6 @@ def fetch_history(ticker: str, yf_period: str, yf_interval: str) -> pd.DataFrame
 
 
 def history_summary(ticker: str, period: str) -> dict | None:
-    """Aggregate price performance over a period, for the copilot.
-
-    Returns a summary -- first close, last close, percent change, high, low, average
-    volume, bar count -- NOT the bars themselves. That is the whole point: a 1Y daily
-    series is ~252 points and a 1D intraday series ~78, and a tool result re-enters the
-    model's context on every subsequent round of the agent loop. Nobody asks a copilot to
-    list bars; they ask how something has done. The chart endpoint still serves the points.
-
-    Reads the warm hist:{ticker}:{period} cache first, so a ticker whose chart is already
-    open costs nothing. Returns None when there is no data for the period.
-    """
     from server.cache import cache
     from server.config import PERIOD_MAP
 
@@ -259,8 +220,6 @@ def history_summary(ticker: str, period: str) -> dict | None:
         "period": period,
         "startPrice": round(start, 2),
         "endPrice": round(end, 2),
-        # Guard the divide: a zero first close is not a real price, but it is a real way
-        # to turn a summary into a ZeroDivisionError inside the tool loop.
         "pctChange": round((end - start) / start * 100, 2) if start else None,
         "periodHigh": round(max(highs), 2) if highs else None,
         "periodLow": round(min(lows), 2) if lows else None,

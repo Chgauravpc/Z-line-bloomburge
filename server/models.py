@@ -22,8 +22,6 @@ class UniverseItem(BaseModel):
     revE: Optional[float] = None
     eDate: Optional[str] = None
     eDatePast: bool = False
-    # SEC as-filed inputs for the client-side live market-cap / P/E derivation
-    # (market cap = shares x live price, P/E = live price / epsTTM). None where SEC lags.
     shares: Optional[float] = None
     epsTTM: Optional[float] = None
 

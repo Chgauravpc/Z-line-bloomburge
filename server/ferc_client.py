@@ -1,41 +1,3 @@
-"""All api.data.ferc.gov calls, isolated here so callers (the refresh loop and the /api/ferc
-router) never touch the FERC API directly -- mirrors server/sec_client.py.
-
-Every function is defensive: partial/total failures return empty rather than raising, since
-these run unattended. The one deliberate exception is HTTP 429 (rate limit), which
-propagates as FERCRateLimitError so the loop can back off instead of recording a miss --
-the same contract yf_client and sec_client keep.
-
-FERC access rules baked in here (docs/ferc-api-reference.txt):
-  * An API key is MANDATORY, passed as the X-Api-Key header. The query-parameter form
-    (?api_key=) also works but puts the key in URLs and server logs, so it is not used.
-  * Rate limit is 1,000 requests/hour, rolling, reported back in X-RateLimit-Limit and
-    X-RateLimit-Remaining. The daily sweep uses ~3 requests per dataset, so the limit is
-    not a binding constraint -- but remaining is logged so a change is noticeable.
-  * FERC output is a US Government Work in the public domain, freely redistributable.
-
---- Three API properties that shape everything below ---------------------------------
-1. THERE IS NO FILTERING. The docs are explicit: "There is currently no ability to return
-   a filtered subset of this data." No date range, no per-company filter, no pagination.
-   Every pull is the entire dataset, so change detection is a row-hash diff rather than a
-   cursor or a watermark.
-2. DATASET IDS CHANGE OVER TIME. The docs say so directly. Every id is therefore resolved
-   by dataset NAME from /data-assets/ on each run. A hardcoded id is not a stale-data bug,
-   it is a WRONG-data bug: id 7 may quietly become a different dataset, and nothing about
-   the response would look wrong.
-3. THIS IS NOT AN eLIBRARY API. Four endpoints over ~41 curated datasets. There is no
-   docket search, no document retrieval, and no Form 1 (that comes from PUDL). Anything
-   document-shaped is out of scope for this module by construction.
-
---- Response-shape caveat -------------------------------------------------------------
-The /data-assets/ payload is documented only in prose: a top-level array of data assets,
-each carrying a nested array of datasets with their ids. The exact key names are NOT
-documented and have not been observed against the live API yet. _extract_datasets() below
-is therefore written to tolerate several plausible spellings, and is the SINGLE place that
-needs editing once a real response is in hand. Everything downstream consumes the
-normalized DatasetRef, not FERC's wire shape.
-"""
-
 import hashlib
 import json
 import logging
@@ -51,11 +13,10 @@ _session = requests.Session()
 
 
 class FERCRateLimitError(Exception):
-    """Raised on HTTP 429. Callers back off and retry rather than recording a failure."""
+    pass
 
 
 def api_key() -> str:
-    """Read at call time, not import -- see the same note in server/llm.py."""
     import os
     return os.environ.get("FERC_API_KEY", "").strip()
 
@@ -69,11 +30,6 @@ def _now() -> str:
 
 
 def _get(path: str):
-    """One GET against the FERC API with the mandatory key header.
-
-    429 -> FERCRateLimitError; every other HTTP/network error is swallowed to None so one
-    bad dataset never takes down a sweep. Returns the parsed JSON body.
-    """
     url = f"{config.FERC_API_BASE.rstrip('/')}/{path.lstrip('/')}"
     try:
         resp = _session.get(
@@ -85,7 +41,6 @@ def _get(path: str):
         log.warning("FERC request failed for %s (%s)", path, type(exc).__name__)
         return None
 
-    # Surfaced so a shrinking budget is visible in the logs before it becomes a 429.
     remaining = resp.headers.get("X-RateLimit-Remaining")
     if remaining is not None:
         try:
@@ -97,8 +52,6 @@ def _get(path: str):
     if resp.status_code == 429:
         raise FERCRateLimitError(path)
     if resp.status_code == 404:
-        # Expected for /dictionary/ -- the docs note data dictionaries do not exist for
-        # every dataset. Not an error worth logging loudly.
         return None
     if resp.status_code != 200:
         if resp.status_code in (401, 403):
@@ -114,19 +67,6 @@ def _get(path: str):
         return None
 
 
-# --- catalog resolution --------------------------------------------------------------
-
-# Key spellings for the fields we need out of /data-assets/.
-#
-# VERIFIED against the live API 2026-07-19. The real payload is:
-#   {"data-assets": [ {"title", "description", "program_office", "url",
-#                      "point_of_contact_email", "point_of_contact_name", "source",
-#                      "data-sets": [ {"id", "title", "url", "description"} ]} ]}
-# Note the HYPHENS in "data-assets"/"data-sets" -- the original guesses used underscores
-# and camelCase and matched nothing, silently yielding zero datasets. Verified spellings
-# are listed FIRST; the remaining candidates are kept only as drift tolerance.
-#
-# There is no industry field at catalog level -- it comes from /details/ instead.
 _KEYS_DATASET_LIST = ("data-sets", "datasets", "dataSets", "data_sets", "children", "items")
 _KEYS_ID = ("id", "dataset_id", "datasetId", "datasetID")
 _KEYS_NAME = ("title", "name", "dataset_name", "datasetName", "label")
@@ -135,7 +75,6 @@ _KEYS_INDUSTRY = ("industry", "industries", "sector")
 
 
 def _first(obj: dict, keys: tuple) -> str | None:
-    """First present, non-empty value among `keys`. Coerced to str."""
     for k in keys:
         v = obj.get(k)
         if v not in (None, "", []):
@@ -144,15 +83,9 @@ def _first(obj: dict, keys: tuple) -> str | None:
 
 
 def _extract_datasets(payload) -> list[dict]:
-    """Flatten /data-assets/ into [{name, dataset_id, data_asset, industry}].
-
-    THE ONE PLACE that knows FERC's catalog wire shape. Tolerant by design: the payload may
-    be a bare list or wrapped in an envelope, and the nested dataset array's key name is
-    undocumented. Anything lacking both a name and an id is skipped rather than guessed at.
-    """
+    """Flatten /data-assets/ into [{name, dataset_id, data_asset, industry}]."""
     if payload is None:
         return []
-    # Envelope tolerance: {"results": [...]} / {"data": [...]} / bare list.
     if isinstance(payload, dict):
         for k in ("data-assets", "results", "data", "dataAssets", "data_assets", "items"):
             if isinstance(payload.get(k), list):
@@ -175,8 +108,6 @@ def _extract_datasets(payload) -> list[dict]:
             if isinstance(asset.get(k), list):
                 nested = asset[k]
                 break
-        # Some catalogs are flat -- a dataset entry with an id at the top level and no
-        # nested array. Treat the asset itself as the dataset in that case.
         if nested is None:
             nested = [asset] if _first(asset, _KEYS_ID) else []
 
@@ -208,12 +139,7 @@ def fetch_catalog() -> list[dict]:
 
 
 def sync_catalog(db_path=None) -> dict:
-    """Refresh the `datasets` table from /data-assets/ and return {name: dataset_id}.
-
-    Resolution is BY NAME. When a name's id differs from the one last seen, that is logged
-    at WARNING -- it is the documented-but-invisible failure mode this whole function
-    exists to defend against, and a silent swap would poison every downstream table.
-    """
+    """Refresh the `datasets` table from /data-assets/ and return {name: dataset_id}."""
     rows = fetch_catalog()
     resolved = {}
     with ferc_store.get_ferc_db(db_path) as conn:
@@ -237,29 +163,14 @@ def sync_catalog(db_path=None) -> dict:
     return resolved
 
 
-# --- per-dataset endpoints -----------------------------------------------------------
-
 _KEYS_ROW_COUNT = ("row_count", "rowCount", "records", "record_count", "recordCount",
                    "total", "count")
-# Hyphenated spellings are the live ones -- see fetch_details.
 _KEYS_LAST_UPDATED = ("last-updated", "last_updated", "lastUpdated", "updated", "modified",
                       "last_update_date")
 
 
 def fetch_details(dataset_id: str) -> dict:
-    """GET /dataset/{id}/details/ -- row count, industry, and freshness. {} on failure.
-
-    VERIFIED 2026-07-19. The real payload splits across two levels, which is why this
-    merges rather than descending into the envelope:
-
-        {"metadata": [ {"id", "title", "industry", "last-updated", "security-level",
-                        "contains-dictionary", ...} ],
-         "row_count": 6400}
-
-    row_count sits at the TOP level while last-updated and industry sit inside metadata[0],
-    so replacing the payload with the envelope (the original approach) would have found the
-    timestamp but lost the row count -- and the row count is what feeds the size guard.
-    """
+    """GET /dataset/{id}/details/ -- row count, industry, and freshness. {} on failure."""
     payload = _get(f"/dataset/{dataset_id}/details/")
     if not isinstance(payload, dict):
         return {}
@@ -271,7 +182,6 @@ def fetch_details(dataset_id: str) -> dict:
             merged = {**inner, **merged}
             break
         if isinstance(inner, list) and inner and isinstance(inner[0], dict):
-            # Outer keys win: row_count is only ever at the top level.
             merged = {**inner[0], **merged}
             break
 
@@ -288,14 +198,7 @@ def fetch_details(dataset_id: str) -> dict:
 
 
 def _rows_of(payload) -> list[dict]:
-    """Pull the row list out of a /data/ or /dictionary/ payload.
-
-    VERIFIED 2026-07-19. The two endpoints differ in shape:
-      /data/        -> {"row_data": [...], "has_more": false}
-      /dictionary/  -> a bare list of column descriptors
-    "row_data" was missing from the original guesses, so every /data/ pull yielded zero
-    rows. Both real shapes are handled first; the rest is drift tolerance.
-    """
+    """Pull the row list out of a /data/ or /dictionary/ payload."""
     if isinstance(payload, list):
         return [r for r in payload if isinstance(r, dict)]
     if isinstance(payload, dict):
@@ -306,27 +209,12 @@ def _rows_of(payload) -> list[dict]:
 
 
 def fetch_dictionary(dataset_id: str) -> list[dict]:
-    """GET /dataset/{id}/dictionary/ -- column names, descriptions, types.
-
-    A 404 is normal: the docs state dictionaries do not exist for every dataset. This is
-    the free authoritative documentation that feeds schema_docs, which is what makes the
-    database self-describing for a future text-to-SQL agent.
-    """
+    """GET /dataset/{id}/dictionary/ -- column names, descriptions, types."""
     return _rows_of(_get(f"/dataset/{dataset_id}/dictionary/"))
 
 
 def fetch_data(dataset_id: str) -> list[dict]:
-    """GET /dataset/{id}/data/ -- the FULL dataset. There is no way to ask for less.
-
-    The live payload carries a `has_more` flag that the documentation never mentions (it
-    states outright that filtering and paging are unavailable). Observed false on every
-    dataset tried, including a 21,287-row pull returned whole -- so there is no paging to
-    implement yet, and no documented offset parameter to implement it with.
-
-    It is logged rather than ignored because if it ever turns true we would be silently
-    projecting a partial dataset, and rows absent from a pull are soft-retained -- meaning
-    truncation would look exactly like a healthy sync.
-    """
+    """GET /dataset/{id}/data/ -- the FULL dataset. There is no way to ask for less."""
     payload = _get(f"/dataset/{dataset_id}/data/")
     if isinstance(payload, dict) and payload.get("has_more"):
         log.error("FERC dataset %s returned has_more=true -- the pull is TRUNCATED and "
@@ -334,16 +222,8 @@ def fetch_data(dataset_id: str) -> list[dict]:
     return _rows_of(payload)
 
 
-# --- row hashing + persistence -------------------------------------------------------
-
 def row_hash(row: dict) -> str:
-    """Stable content hash of one source row.
-
-    sort_keys makes it independent of key order, which the API does not guarantee; without
-    it, a re-serialized identical row would hash differently and every pull would look like
-    a full rewrite. This hash IS the change-detection mechanism, because the API offers no
-    cursor, no modified-since filter, and no pagination.
-    """
+    """Stable content hash of one source row."""
     canonical = json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -380,21 +260,9 @@ def store_dictionary(dataset_name: str, entries: list[dict], db_path=None) -> in
 
 
 def store_rows(dataset_name: str, rows: list[dict], db_path=None) -> dict:
-    """Upsert raw rows into dataset_rows. Returns {"new": n, "seen": n}.
-
-    Rows absent from this pull are deliberately NOT deleted. A partial or failed pull would
-    otherwise destroy history, and `last_seen_at` already records presence -- so absence is
-    inferable without a destructive write.
-    """
+    """Upsert raw rows into dataset_rows. Returns {"new": n, "seen": n}."""
     now = _now()
     with ferc_store.get_ferc_db(db_path) as conn:
-        # `new` is measured as a before/after row-count delta.
-        #
-        # Two more obvious approaches are both wrong: sqlite3's rowcount is 1 for BOTH
-        # branches of an upsert, so it cannot tell an insert from a conflict-update; and
-        # counting `first_seen_at = now` breaks whenever two syncs land in the same
-        # timestamp tick (_now() is second-resolution), which makes the second sync report
-        # the first sync's rows as new. A count delta is immune to both.
         before = conn.execute(
             "SELECT COUNT(*) c FROM dataset_rows WHERE dataset_name = ?",
             (dataset_name,),
@@ -420,19 +288,12 @@ def store_rows(dataset_name: str, rows: list[dict], db_path=None) -> dict:
 
 
 def sync_dataset(name: str, dataset_id: str, db_path=None) -> dict:
-    """Full pull for one dataset: details -> size guard -> dictionary -> data -> store.
-
-    Returns a small status dict. Never raises except FERCRateLimitError; every other
-    failure is recorded in datasets.last_error and reported back as skipped/failed, so one
-    bad dataset does not abort the cycle.
-    """
+    """Full pull for one dataset: details -> size guard -> dictionary -> data -> store."""
     status = {"name": name, "state": "ok", "rows": 0, "new": 0}
 
     details = fetch_details(dataset_id)
     row_count = details.get("row_count")
 
-    # Size guard BEFORE /data/. The API cannot page or filter, so an oversized dataset has
-    # to be refused up front -- there is no way to stream a subset of it.
     if row_count is not None and row_count > config.FERC_MAX_DATASET_ROWS:
         msg = (f"skipped: {row_count} rows exceeds FERC_MAX_DATASET_ROWS="
                f"{config.FERC_MAX_DATASET_ROWS} and the API cannot page")

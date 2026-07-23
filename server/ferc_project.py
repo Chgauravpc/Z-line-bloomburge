@@ -1,29 +1,3 @@
-"""Project raw FERC rows (dataset_rows) into the curated, queryable tables.
-
-Separated from ferc_client on purpose: the client owns the network, this owns the meaning.
-Because every raw row is retained verbatim in dataset_rows, a projection bug is fixed by
-editing this file and re-running -- no re-fetching from FERC, no data loss. That property
-is the whole reason for the raw landing table.
-
---- COLUMN NAMES VERIFIED AGAINST THE LIVE API, 2026-07-19 -----------------------------
-The mappings below were guesses until a real payload was captured; nearly all of them were
-wrong, and two were wrong about the MEANING of a dataset rather than just its spelling:
-
-  * "Entities to Entities" is not a corporate hierarchy. It is a 18 CFR 35.36 upstream
-    affiliate disclosure whose reported entities are mostly asset managers and natural
-    persons. See project_affiliates -- getting this wrong would have had the terminal
-    state that Vanguard is Duke Energy Indiana's parent company.
-  * "Gen Assets" has no CID column at all, so it cannot attribute a generator to an owner.
-    See project_gen_assets.
-
-Projection is CONSERVATIVE: a row whose required fields cannot be resolved is skipped and
-counted, never guessed at, and rows marked Inactive or carrying an end date are dropped
-rather than presented as current. Silent partial data is worse than visibly missing data.
-
-Because every raw row is retained in dataset_rows, correcting anything here is an edit plus
-a re-run -- no re-fetch. The tests pin behaviour rather than spellings.
-"""
-
 import json
 import logging
 from datetime import datetime, timezone
@@ -37,32 +11,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-# --- dataset names, as they appear in FERC's catalog ---------------------------------
-# These are the names from the published Data Catalog listing. Resolution is by name
-# because dataset ids move (see ferc_client).
 DS_CID = "FERC Company Identifier Listing"
 DS_ENTITIES_TO_ENTITIES = "Entities to Entities"
 DS_MBR_AUTHORIZATIONS = "MBR Authorizations"
 DS_GEN_ASSETS = "Gen Assets"
 DS_ENTITIES_TO_GEN = "Entities to Gen Assets"
 
-# Datasets v1 actually ingests. The catalog has ~41; these are the ones that carry entity
-# identity and ownership structure. Everything else stays enabled=0 until there is a
-# reason to pull it -- each one is a full-dataset download with no filtering available.
 V1_DATASETS = [DS_CID, DS_ENTITIES_TO_ENTITIES, DS_MBR_AUTHORIZATIONS,
                DS_GEN_ASSETS, DS_ENTITIES_TO_GEN]
 
 
-# --- column spellings, VERIFIED against the live API 2026-07-19 ----------------------
-# Real names first; the earlier guesses are retained only as drift tolerance. Nearly every
-# original guess was wrong -- the live datasets use Title_Case_With_Underscores and prefix
-# the MBR tables with Reporting_/Reportable_ rather than parent/child or seller.
 C_CID = ("cid", "reporting_entity_cid", "company_identifier", "company_id", "ferc_cid")
 C_LEGAL_NAME = ("organization_name", "reporting_entity_name", "company_name", "legal_name",
                 "entity_name", "name")
 C_PROGRAM = ("program", "regulatory_program", "program_name")
-# Not present in the CID dataset -- industry is a /details/ attribute of the dataset as a
-# whole ("Electric, Hydropower, Natural Gas, Oil"), not a per-row column.
 C_INDUSTRY = ("industry", "industry_name", "sector")
 
 C_CHILD_CID = ("reporting_entity_cid", "cid", "entity_cid")
@@ -77,28 +39,19 @@ C_DOCKET = ("authorization_docket_number", "docket_number", "docket_no", "docket
 C_TARIFF_DATE = ("authorization_effective_date", "tariff_effective_date", "effective_date")
 C_CANCEL_DOCKET = ("cancellation_docket_number",)
 C_CANCEL_DATE = ("cancellation_effective_date",)
-# MBR Authorizations carries neither region nor category status -- MBR Category Status is a
-# separate dataset (id 10), not ingested in v1. Both columns stay empty rather than guessed.
 C_CATEGORY = ("category_status", "category", "seller_category")
 C_REGION = ("state", "region", "market_region", "balancing_authority")
 
-C_GEN_CODE = ("gen_code",)                        # 'FA00001370' -- the Gen Assets key
+C_GEN_CODE = ("gen_code",)
 C_GEN_NAME = ("gen_name", "asset_name", "plant_name")
 C_CAPACITY = ("nameplate_capacity_mw", "capacity_mw", "capacity")
-C_E2G_ASSET_ID = ("ferc_gen_asset_id",)           # joins to Gen Assets.Gen_Code
+C_E2G_ASSET_ID = ("ferc_gen_asset_id",)
 C_E2G_EIA_ID = ("eia_id",)
 C_E2G_CAPACITY = ("capacity_rating_adjusted",)
-C_E2G_TYPE = ("generation_asset_type",)           # 'EIA' | 'FERC Asset'
-# No fuel column exists in either generation dataset. gen_assets.fuel stays NULL in v1
-# rather than being inferred; fuel would have to come from EIA-860 via the EIA_ID.
+C_E2G_TYPE = ("generation_asset_type",)
 
 
 def _pick(row: dict, candidates: tuple):
-    """First matching key from `candidates`, compared case- and separator-insensitively.
-
-    FERC datasets come from several different systems, so casing and underscore/space
-    conventions vary between them. Normalizing here avoids a per-dataset special case.
-    """
     normalized = {str(k).lower().replace(" ", "_").replace("-", "_"): v
                   for k, v in row.items()}
     for cand in candidates:
@@ -116,7 +69,6 @@ def _float(value):
 
 
 def _raw_rows(dataset_name: str, db_path=None) -> list[dict]:
-    """Every retained raw row for one dataset, newest-seen first."""
     with ferc_store.get_ferc_db(db_path) as conn:
         rows = conn.execute(
             "SELECT payload FROM dataset_rows WHERE dataset_name = ? ORDER BY last_seen_at DESC",
@@ -133,25 +85,11 @@ def _raw_rows(dataset_name: str, db_path=None) -> list[dict]:
     return out
 
 
-# --- ticker mapping -------------------------------------------------------------------
-# Hand-curated, deliberately NOT a fuzzy matcher.
-#
-# The failure mode a matcher invites here is specific and expensive: "Duke Energy
-# Carolinas, LLC", "Duke Energy Progress, LLC", and "Duke Energy Florida, LLC" are ~93%
-# string-similar and are DIFFERENT regulated entities with different rate bases in
-# different states. Collapsing them produces a plausible-looking number that is wrong,
-# with no error surface. Mapping by explicit prefix keeps that impossible.
-#
-# Entities that match nothing here keep ticker = NULL and are retained -- they are the
-# input to proper entity resolution later, not noise to be discarded.
 TICKER_PREFIXES = {
     "DUK": ("duke energy",),
     "SO": ("southern company", "alabama power", "georgia power", "mississippi power",
            "southern power"),
     "D": ("dominion energy", "virginia electric"),
-    # AEP's operating companies are mostly named for their state or territory rather than
-    # for AEP, so a prefix list keyed on the holdco name misses them entirely. These five
-    # accounted for ~26 GW of unmapped capacity.
     "AEP": ("american electric power", "appalachian power", "ohio power",
             "indiana michigan power", "southwestern electric power", "aep ",
             "public service company of oklahoma", "kentucky power", "wheeling power",
@@ -174,8 +112,6 @@ TICKER_PREFIXES = {
     "PPL": ("ppl ", "pennsylvania power and light", "louisville gas", "kentucky utilities"),
     "CMS": ("cms energy", "consumers energy"),
     "DTE": ("dte electric", "dte gas", "dte energy"),
-    # "Union Electric Company" is the legal name Ameren Missouri still files under -- ~12 GW
-    # that the "ameren" prefix never reached.
     "AEE": ("ameren", "union electric"),
     "CNP": ("centerpoint energy", "southern indiana gas and electric"),
     "NI": ("nisource", "northern indiana public service", "nipsco", "columbia gas"),
@@ -186,26 +122,14 @@ TICKER_PREFIXES = {
            "nstar"),
     "ATO": ("atmos energy",),
     "NEE": ("nextera", "florida power & light", "florida power and light"),
-    # Vistra acquired Energy Harbor (the former FirstEnergy Solutions nuclear/retail fleet)
-    # in March 2024; FERC still carries the Energy Harbor legal names.
     "VST": ("vistra", "luminant", "txu ", "energy harbor"),
     "NRG": ("nrg ",),
-    # Berkshire Hathaway Energy is ~92% owned by Berkshire Hathaway, and its utilities file
-    # under their own regional names -- none of which contain "Berkshire". This is the
-    # single largest mapping gap by capacity (~28 GW across four utilities). Mapping them
-    # to BRK-B is accurate ownership, but note the scale mismatch it creates: generation
-    # capacity is material to BHE and immaterial to Berkshire's consolidated results, so
-    # this fleet should not be read as "Berkshire's business".
     "BRK-B": ("midamerican energy", "pacificorp", "nevada power", "sierra pacific power",
               "berkshire hathaway energy"),
     "AES": ("aes ", "indianapolis power", "dayton power"),
     "CEG": ("constellation energy", "constellation power"),
     "PEG": ("public service enterprise", "pseg", "public service electric and gas"),
 
-    # --- non-S&P-500 utilities (universe ranks 516+, see config.UNIVERSE) --------------
-    # Added 2026-07-19 alongside their universe entries. Each files with FERC under an
-    # operating-company name that differs from the listed holdco, which is why a holdco
-    # prefix alone never reached them.
     "OGE": ("oklahoma gas and electric", "oge energy"),
     "POR": ("portland general electric",),
     "IDA": ("idaho power", "idacorp"),
@@ -216,43 +140,10 @@ TICKER_PREFIXES = {
     "OTTR": ("otter tail",),
     "TLN": ("talen energy", "susquehanna nuclear", "montour", "brandon shores"),
 
-    # --- oil, gas and midstream (added 2026-07-19) --------------------------------------
-    # This map was built for electric utility holdcos, so the whole hydrocarbon side of the
-    # index was unmapped: XOM showed "no FERC data" while six ExxonMobil entities sat in
-    # the CID registry with ticker NULL. FERC's jurisdiction is wider than power -- it sets
-    # interstate oil pipeline rates under the ICA and gas pipeline rates under the NGA --
-    # so these companies have a genuine FERC nexus.
-    #
-    # COVERAGE IS UNEVEN, and the split is informative rather than a defect. Measured on
-    # the loaded data after mapping:
-    #   XOM  6 entities, 11 units, 1,110 MW      OXY  2 entities, 11 units, 1,792 MW
-    #   CVX  3 entities,  9 units,   639 MW      DVN  1 entity,    2 units,   176 MW
-    #   COP/PSX/MPC: registry + MBR only, no generation
-    #   VLO/WMB/OKE/KMI/TRGP: registry identity only
-    # The pure-midstream names appear only in the CID registry because the MBR datasets
-    # describe power SELLERS -- an interstate gas pipeline is FERC-regulated under the NGA
-    # but sells no electricity, so it has no market-based rate authority to disclose. The
-    # refiners are the opposite: Baton Rouge, Beaumont and LaBarge are refinery and
-    # gas-processing sites with large on-site cogeneration, which is real generating
-    # capacity that genuinely belongs to Exxon.
-    #
-    # So a KMI panel showing only an entity block is correct and complete, not broken.
-    #
-    # Prefixes here are deliberately narrow. Substring matching on a company nickname is
-    # how you end up asserting a false corporate relationship, and three near-misses in
-    # this very slice prove it:
-    #   * 'mobil'   would swallow "Mobile Energy, LLC" and "The Mobile Grid" -- unrelated.
-    #   * 'devon'   would swallow "Devonshire Energy LLC" and "Devon Power LLC" -- the
-    #               latter is an NRG plant in Connecticut, not Devon Energy.
-    #   * 'williams' would swallow "Williamsburg Energy Storage" and, worse,
-    #               "Mountrail-Williams Electric Cooperative" -- a member-owned co-op.
-    # The trailing space in "williams " is load-bearing for exactly that reason.
     "XOM": ("exxonmobil", "exxon ", "mobil pipe line", "mobil eugene island"),
     "CVX": ("chevron",),
     "COP": ("conocophillips",),
     "PSX": ("phillips 66",),
-    # "marathon" alone is ambiguous: Marathon Oil (MRO, absorbed by COP in 2024) and
-    # Marathon Petroleum are different companies that shared the name for a decade.
     "MPC": ("marathon petroleum", "marathon pipe line", "marathon offshore pipeline"),
     "VLO": ("valero",),
     "WMB": ("williams ",),
@@ -265,7 +156,6 @@ TICKER_PREFIXES = {
 
 
 def ticker_for(legal_name: str) -> str | None:
-    """Map a FERC legal name to a ticker by explicit prefix. None when unmapped."""
     if not legal_name:
         return None
     name = legal_name.lower().strip()
@@ -276,10 +166,7 @@ def ticker_for(legal_name: str) -> str | None:
     return None
 
 
-# --- projections ----------------------------------------------------------------------
-
 def project_entities(db_path=None) -> dict:
-    """CID listing -> ferc_entities. Returns {"written": n, "mapped": n, "skipped": n}."""
     now = _now()
     written = mapped = skipped = 0
     with ferc_store.get_ferc_db(db_path) as conn:
@@ -318,25 +205,9 @@ def project_entities(db_path=None) -> dict:
 def project_affiliates(db_path=None) -> dict:
     """Entities-to-Entities -> entity_affiliates (18 CFR 35.36 upstream affiliates).
 
-    READ THIS BEFORE USING THE OUTPUT. This is not a corporate ownership hierarchy, even
-    though the dataset name suggests one. It is a disclosure of upstream affiliates, and
-    the reported entity is identified by one of three ID types:
-
-        LEI  -- an institution, usually an asset manager (Vanguard, BlackRock, GIC).
-                Its presence means a >=10% holding, NOT that it owns or controls the filer.
-        GID  -- a FERC-assigned id for a NATURAL PERSON (a director or officer).
-        CID  -- an actual FERC-registered company; only these are corporate affiliates,
-                and they are the minority (601 of 21,287 rows observed).
-
-    parent_id_type is stored precisely so that a consumer cannot present an asset manager
-    or a private individual as a "parent company". The UI must label by type.
-
-    Only current relationships are projected: rows are dropped when Record_Status is not
-    Active or an end date has passed, because a dissolved affiliation rendered as a live
-    one is a wrong answer that looks like a right one.
-
-    parent_name is stored raw even when the id cannot be resolved to a CID -- an
-    unresolved affiliate is still a real fact.
+    Not a corporate ownership hierarchy. parent_id_type is one of LEI (institutional
+    holder), GID (natural person), or CID (FERC-registered company) -- only CID rows are
+    corporate affiliates. Only current relationships are projected.
     """
     now = _now()
     written = skipped = inactive = 0
@@ -356,8 +227,6 @@ def project_affiliates(db_path=None) -> dict:
 
             id_type = _pick(row, C_PARENT_ID_TYPE)
             parent_id = _pick(row, C_PARENT_ID)
-            # Only a CID-typed identifier is a FERC company we can join on. An LEI or a
-            # GID in parent_cid would produce silent join misses against ferc_entities.
             parent_cid = str(parent_id) if (parent_id and str(id_type).upper() == "CID") else None
 
             conn.execute(
@@ -385,11 +254,7 @@ def project_affiliates(db_path=None) -> dict:
 
 
 def project_authorizations(db_path=None) -> dict:
-    """MBR Authorizations -> mbr_authorizations.
-
-    Carries the docket number authority was granted in -- the only link into docket-land
-    available without eLibrary, so it is worth keeping even when other fields are absent.
-    """
+    """MBR Authorizations -> mbr_authorizations."""
     now = _now()
     written = skipped = 0
     with ferc_store.get_ferc_db(db_path) as conn:
@@ -398,10 +263,7 @@ def project_authorizations(db_path=None) -> dict:
             if not cid:
                 skipped += 1
                 continue
-            # docket/region participate in the primary key, so they cannot be NULL --
-            # SQLite treats NULLs as distinct, which would let duplicates accumulate.
-            # region is always "" here: MBR Authorizations carries no region column (see
-            # C_REGION), so the key is effectively (cid, docket).
+            # docket/region are part of the primary key and must not be NULL.
             docket = _pick(row, C_DOCKET) or ""
             region = _pick(row, C_REGION) or ""
             conn.execute(
@@ -429,26 +291,14 @@ def project_authorizations(db_path=None) -> dict:
 def project_gen_assets(db_path=None) -> dict:
     """Entities-to-Gen-Assets (+ Gen Assets for names) -> gen_assets.
 
-    The original approach -- read both datasets and let (cid, asset_id) collapse the
-    overlap -- cannot work, because the live "Gen Assets" dataset HAS NO CID COLUMN. Its
-    columns are (ID, Gen_Code, Gen_Name, State, Country, Nameplate_Capacity_MW, ...) and
-    nothing in it says who owns the generator. Ownership lives only in Entities to Gen
-    Assets, so that dataset drives the projection and Gen Assets is reduced to a name
-    lookup, joined Gen_Code <- FERC_Gen_Asset_ID (verified: 3,293 of 3,293 match; joining
-    on the numeric ID column instead matches ZERO).
-
-    Two asset types share the table:
-      'FERC Asset' -- a FERC-registered generator; name resolvable from Gen Assets.
-      'EIA'        -- an EIA plant, the majority (16,801 of 20,095). Only an EIA_ID is
-                      given, so asset_name stays NULL until EIA-860 is ingested.
-
-    Capacity comes from Capacity_Rating_Adjusted (the seller's attributed share), NOT the
-    generator's nameplate rating -- summing nameplate across co-owners would double-count.
+    Gen Assets has no CID column, so Entities to Gen Assets drives the projection and
+    Gen Assets is used only as a name lookup, joined Gen_Code <- FERC_Gen_Asset_ID.
+    Capacity comes from Capacity_Rating_Adjusted (the seller's attributed share), not the
+    generator's nameplate rating.
     """
     now = _now()
     written = skipped = inactive = 0
 
-    # Gen_Code -> (name, state) for the FERC-registered assets.
     names = {}
     for row in _raw_rows(DS_GEN_ASSETS, db_path):
         code = _pick(row, C_GEN_CODE)
@@ -495,8 +345,6 @@ def project_gen_assets(db_path=None) -> dict:
 
 
 def refresh_schema_table_counts(db_path=None) -> None:
-    """Keep schema_tables.row_count current so a future text-to-SQL agent can reason about
-    query cost before issuing one."""
     tables = {
         "ferc_entities": ("One FERC-registered entity, keyed by Company Identifier (CID).",
                           "one entity"),

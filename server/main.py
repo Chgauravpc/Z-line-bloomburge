@@ -5,7 +5,6 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
@@ -27,16 +26,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 async def refresh_quotes():
-    # yf.download's own per-request timeout doesn't bound its internal retry/backoff
-    # under threads=True, so a rate-limited Yahoo can wedge this well past that -- cap
-    # the whole cycle so a bad fetch just gets skipped (stale cache kept) instead of
-    # blocking every future refresh forever.
-    #
-    # The cap has to sit *above* the normal cost of the call it guards. A full sweep of
-    # the 515-ticker universe measures 60-70s, so the previous 45s cap fired on every
-    # healthy cycle -- the quote cache never populated at all, which is what left the
-    # terminal showing N/A. QUOTES_TIMEOUT_SEC still bounds a wedged fetch; it just no
-    # longer kills a working one.
     quotes = await asyncio.wait_for(
         asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS),
         timeout=config.QUOTES_TIMEOUT_SEC,
@@ -46,14 +35,6 @@ async def refresh_quotes():
 
 
 class _Throttle:
-    """Shared cooldown across a sweep's workers.
-
-    Yahoo rate-limits per client, not per request, so once one ticker comes back 429 the
-    others are about to as well. Backing off globally -- rather than letting each worker
-    discover the limit for itself -- is what stops a sweep burning through the rest of the
-    universe into a wall.
-    """
-
     def __init__(self):
         self._until = 0.0
 
@@ -67,28 +48,11 @@ class _Throttle:
 
 
 async def _sweep(key, fetch):
-    """Fill a per-ticker cache concurrently, publishing partial results as they land.
-
-    These sweeps used to run one ticker at a time and only cache.set() once all 515 had
-    returned. At a measured ~1.4s/ticker that is ~12 minutes of the terminal showing N/A
-    in every fundamentals column -- and because the write happened at the end, a sweep
-    that was merely slow was indistinguishable from one that had failed.
-
-    Three changes: publish the dict up front and fill it in place, so rows populate as
-    they arrive; run a bounded pool rather than single file; and treat a rate-limit as
-    something to wait out and retry, not as an answer to cache. Reusing the dict across
-    sweeps means a refresh never blanks data already on screen, and tickers still missing
-    are fetched first, so coverage climbs sweep over sweep instead of stalling wherever
-    the last one hit the limit.
-    """
     store = cache.get(key)
     if not isinstance(store, dict):
         store = {}
     cache.set(key, store)
 
-    # Gaps first: whatever a previous sweep was throttled out of gets the freshest budget.
-    # A rate-limited ticker now raises rather than writing a row, so simply being absent
-    # from the store is the signal that it still owes us data.
     missing = [t for t in config.TICKERS if t not in store]
     tickers = missing + [t for t in config.TICKERS if t in store]
 
@@ -111,7 +75,7 @@ async def _sweep(key, fetch):
                     key, ticker, config.FETCH_MAX_RETRIES)
 
     await asyncio.gather(*(one(t) for t in tickers))
-    cache.set(key, store)  # bump updated_at now the sweep is complete
+    cache.set(key, store)
     log.info("%s coverage %d/%d tickers", key, len(store), len(config.TICKERS))
 
 
@@ -124,8 +88,6 @@ async def refresh_earnings():
 
 
 async def refresh_sec_facts():
-    # As-filed fundamentals from data.sec.gov. Same bounded/throttled sweep as the yfinance
-    # loops -- SEC just changes far less often (quarterly), so this runs daily.
     await _sweep("sec:facts", sec_client.fetch_company_facts)
 
 
@@ -134,17 +96,6 @@ async def refresh_sec_filings():
 
 
 async def refresh_ferc():
-    """Sync the FERC bulk datasets, then re-project them into the curated tables.
-
-    Deliberately NOT built on _sweep(). _sweep fans out per ticker over an API that answers
-    per-company questions; the FERC API has no filtering at all ("no ability to return a
-    filtered subset"), so the unit of work is a whole dataset, and there are ~5 of them
-    rather than 515. A serial loop is the right shape and stays far inside the documented
-    1,000 requests/hour.
-
-    Everything lands on disk, so a failure mid-cycle leaves the previous data intact and
-    the next cycle picks up where this one stopped.
-    """
     if not ferc_client.available():
         log.warning("FERC enabled but FERC_API_KEY is unset -- skipping sync")
         return
@@ -157,8 +108,6 @@ async def refresh_ferc():
     for name in ferc_project.V1_DATASETS:
         dataset_id = resolved.get(name)
         if not dataset_id:
-            # A dataset named in V1_DATASETS but missing from the catalog means FERC
-            # renamed or withdrew it. Loud, because resolution is by name.
             log.warning("FERC dataset %r not present in the catalog -- name may have "
                         "changed; check /data-assets/", name)
             continue
@@ -173,7 +122,6 @@ async def refresh_ferc():
 
     await asyncio.to_thread(ferc_project.project_all)
 
-    # One small cache key for a status strip; the detail panel reads SQLite directly.
     with ferc_store.get_ferc_db_readonly() as conn:
         cache.set("ferc:coverage", {
             "entities": conn.execute("SELECT COUNT(*) c FROM ferc_entities").fetchone()["c"],
@@ -242,15 +190,8 @@ async def refresh_econ():
 
 
 async def refresh_ticker_news():
-    """Per-ticker news is the only source of *tagged* headlines -- routers/news.py tags a
-    story from its tickers list, and wire/RSS items always carry an empty one. So while
-    this 515-request sweep was still grinding (~12 min sequentially), every headline in
-    the terminal showed up untagged.
-    """
     fresh: list = []
     if not cache.get("news:ticker"):
-        # First fill: publish the list now so tags appear as they land rather than all at
-        # the end. Later sweeps keep the previous headlines visible and swap in below.
         cache.set("news:ticker", fresh)
 
     sem = asyncio.Semaphore(config.FETCH_CONCURRENCY)
@@ -288,15 +229,11 @@ BACKGROUND_TASKS = [
     ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
 ]
 
-# SEC loops are registered separately in lifespan (only when SEC_ENABLED and the CIK map
-# loaded), so a SEC outage or a missing User-Agent can't stall the rest of the terminal.
 SEC_TASKS = [
     ("sec_facts", config.SEC_REFRESH_SEC, refresh_sec_facts),
     ("sec_filings", config.SEC_REFRESH_SEC, refresh_sec_filings),
 ]
 
-# FERC is registered separately too, gated on FERC_ENABLED and a present API key, so a
-# missing key leaves the rest of the terminal untouched.
 FERC_TASKS = [
     ("ferc", config.FERC_REFRESH_SEC, refresh_ferc),
 ]
@@ -323,8 +260,6 @@ async def _loop(name, interval, fn):
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    # Separate database, separate init: ferc.db is migrated independently of zlcg.db so a
-    # FERC schema problem cannot stop the terminal's auth/messaging from coming up.
     if config.FERC_ENABLED:
         try:
             version = await asyncio.to_thread(init_ferc_db)
@@ -347,9 +282,6 @@ async def lifespan(app: FastAPI):
         except Exception:
             log.exception("puc.db init failed -- State PUC features disabled this run")
 
-    # RAG embedding cache: init the store, then embed the doc corpus off the event loop so a
-    # slow first embedding (or a missing key) never delays startup. build_docs is a no-op
-    # without an embeddings key, in which case search_docs stays on the keyword fallback.
     if config.EMBEDDINGS_ENABLED:
         try:
             await asyncio.to_thread(rag_store.init_rag_db)
@@ -369,9 +301,6 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(stream.broadcast_loop()))
 
     if config.SEC_ENABLED:
-        # Load the ticker->CIK directory before starting the SEC loops -- every SEC endpoint
-        # is keyed by CIK. If it fails (e.g. blank User-Agent -> 403), skip the loops rather
-        # than spin them uselessly; the rest of the terminal is unaffected.
         if await asyncio.to_thread(sec_client.load_cik_map):
             tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in SEC_TASKS]
             log.info("started %d SEC refresh loops", len(SEC_TASKS))
@@ -430,5 +359,5 @@ app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name
 
 
 @app.get("/", include_in_schema=False)
-def serve_index():
-    return FileResponse(BASE_DIR / "index.html")
+def root():
+    return {"service": "zlcg-api", "status": "ok"}

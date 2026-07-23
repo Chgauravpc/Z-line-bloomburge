@@ -1,16 +1,3 @@
-"""Financial news: per-ticker headlines via yfinance (100% accurate ticker tag,
-since it's the query symbol itself), plus a broad market wire aggregated from
-free, no-key RSS feeds. Wire headlines carry no ticker metadata and are shown
-untagged rather than guessed at -- an earlier version tried to infer tickers
-from company-name word-matching, but even a hardened version of that heuristic
-kept producing real false positives (e.g. "Harris" or "white paper" mistagging
-unrelated stories with a real ticker's price move), which is worse than
-showing no price pairing at all. Only tag what we know for certain.
-
-Every call is defensive: partial/total failures return an empty list rather
-than raising, since these run unattended in background loops.
-"""
-
 import hashlib
 import logging
 from datetime import datetime, timezone
@@ -18,7 +5,7 @@ from email.utils import parsedate_to_datetime
 
 import requests
 import yfinance as yf
-from defusedxml import ElementTree  # stdlib xml.etree is not safe against entity-expansion DoS
+from defusedxml import ElementTree
 from yfinance.exceptions import YFRateLimitError
 
 log = logging.getLogger("zlcg.news")
@@ -32,16 +19,10 @@ def _make_id(key: str) -> str:
 
 
 def _story_id(link: str | None, title: str) -> str:
-    """Identity for dedup purposes -- deliberately excludes ticker/feed name so
-    the same story reached via two tickers, or carried by two outlets under an
-    identical link, collapses to one entry instead of showing twice."""
     return _make_id(link or title)
 
 
 def parse_pubdate(value) -> datetime | None:
-    """Normalizes the mixed pubDate formats we get (yfinance's '...Z' ISO strings,
-    the wire path's parsedate_to_datetime().isoformat() output, and defensively
-    any stray non-string) into a tz-aware datetime, or None if unparseable."""
     if not value:
         return None
     if isinstance(value, (int, float)):
@@ -63,7 +44,7 @@ def fetch_ticker_news(ticker: str) -> list[dict]:
     try:
         raw = yf.Ticker(ticker).news or []
     except YFRateLimitError:
-        raise  # see yf_client.fetch_fundamentals -- caller backs off rather than caching a miss
+        raise
     except Exception:
         log.warning("news fetch failed for %s", ticker, exc_info=True)
         return []

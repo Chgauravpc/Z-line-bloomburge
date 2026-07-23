@@ -1,7 +1,3 @@
-"""Tiny in-memory TTL-agnostic cache. Background refresh loops are the only writers;
-request handlers only read, so a plain dict is safe under FastAPI's single-event-loop model.
-"""
-
 from datetime import datetime, timezone
 from typing import Any, Optional
 
