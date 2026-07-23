@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { worldRepository } from "@/lib/repositories/world-repository";
-import { mockWorld } from "@/lib/mock-fallback";
-import { withFallback } from "./with-fallback";
+import { tracked, retryPolicy } from "./tracked-query";
 
 export function useWorld() {
   return useQuery({
     queryKey: ["world"],
-    queryFn: withFallback(worldRepository.get, mockWorld),
+    queryFn: tracked(worldRepository.get),
     staleTime: 30_000,
     refetchInterval: 60_000,
+    retry: retryPolicy,
   });
 }

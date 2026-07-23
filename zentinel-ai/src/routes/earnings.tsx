@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
 import { fmtNum } from "@/lib/format";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export const Route = createFileRoute("/earnings")({
   head: () => ({
@@ -34,7 +35,7 @@ const STATUS_STYLE: Record<Status, string> = {
 };
 
 function EarningsPage() {
-  const { data, isLoading, isError } = useUniverse();
+  const { data, isLoading, isError, error, refetch } = useUniverse();
   const [filter, setFilter] = useState<"all" | "upcoming" | "reported">("all");
 
   const rows = useMemo(() => {
@@ -90,13 +91,13 @@ function EarningsPage() {
       </div>
 
       {isLoading && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-muted-foreground">
-          Loading earnings…
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelLoading label="Loading earnings…" rows={8} />
         </section>
       )}
       {isError && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-destructive">
-          Couldn't reach the market data backend.
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelError error={error} onRetry={() => refetch()} />
         </section>
       )}
 

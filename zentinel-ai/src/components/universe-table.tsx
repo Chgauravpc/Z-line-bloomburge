@@ -7,6 +7,7 @@ import { useFlash } from "@/hooks/use-flash";
 import { useWatchlist, watchlistStore } from "@/lib/watchlist";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 type SortKey = "r" | "t" | "p" | "chg" | "mc" | "pe" | "div" | "beta";
 type SortDir = "asc" | "desc";
@@ -16,7 +17,7 @@ function mergedRow(row: UniverseItem, live: { price: number; chg: number } | und
 }
 
 export function UniverseTable() {
-  const { data, isLoading, isError, error } = useUniverse();
+  const { data, isLoading, isError, error, refetch } = useUniverse();
   const quotes = useQuoteStream();
   const watched = useWatchlist();
   const watchedSet = useMemo(() => new Set(watched), [watched]);
@@ -63,20 +64,15 @@ export function UniverseTable() {
 
   if (isLoading) {
     return (
-      <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-muted-foreground">
-        Loading universe…
+      <section className="rounded-lg border border-hairline bg-card">
+        <PanelLoading label="Loading universe…" rows={10} />
       </section>
     );
   }
   if (isError) {
     return (
-      <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-destructive">
-        Couldn't reach the market data backend —{" "}
-        {error instanceof Error ? error.message : "unknown error"}.
-        <div className="mt-1 text-muted-foreground">
-          Is the ZLCG FastAPI service running (
-          <code className="mono">uvicorn server.main:app --reload</code>)?
-        </div>
+      <section className="rounded-lg border border-hairline bg-card">
+        <PanelError error={error} onRetry={() => refetch()} />
       </section>
     );
   }

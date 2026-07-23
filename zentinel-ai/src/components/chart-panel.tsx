@@ -4,6 +4,7 @@ import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { fmtNum } from "@/lib/format";
 import { sma, ema, bollinger, rsi, macd } from "@/lib/indicators";
 import type { HistoryPeriod } from "@/lib/repositories/types";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 import { Sparkles, TrendingUp } from "lucide-react";
 
 const TIMEFRAMES: HistoryPeriod[] = ["1D", "5D", "1M", "3M", "6M", "1Y", "5Y"];
@@ -46,7 +47,7 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 800 });
 
-  const { data: history, isLoading, isError } = useHistory(symbol, tf);
+  const { data: history, isLoading, isError, error, refetch } = useHistory(symbol, tf);
   const quotes = useQuoteStream();
   const live = quotes[symbol];
 
@@ -166,16 +167,22 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
 
   if (isLoading) {
     return (
-      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card text-[12px] text-muted-foreground">
-        Loading {symbol} history…
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card">
+        <PanelLoading label={`Loading ${symbol} history…`} />
       </section>
     );
   }
-  if (isError || candles.length === 0) {
+  if (isError) {
     return (
-      <section className="flex h-[320px] flex-col items-center justify-center gap-1 rounded-lg border border-hairline bg-card text-[12px] text-muted-foreground">
-        <span className="text-destructive">Couldn't load history for {symbol}.</span>
-        <span>Is the ZLCG backend running?</span>
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card">
+        <PanelError error={error} onRetry={() => refetch()} />
+      </section>
+    );
+  }
+  if (candles.length === 0) {
+    return (
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card text-[12px] text-muted-foreground">
+        No price history for {symbol}.
       </section>
     );
   }

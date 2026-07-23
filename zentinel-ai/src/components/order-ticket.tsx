@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
-import { ORDERS, fmtUSD, fmtNum } from "@/lib/mock-data";
+import { fmtUSD, fmtNum } from "@/lib/format";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
+import { ordersStore, useDemoOrders } from "@/lib/orders";
 import { toast } from "sonner";
 
 type Side = "BUY" | "SELL";
@@ -46,8 +47,7 @@ export function OrderTicket({ initialSymbol = "AAPL" }: { initialSymbol?: string
             </button>
           </div>
         </div>
-        {/* "Paper trading" implied a book was being kept. Nothing is: there is no order
-            endpoint, and the blotter below is a fixed sample. */}
+        {/* No order endpoint exists; a logged ticket is recorded only in the local blotter. */}
         <span className="mono text-[10.5px] text-muted-foreground">Demo ticket · not routed</span>
       </div>
 
@@ -130,71 +130,98 @@ export function OrderTicket({ initialSymbol = "AAPL" }: { initialSymbol?: string
           </div>
 
           <button
-            onClick={() =>
+            onClick={() => {
+              ordersStore.record({
+                symbol,
+                side,
+                qty,
+                type,
+                limit: type === "LMT" && typeof limit === "number" ? limit : undefined,
+                price,
+              });
               toast.success(
-                `${side} ${qty} ${symbol} @ ${type === "LMT" && typeof limit === "number" ? `LMT ${fmtUSD(limit)}` : "MKT"}`,
+                `Logged: ${side} ${qty} ${symbol} @ ${type === "LMT" && typeof limit === "number" ? `LMT ${fmtUSD(limit)}` : "MKT"}`,
                 {
                   description:
-                    "Demo ticket — nothing was sent to a broker and no position was recorded.",
+                    "Demo ticket — recorded in the local blotter. Nothing was routed to a broker.",
                 },
-              )
-            }
+              );
+            }}
             className={`w-full rounded-md py-2.5 text-[13px] font-semibold tracking-wider transition ${
               side === "BUY"
                 ? "bg-primary text-primary-foreground hover:opacity-90"
                 : "bg-foreground text-background hover:opacity-90"
             }`}
           >
-            Review Order
+            Log demo ticket
           </button>
         </div>
       ) : (
-        <div className="max-h-[420px] overflow-y-auto">
-          <table className="w-full">
-            <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-              <tr className="hairline-b">
-                <th className="px-3 py-1.5 text-left font-medium">ID</th>
-                <th className="px-3 py-1.5 text-left font-medium">Sym</th>
-                <th className="px-3 py-1.5 text-left font-medium">Side</th>
-                <th className="px-3 py-1.5 text-right font-medium">Qty</th>
-                <th className="px-3 py-1.5 text-right font-medium">Px</th>
-                <th className="px-3 py-1.5 text-right font-medium">Status</th>
-              </tr>
-            </thead>
-            <tbody className="mono text-[12px]">
-              {ORDERS.map((o) => (
-                <tr key={o.id} className="hairline-t hover:bg-surface">
-                  <td className="px-3 py-2 text-muted-foreground">{o.id}</td>
-                  <td className="px-3 py-2 font-semibold">{o.symbol}</td>
-                  <td
-                    className={`px-3 py-2 font-semibold ${o.side === "BUY" ? "text-up" : "text-foreground"}`}
-                  >
-                    {o.side}
-                  </td>
-                  <td className="px-3 py-2 text-right">{fmtNum(o.qty, 0)}</td>
-                  <td className="px-3 py-2 text-right">
-                    {o.type === "LMT" && o.limit ? `LMT ${fmtNum(o.limit)}` : "MKT"}
-                  </td>
-                  <td className="px-3 py-2 text-right">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] tracking-wider uppercase ${
-                        o.status === "Filled"
-                          ? "bg-primary/10 text-primary"
-                          : o.status === "Open"
-                            ? "bg-surface-2 text-foreground"
-                            : "bg-surface text-muted-foreground"
-                      }`}
-                    >
-                      {o.status}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <Blotter />
       )}
     </section>
+  );
+}
+
+function Blotter() {
+  const orders = useDemoOrders();
+
+  if (orders.length === 0) {
+    return (
+      <div className="px-4 py-10 text-center">
+        <p className="text-[12.5px] text-foreground">No demo tickets yet.</p>
+        <p className="mx-auto mt-1 max-w-xs text-[11px] leading-relaxed text-muted-foreground">
+          Tickets you log on the left appear here. This terminal routes nothing to a broker — the
+          blotter is your own local record.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="max-h-[420px] overflow-y-auto">
+      <div className="flex items-center justify-between px-3 py-1.5">
+        <span className="text-[10px] tracking-wider text-muted-foreground uppercase">
+          Demo tickets · local
+        </span>
+        <button
+          onClick={() => ordersStore.clear()}
+          className="text-[10.5px] text-muted-foreground hover:text-down"
+        >
+          Clear
+        </button>
+      </div>
+      <table className="w-full">
+        <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+          <tr className="hairline-b">
+            <th className="px-3 py-1.5 text-left font-medium">Time</th>
+            <th className="px-3 py-1.5 text-left font-medium">Sym</th>
+            <th className="px-3 py-1.5 text-left font-medium">Side</th>
+            <th className="px-3 py-1.5 text-right font-medium">Qty</th>
+            <th className="px-3 py-1.5 text-right font-medium">Px</th>
+          </tr>
+        </thead>
+        <tbody className="mono text-[12px]">
+          {orders.map((o) => (
+            <tr key={o.id} className="hairline-t hover:bg-surface">
+              <td className="px-3 py-2 text-muted-foreground">
+                {new Date(o.time).toLocaleTimeString("en-US", { hour12: false })}
+              </td>
+              <td className="px-3 py-2 font-semibold">{o.symbol}</td>
+              <td
+                className={`px-3 py-2 font-semibold ${o.side === "BUY" ? "text-up" : "text-foreground"}`}
+              >
+                {o.side}
+              </td>
+              <td className="px-3 py-2 text-right">{fmtNum(o.qty, 0)}</td>
+              <td className="px-3 py-2 text-right">
+                {o.type === "LMT" && o.limit ? `LMT ${fmtNum(o.limit)}` : `MKT ${fmtNum(o.price)}`}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

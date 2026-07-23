@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useNews } from "@/hooks/use-news";
 import { Newspaper, ExternalLink } from "lucide-react";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export function NewsFeed({ compact = false }: { compact?: boolean }) {
-  const { data, isLoading, isError } = useNews();
+  const { data, isLoading, isError, error, refetch } = useNews();
   const [showSummary, setShowSummary] = useState(true);
   const rows = compact ? (data ?? []).slice(0, 8) : data;
 
@@ -33,14 +34,8 @@ export function NewsFeed({ compact = false }: { compact?: boolean }) {
         </div>
       </div>
 
-      {isLoading && (
-        <div className="px-4 py-8 text-center text-[12px] text-muted-foreground">Loading news…</div>
-      )}
-      {isError && (
-        <div className="px-4 py-8 text-center text-[12px] text-destructive">
-          Couldn't reach the market data backend.
-        </div>
-      )}
+      {isLoading && <PanelLoading label="Loading news…" />}
+      {isError && <PanelError error={error} onRetry={() => refetch()} />}
 
       {rows && (
         <ul className="divide-y divide-[color:var(--color-hairline)]">

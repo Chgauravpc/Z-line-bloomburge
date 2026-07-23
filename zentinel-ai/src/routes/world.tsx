@@ -3,6 +3,7 @@ import { AppShell } from "@/components/app-shell";
 import { useWorld } from "@/hooks/use-world";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { WorldRow } from "@/lib/repositories/types";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export const Route = createFileRoute("/world")({
   head: () => ({
@@ -15,7 +16,7 @@ export const Route = createFileRoute("/world")({
 });
 
 function WorldPage() {
-  const { data, isLoading, isError } = useWorld();
+  const { data, isLoading, isError, error, refetch } = useWorld();
 
   return (
     <AppShell aiContext="World Markets">
@@ -30,13 +31,13 @@ function WorldPage() {
       </div>
 
       {isLoading && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-muted-foreground">
-          Loading world markets…
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelLoading label="Loading world markets…" />
         </section>
       )}
       {isError && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-destructive">
-          Couldn't reach the market data backend.
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelError error={error} onRetry={() => refetch()} />
         </section>
       )}
 
