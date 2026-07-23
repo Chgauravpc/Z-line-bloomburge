@@ -212,6 +212,12 @@ export type ClaimResponse = {
   oneTimeKey: OneTimeKeyOut | null;
 };
 
+/** One prior turn replayed to the copilot so a follow-up question keeps its referent. */
+export type CopilotTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
 export type CopilotResponse = {
   answer: string;
 };

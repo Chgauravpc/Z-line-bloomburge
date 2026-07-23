@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Sparkles, X, CornerDownLeft } from "lucide-react";
 import { useCopilot } from "@/hooks/use-copilot";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
+import type { CopilotTurn } from "@/lib/repositories/types";
 
 type Msg = { role: "user" | "ai"; text: string };
 
@@ -41,19 +42,30 @@ export function AiConsole({ context }: { context?: string }) {
   const send = (text: string) => {
     const q = text.trim();
     if (!q || copilot.isPending) return;
+
+    // The backend takes prior turns and replays them to the model, so send the thread --
+    // without it "why did it move?" arrives with nothing to resolve "it" against. The
+    // opening SEED line is ours, not a turn, so it stays out.
+    const history: CopilotTurn[] = messages
+      .filter((m) => m !== SEED[0])
+      .map((m) => ({ role: m.role === "ai" ? "assistant" : "user", content: m.text }));
+
     setMessages((m) => [...m, { role: "user", text: q }]);
     setInput("");
-    copilot.mutate(q, {
-      onSuccess: (res) => setMessages((m) => [...m, { role: "ai", text: res.answer }]),
-      onError: (err) =>
-        setMessages((m) => [
-          ...m,
-          {
-            role: "ai",
-            text: `COPILOT ERROR: ${err instanceof Error ? err.message : "request failed"}`,
-          },
-        ]),
-    });
+    copilot.mutate(
+      { question: q, history },
+      {
+        onSuccess: (res) => setMessages((m) => [...m, { role: "ai", text: res.answer }]),
+        onError: (err) =>
+          setMessages((m) => [
+            ...m,
+            {
+              role: "ai",
+              text: `COPILOT ERROR: ${err instanceof Error ? err.message : "request failed"}`,
+            },
+          ]),
+      },
+    );
   };
 
   if (!open) return null;

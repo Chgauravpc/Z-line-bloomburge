@@ -352,6 +352,11 @@ MODELING_WORKBOOK_TTL_SEC = 30 * 60
 MODELING_STORE_MAX_ENTRIES = 32
 MODELING_HISTORY_MAX_MSGS = COPILOT_HISTORY_MAX_MSGS
 
+# Built React client (server/spa.py). Produced by `npm run build:static` in zentinel-ai/;
+# absent in a dev checkout, where Vite serves the frontend and proxies the API here instead.
+SPA_CLIENT_DIR = "zentinel-ai/dist/client"
+SPA_SHELL_NAME = "_shell.html"
+
 NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
 NEWS_MAX_ITEMS = 200

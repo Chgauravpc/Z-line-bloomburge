@@ -1,8 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
-import { copilotRepository } from "@/lib/repositories/copilot-repository";
+import { copilotRepository, type CopilotAskRequest } from "@/lib/repositories/copilot-repository";
 
 export function useCopilot() {
   return useMutation({
-    mutationFn: (question: string) => copilotRepository.ask(question),
+    mutationFn: (body: CopilotAskRequest) => copilotRepository.ask(body),
   });
 }

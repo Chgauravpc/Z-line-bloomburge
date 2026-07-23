@@ -10,7 +10,7 @@ from yfinance.exceptions import YFRateLimitError
 
 from server import (config, eia_client, embeddings, ferc_client, ferc_project, ferc_store,
                     fred_client, news_client, puc_client, rag_index, rag_store, sec_client,
-                    stream_client, yf_client)
+                    spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
 from server.eia_store import init_eia_db
@@ -359,6 +359,15 @@ app.include_router(puc.router)
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 
 
-@app.get("/", include_in_schema=False)
-def root():
-    return {"service": "zlcg-api", "status": "ok"}
+# Last, deliberately: the catch-all inside claims every path the routers above did not.
+if not spa.mount(app, BASE_DIR):
+    log.info("no built frontend at %s -- serving the API only; run `npm run build:static` "
+             "in zentinel-ai/, or `npm run dev` there for the dev server",
+             config.SPA_CLIENT_DIR)
+
+    @app.get("/", include_in_schema=False)
+    def root():
+        return {"service": "zlcg-api", "status": "ok",
+                "frontend": "not built -- run `npm run build:static` in zentinel-ai/ to "
+                            f"serve it from here at {config.SPA_CLIENT_DIR}, or "
+                            "`npm run dev` for the Vite dev server on :8080"}

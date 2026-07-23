@@ -7,12 +7,15 @@ Operating, diagnosing, and recovering the ZLCG terminal.
 ## 1. Running it
 
 ### Prerequisites
-Python 3.10+ (3.13 in use). **No Node, no npm** — ignore any README text claiming
-otherwise; `vendor/olm.js` is a committed static asset.
+Python 3.10+ (3.13 in use), and **Node for the frontend** — that changed in mid-2026 when
+`zentinel-ai/` replaced the single-file `index.html`; earlier text here saying "no Node, no
+npm" predates it. The *backend alone* still needs only Python: `vendor/olm.js` is a
+committed static asset and there is nothing to vendor.
 
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements-dev.txt   # includes runtime deps
+cd zentinel-ai && npm install                       # or `bun install`; frontend only
 ```
 
 **On Windows, always use `.venv/Scripts/python.exe` explicitly.** A system `python` on
@@ -32,12 +35,41 @@ and `.env.*` are gitignored.
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
 | `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
 
+Nothing loads `.env` for you — no module in `server/` calls `load_dotenv`. Source it in the
+shell you start uvicorn from, or the copilot answers `COPILOT OFFLINE` while the key sits in
+a file three lines away:
+
 ```bash
 set -a && source .env && set +a          # bash
 .venv/Scripts/python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000>.
+### Serving the frontend
+
+Two ways, both single-origin (see ARCHITECTURE §8 for why that matters):
+
+```bash
+# A -- frontend work: Vite hot-reloads and proxies /api, /ws, /vendor to :8000
+cd zentinel-ai && npm run dev                   # then open http://127.0.0.1:8080
+#      ZLCG_BACKEND_URL=http://host:port  to proxy somewhere other than localhost:8000
+
+# B -- self-hosted: build once, uvicorn serves the API and the UI
+cd zentinel-ai && npm run build:static          # emits zentinel-ai/dist/client
+                                                # then open http://127.0.0.1:8000
+```
+
+**Symptom: `/` returns `{"service":"zlcg-api", ...,"frontend":"not built ..."}`.** Expected
+in a fresh checkout — `dist/client` is gitignored, so it exists only after a local
+`build:static`. The API is fine; the UI simply has not been built. Startup logs the same
+thing.
+
+**Symptom: the page loads but the header reads `DEMO DATA`.** The frontend fell back to
+`lib/mock-fallback.ts` because a fetch failed — the backend is down, on another port, or
+still cold. It is not a rendering bug; check `/api/universe` directly.
+
+**Symptom: an unknown `/api/...` path returns HTML.** Should be impossible —
+`server/spa.py` reserves the API prefixes and `tests/test_spa.py` pins it. If it happens,
+the catch-all was registered before a router in `main.py`.
 
 ### Feature gates in `config.py`
 
