@@ -358,7 +358,7 @@ below put the whole app on one origin, and neither needs CORS.
 
 | | Dev | Self-hosted |
 |---|---|---|
-| Command | `npm run dev` in `zentinel-ai/` + uvicorn | `npm run build:static`, then uvicorn alone |
+| Command | `npm run dev` in `zentinel-ai/` + uvicorn | `npm run build`, then uvicorn alone |
 | Serves the UI | Vite on `:8080`, with HMR | FastAPI, from `zentinel-ai/dist/client` |
 | Reaches the API | Vite proxies `/api`, `/ws`, `/vendor` → `:8000` | Same process |
 | Set the backend | `ZLCG_BACKEND_URL` (default `http://localhost:8000`) | n/a |
@@ -371,9 +371,10 @@ back as a 200 HTML page, which the frontend would read as success and fail to pa
 build is present the API still starts and `/` reports how to produce one — a missing
 frontend must never stop the backend.
 
-`npm run build` is unchanged and still produces the Nitro/SSR output the hosted deploy
-expects; `build:static` is the additional target that emits a plain client bundle plus a
-prerendered shell.
+`npm run build` emits that client bundle and prerendered shell. `npm run build:cloudflare`
+emits the Nitro/SSR worker the Lovable-hosted preview expects — kept, but no longer the
+default, because a worker deployed without a backend beside it 404s every path-relative
+call it makes.
 
 ### Auth
 

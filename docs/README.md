@@ -33,7 +33,7 @@ upstream shape is observed to change.
 |---|---|
 | Language / runtime | Python 3.13 (3.10+ required — union syntax `X \| None` is used) |
 | Web framework | FastAPI + uvicorn |
-| Frontend | `zentinel-ai/` — TanStack Start (React 19 + Vite + Tailwind), file-based routing. Vite serves it in dev and proxies the API; `npm run build:static` lets FastAPI serve it instead (`server/spa.py`). Same origin either way |
+| Frontend | `zentinel-ai/` — TanStack Start (React 19 + Vite + Tailwind), file-based routing. Vite serves it in dev and proxies the API; `npm run build` lets FastAPI serve it instead (`server/spa.py`). Same origin either way |
 | Databases | SQLite — `zlcg.db` (auth/messaging), `ferc.db`, `rag.db`, plus the EIA/PUC stores |
 | Tests | `pytest -q`, fully offline |
 | Runtime dependencies | see `requirements.txt` |

@@ -7,7 +7,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "build:dev": "vite build --mode development",
-    "build:static": "vite build --mode static",
+    "build:cloudflare": "vite build --mode cloudflare",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write ."

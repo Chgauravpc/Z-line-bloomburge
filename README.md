@@ -58,7 +58,7 @@ Open <http://127.0.0.1:8080>. Point the proxy elsewhere with `ZLCG_BACKEND_URL`.
 **Running it for real** — build once, and uvicorn serves everything itself:
 
 ```bash
-cd zentinel-ai && npm run build:static
+cd zentinel-ai && npm run build
 uvicorn server.main:app
 ```
 
@@ -74,7 +74,7 @@ Engineering documentation lives in [`docs/`](docs/): architecture, verified upst
 contracts, database schema, and an operational runbook.
 
 API routes live under `/api/*`. Everything else is a client route: after
-`npm run build:static`, FastAPI serves the built React app for those paths (`server/spa.py`)
+`npm run build`, FastAPI serves the built React app for those paths (`server/spa.py`)
 and reserves `/api`, `/ws` and `/vendor` for itself, so an unknown endpoint still returns a
 JSON 404 rather than a page.
 

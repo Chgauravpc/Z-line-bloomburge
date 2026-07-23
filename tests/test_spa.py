@@ -19,7 +19,7 @@ SHELL_HTML = "<!DOCTYPE html><html><head><title>Z Terminal</title></head><body><
 
 @pytest.fixture
 def built(tmp_path: Path) -> Path:
-    """A base dir containing a client build, laid out the way build:static emits one."""
+    """A base dir containing a client build, laid out the way `npm run build` emits one."""
     client = tmp_path / config.SPA_CLIENT_DIR
     (client / "assets").mkdir(parents=True)
     (client / config.SPA_SHELL_NAME).write_text(SHELL_HTML, encoding="utf-8")

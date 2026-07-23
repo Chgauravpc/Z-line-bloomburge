@@ -32,3 +32,46 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+  # The frontend is no longer decorative to the backend: server/spa.py serves
+  # zentinel-ai/dist/client, so `uvicorn server.main:app` alone is the deploy path and a
+  # frontend that does not build is a deployment that does not work. pytest cannot see any
+  # of that -- tests/test_spa.py proves FastAPI serves whatever is in dist/client, not that
+  # anything got built. This job is what proves it did.
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: zentinel-ai
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Node, not bun: bun's net.Socket shim has no destroySoon(), which the dev proxy
+          # calls -- see run-dev.sh. Only the dev server is affected, but there is no reason
+          # for CI to build on a runtime nobody can develop against.
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: zentinel-ai/package.json
+
+      # No package-lock.json is committed (bun.lock is the lockfile), so `npm ci` has
+      # nothing to read. Installing unlocked means CI can break on an upstream release --
+      # that is a real gap, and the fix is to commit a lockfile, not to skip the check.
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Lint
+        run: npx eslint .
+
+      - name: Build the client FastAPI serves
+        run: npm run build
+
+      # A build that emits no shell would leave server/spa.py silently serving the API
+      # only, with `/` reporting "frontend not built" in production.
+      - name: Verify the build output
+        run: test -f dist/client/_shell.html && test -d dist/client/assets

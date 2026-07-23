@@ -54,13 +54,13 @@ cd zentinel-ai && npm run dev                   # then open http://127.0.0.1:808
 #      ZLCG_BACKEND_URL=http://host:port  to proxy somewhere other than localhost:8000
 
 # B -- self-hosted: build once, uvicorn serves the API and the UI
-cd zentinel-ai && npm run build:static          # emits zentinel-ai/dist/client
+cd zentinel-ai && npm run build          # emits zentinel-ai/dist/client
                                                 # then open http://127.0.0.1:8000
 ```
 
 **Symptom: `/` returns `{"service":"zlcg-api", ...,"frontend":"not built ..."}`.** Expected
 in a fresh checkout — `dist/client` is gitignored, so it exists only after a local
-`build:static`. The API is fine; the UI simply has not been built. Startup logs the same
+`npm run build`. The API is fine; the UI simply has not been built. Startup logs the same
 thing.
 
 **Symptom: the page loads but the header reads `DEMO DATA`.** The frontend fell back to
@@ -402,17 +402,21 @@ and the LLM classifier that v1 avoids. Deferred on purpose, not forgotten.
 **The supported target is self-hosting: one uvicorn process serving both the API and the
 built React app.** Everything below assumes that. See ARCHITECTURE §8 for why one origin.
 
-`npm run build` (the default) is **not** this path — it emits a Nitro/Cloudflare worker for
-the hosted preview. Because every frontend call is path-relative, a worker deployed on its
-own has no backend at all: the pages render and every request 404s against the CDN. Use
-`npm run build:static` here.
+`npm run build` produces exactly that: a client bundle and a prerendered shell in
+`dist/client`, which `server/spa.py` serves.
+
+The other target, `npm run build:cloudflare`, emits the Nitro/SSR worker the Lovable-hosted
+preview expects. **Do not deploy it on its own.** Every frontend call is path-relative, so a
+worker with no backend beside it renders the pages and 404s every request against the CDN.
+It was the default until 2026-07-23, which meant the obvious command produced the artifact
+that does not work here.
 
 ### The recipe
 
 ```bash
 git pull
 .venv/Scripts/pip install -r requirements.txt
-cd zentinel-ai && npm ci && npm run build:static && cd ..     # emits dist/client
+cd zentinel-ai && npm ci && npm run build && cd ..     # emits dist/client
 set -a && . ./.env && set +a                                  # nothing loads this for you
 .venv/Scripts/python.exe -m uvicorn server.main:app \
     --host 127.0.0.1 --port 8000 \
@@ -445,7 +449,7 @@ something shared first.
 |---|---|
 | Set `SESSION_COOKIE_SECURE = True` in `config.py` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Pinned by `tests/test_auth_session.py`. |
 | Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. |
-| Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `build:static` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
+| Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
 
 ### Known runtime dependency on the public internet
