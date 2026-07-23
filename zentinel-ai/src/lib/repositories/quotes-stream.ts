@@ -10,11 +10,20 @@ class QuotesStream {
   private quotes: QuoteMap = {};
   private listeners = new Set<Listener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   private connect() {
     if (this.ws || typeof window === "undefined") return;
     const ws = new WebSocket(wsUrl("/ws/quotes"));
     this.ws = ws;
+
+    ws.onopen = () => {
+      this.heartbeatTimer = setInterval(() => {
+        try {
+          ws.send("ping");
+        } catch {}
+      }, 15000);
+    };
 
     ws.onmessage = (ev) => {
       let msg: { type: string; d: Record<string, number[]> };
@@ -43,6 +52,10 @@ class QuotesStream {
 
     ws.onclose = () => {
       this.ws = null;
+      if (this.heartbeatTimer) {
+        clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = null;
+      }
       if (this.listeners.size > 0) {
         this.reconnectTimer = setTimeout(() => this.connect(), 3000);
       }

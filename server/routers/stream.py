@@ -25,6 +25,9 @@ def stream_health():
     return {**stream_client.stats(), "clients": len(CLIENTS)}
 
 
+HEARTBEAT_TIMEOUT_SEC = 40.0
+
+
 @router.websocket("/ws/quotes")
 async def ws_quotes(websocket: WebSocket):
     await websocket.accept()
@@ -32,13 +35,28 @@ async def ws_quotes(websocket: WebSocket):
     try:
         await websocket.send_json({"type": "snapshot", "d": _snapshot()})
         while True:
-            await websocket.receive_text()
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=HEARTBEAT_TIMEOUT_SEC)
+            except asyncio.TimeoutError:
+                log.info("closing /ws/quotes client -- no heartbeat in %ds", HEARTBEAT_TIMEOUT_SEC)
+                await websocket.close()
+                break
     except WebSocketDisconnect:
         pass
     except Exception:
         log.warning("quote socket closed unexpectedly", exc_info=True)
     finally:
         CLIENTS.discard(websocket)
+
+
+SEND_TIMEOUT_SEC = 1.0
+
+
+async def _send_or_drop(ws: WebSocket, payload: dict) -> None:
+    try:
+        await asyncio.wait_for(ws.send_json(payload), timeout=SEND_TIMEOUT_SEC)
+    except Exception:
+        CLIENTS.discard(ws)
 
 
 async def broadcast_loop():
@@ -58,8 +76,4 @@ async def broadcast_loop():
         if not payload["d"]:
             continue
 
-        for ws in list(CLIENTS):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                CLIENTS.discard(ws)
+        await asyncio.gather(*(_send_or_drop(ws, payload) for ws in list(CLIENTS)))
