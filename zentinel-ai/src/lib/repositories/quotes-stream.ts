@@ -5,27 +5,79 @@ export type QuoteMap = Record<string, LiveQuote>;
 
 type Listener = (quotes: QuoteMap) => void;
 
+/**
+ * One WebSocket to /ws/quotes, shared by every component that wants live prices.
+ *
+ * Two things went wrong here, and the visible symptom of both was the same: after moving
+ * between a handful of tabs the browser logged `WebSocket connection failed: Insufficient
+ * resources`, the feed stopped, `withFallback` quietly swapped in mock data, and the header
+ * flipped to DEMO DATA -- which reads as "the data is wrong" rather than "the socket is
+ * gone". Server-side client count climbed 9 -> 30 during a twelve-route sweep.
+ *
+ * 1. **A closing socket's handler clobbered its replacement.** Unsubscribing set
+ *    `this.ws = null` and called `close()`, but `close()` is asynchronous. The next route
+ *    mounted and opened socket B. Socket A's `onclose` then fired and ran `this.ws = null`
+ *    -- dropping the only reference to B, and clearing B's heartbeat timer. B stayed open
+ *    forever with nothing able to close it, and the next subscriber opened C. Every
+ *    navigation could strand one live socket. Handlers now ignore events from a socket that
+ *    is no longer the current one.
+ *
+ * 2. **Every navigation tore the socket down and built a new one.** React unmounts the old
+ *    page before mounting the new one, so the listener count passes through zero on every
+ *    route change. Closing on that boundary meant a full reconnect -- and a fresh 524-symbol
+ *    snapshot -- for a transition the user experiences as instant. Disconnecting is now
+ *    deferred, so passing through zero costs nothing.
+ */
+
+/** Long enough to cover an unmount/mount, short enough that a closed tab stops streaming. */
+const IDLE_CLOSE_MS = 10_000;
+const HEARTBEAT_MS = 15_000;
+const RECONNECT_MS = 3_000;
+
 class QuotesStream {
   private ws: WebSocket | null = null;
   private quotes: QuoteMap = {};
   private listeners = new Set<Listener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private clearHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
 
   private connect() {
+    // Any non-closed socket counts as connected. Checking `this.ws` alone was not enough,
+    // because it used to be nulled while the socket was still in CLOSING.
     if (this.ws || typeof window === "undefined") return;
+
     const ws = new WebSocket(wsUrl("/ws/quotes"));
     this.ws = ws;
 
+    // Guard every handler on identity: a socket that is no longer `this.ws` must not be able
+    // to touch shared state. This is the fix for the stranded-socket bug above.
+    const isCurrent = () => this.ws === ws;
+
     ws.onopen = () => {
+      if (!isCurrent()) {
+        try {
+          ws.close();
+        } catch {}
+        return;
+      }
+      this.clearHeartbeat();
       this.heartbeatTimer = setInterval(() => {
         try {
           ws.send("ping");
         } catch {}
-      }, 15000);
+      }, HEARTBEAT_MS);
     };
 
     ws.onmessage = (ev) => {
+      if (!isCurrent()) return;
       let msg: { type: string; d: Record<string, number[]> };
       try {
         msg = JSON.parse(ev.data);
@@ -51,20 +103,33 @@ class QuotesStream {
     };
 
     ws.onclose = () => {
+      if (!isCurrent()) return; // a superseded socket finishing its close -- nothing to do
       this.ws = null;
-      if (this.heartbeatTimer) {
-        clearInterval(this.heartbeatTimer);
-        this.heartbeatTimer = null;
-      }
-      if (this.listeners.size > 0) {
-        this.reconnectTimer = setTimeout(() => this.connect(), 3000);
+      this.clearHeartbeat();
+      if (this.listeners.size > 0 && !this.reconnectTimer) {
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connect();
+        }, RECONNECT_MS);
       }
     };
+
     ws.onerror = () => {
       try {
         ws.close();
       } catch {}
     };
+  }
+
+  private disconnect() {
+    this.clearHeartbeat();
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {}
+    }
   }
 
   private emit() {
@@ -74,17 +139,26 @@ class QuotesStream {
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     listener(this.quotes);
+
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
     this.connect();
+
     return () => {
       this.listeners.delete(listener);
-      if (this.listeners.size === 0 && this.ws) {
-        this.ws.close();
-        this.ws = null;
-      }
+      if (this.listeners.size > 0 || this.idleTimer) return;
+      // Do not close on the spot: a route change drops to zero listeners for a moment
+      // before the next page subscribes.
+      this.idleTimer = setTimeout(() => {
+        this.idleTimer = null;
+        if (this.listeners.size === 0) this.disconnect();
+      }, IDLE_CLOSE_MS);
     };
   }
 

@@ -3,6 +3,7 @@ import { Sparkles, X, CornerDownLeft } from "lucide-react";
 import { useCopilot } from "@/hooks/use-copilot";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
 import type { CopilotTurn } from "@/lib/repositories/types";
+import { Markdown } from "./markdown";
 
 type Msg = { role: "user" | "ai"; text: string };
 
@@ -161,8 +162,8 @@ function MessageBubble({ msg }: { msg: Msg }) {
       <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-primary uppercase">
         <Sparkles className="h-3 w-3" /> Z-Line Copilot
       </div>
-      <div className="whitespace-pre-wrap rounded-lg border border-hairline bg-background px-3 py-2 text-[13px] leading-relaxed text-foreground">
-        {msg.text}
+      <div className="rounded-lg border border-hairline bg-background px-3 py-2 text-[13px] leading-relaxed text-foreground">
+        <Markdown>{msg.text}</Markdown>
       </div>
     </div>
   );

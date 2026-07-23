@@ -605,7 +605,7 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-primary uppercase">
-              AI Insight <span className="text-muted-foreground">· live</span>
+              Chart summary <span className="text-muted-foreground">· computed</span>
             </div>
             <p className="mt-0.5 text-[13px] leading-relaxed text-foreground">
               {symbol} is {rangeChange >= 0 ? "trading higher" : "trading lower"} over the {tf}{" "}

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { AppShell } from "@/components/app-shell";
+import { DemoNotice } from "@/components/demo-notice";
 import { PORTFOLIO } from "@/lib/mock-data";
 import { fmtUSD, fmtNum, fmtCompact, fmtPct } from "@/lib/format";
 import { useUniverse } from "@/hooks/use-universe";
@@ -12,7 +13,10 @@ export const Route = createFileRoute("/portfolio")({
   head: () => ({
     meta: [
       { title: "Portfolio & Risk · Z Terminal" },
-      { name: "description", content: "Holdings, live-repriced P&L, and portfolio risk metrics." },
+      {
+        name: "description",
+        content: "Sample holdings priced from the live feed, with risk metrics.",
+      },
       { property: "og:title", content: "Portfolio & Risk · Z Terminal" },
       { property: "og:description", content: "Holdings and portfolio risk analytics." },
     ],
@@ -76,6 +80,12 @@ function PortfolioPage() {
 
   return (
     <AppShell aiContext="Portfolio & Risk">
+      <DemoNotice>
+        These six positions are a fixed sample, not a book this account holds — there is no{" "}
+        <code>/api/portfolio</code> endpoint and nothing is stored per user. Prices, day P/L and
+        beta <em>are</em> live: every figure below is that sample multiplied by real quotes.
+      </DemoNotice>
+
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
@@ -83,7 +93,7 @@ function PortfolioPage() {
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">Aggregate positions</h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            {positions.length} holdings · live-repriced from the ZLCG feed
+            {positions.length} sample holdings · prices live from the ZLCG feed
           </p>
         </div>
         <div className="flex flex-wrap gap-6">
@@ -149,7 +159,7 @@ function PortfolioPage() {
             <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <div>
               <div className="text-[10px] font-semibold tracking-wider text-primary uppercase">
-                AI Summary
+                Risk summary · computed
               </div>
               <p className="text-[13px] leading-relaxed text-foreground">
                 Today the book is {totals.dayPl >= 0 ? "up" : "down"}{" "}

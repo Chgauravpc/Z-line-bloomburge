@@ -46,7 +46,9 @@ export function OrderTicket({ initialSymbol = "AAPL" }: { initialSymbol?: string
             </button>
           </div>
         </div>
-        <span className="mono text-[10.5px] text-muted-foreground">Paper trading</span>
+        {/* "Paper trading" implied a book was being kept. Nothing is: there is no order
+            endpoint, and the blotter below is a fixed sample. */}
+        <span className="mono text-[10.5px] text-muted-foreground">Demo ticket · not routed</span>
       </div>
 
       {tab === "ticket" ? (
@@ -130,7 +132,11 @@ export function OrderTicket({ initialSymbol = "AAPL" }: { initialSymbol?: string
           <button
             onClick={() =>
               toast.success(
-                `${side} ${qty} ${symbol} @ ${type === "LMT" && typeof limit === "number" ? `LMT ${fmtUSD(limit)}` : "MKT"} — Ready for review`,
+                `${side} ${qty} ${symbol} @ ${type === "LMT" && typeof limit === "number" ? `LMT ${fmtUSD(limit)}` : "MKT"}`,
+                {
+                  description:
+                    "Demo ticket — nothing was sent to a broker and no position was recorded.",
+                },
               )
             }
             className={`w-full rounded-md py-2.5 text-[13px] font-semibold tracking-wider transition ${
