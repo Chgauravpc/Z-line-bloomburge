@@ -25,6 +25,9 @@ def stream_health():
     return {**stream_client.stats(), "clients": len(CLIENTS)}
 
 
+HEARTBEAT_TIMEOUT_SEC = 40.0
+
+
 @router.websocket("/ws/quotes")
 async def ws_quotes(websocket: WebSocket):
     await websocket.accept()
@@ -32,7 +35,12 @@ async def ws_quotes(websocket: WebSocket):
     try:
         await websocket.send_json({"type": "snapshot", "d": _snapshot()})
         while True:
-            await websocket.receive_text()
+            try:
+                await asyncio.wait_for(websocket.receive_text(), timeout=HEARTBEAT_TIMEOUT_SEC)
+            except asyncio.TimeoutError:
+                log.info("closing /ws/quotes client -- no heartbeat in %ds", HEARTBEAT_TIMEOUT_SEC)
+                await websocket.close()
+                break
     except WebSocketDisconnect:
         pass
     except Exception:
