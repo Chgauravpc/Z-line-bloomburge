@@ -357,6 +357,11 @@ MODELING_HISTORY_MAX_MSGS = COPILOT_HISTORY_MAX_MSGS
 SPA_CLIENT_DIR = "zentinel-ai/dist/client"
 SPA_SHELL_NAME = "_shell.html"
 
+# Marks the session cookie Secure, so the browser withholds it from plain HTTP. Off by
+# default because dev runs on http://127.0.0.1 and a Secure cookie there would silently
+# never come back. **Set it True for any deployment behind TLS** -- see RUNBOOK §9.
+SESSION_COOKIE_SECURE = False
+
 NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
 NEWS_MAX_ITEMS = 200

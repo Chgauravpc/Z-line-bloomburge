@@ -25,7 +25,7 @@ upstream shape is observed to change.
 | [DATA-CONTRACTS.md](DATA-CONTRACTS.md) | What each upstream source actually returns, verified on the wire |
 | [SCHEMA.md](SCHEMA.md) | Both databases, every table, and what one row means |
 | [MODELING.md](MODELING.md) | The Excel model builder — why the LLM cannot write a number into a cell |
-| [RUNBOOK.md](RUNBOOK.md) | Running it, diagnosing it, recovering it |
+| [RUNBOOK.md](RUNBOOK.md) | Running it, diagnosing it, recovering it, deploying it (§9) |
 
 ## Quick facts
 

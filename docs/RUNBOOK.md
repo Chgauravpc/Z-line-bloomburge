@@ -316,7 +316,7 @@ defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the co
 
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
-| `/` | GET | | `index.html` |
+| `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
 | `/api/universe` | GET | | 524 tickers + all overlays. `X-As-Of` header. |
 | `/api/feed` | GET | | Feed panel (F2) |
 | `/api/alerts` | GET | | Movers |
@@ -394,3 +394,63 @@ LLM key returns in-band `COPILOT OFFLINE`.
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
 contract and no stability guarantee, and reintroduces PDF storage (15–30 GB/year), OCR,
 and the LLM classifier that v1 avoids. Deferred on purpose, not forgotten.
+
+---
+
+## 9. Deploying it
+
+**The supported target is self-hosting: one uvicorn process serving both the API and the
+built React app.** Everything below assumes that. See ARCHITECTURE §8 for why one origin.
+
+`npm run build` (the default) is **not** this path — it emits a Nitro/Cloudflare worker for
+the hosted preview. Because every frontend call is path-relative, a worker deployed on its
+own has no backend at all: the pages render and every request 404s against the CDN. Use
+`npm run build:static` here.
+
+### The recipe
+
+```bash
+git pull
+.venv/Scripts/pip install -r requirements.txt
+cd zentinel-ai && npm ci && npm run build:static && cd ..     # emits dist/client
+set -a && . ./.env && set +a                                  # nothing loads this for you
+.venv/Scripts/python.exe -m uvicorn server.main:app \
+    --host 127.0.0.1 --port 8000 \
+    --workers 1 \
+    --proxy-headers --forwarded-allow-ips='127.0.0.1'
+```
+
+Then a TLS-terminating reverse proxy in front on 443, forwarding **everything** to
+`127.0.0.1:8000` — one origin, no path carve-outs. It must pass the `Upgrade`/`Connection`
+headers through, or `/ws/quotes` fails and the grid stops ticking while the rest of the app
+looks fine.
+
+### `--workers 1` is not a placeholder
+
+The quote cache (`server/cache.py`) is a plain dict in the process, and so are the modeling
+copilot's upload and workbook stores (`server/modeling/store.py`). With two workers you get:
+
+- **a download token minted on worker A and redeemed on worker B → 404 "expired"**, at
+  random, roughly half the time;
+- two independent sets of background refresh loops hitting yfinance and SEC, doubling the
+  request rate into sources that already rate-limit (see §4.1);
+- two caches disagreeing, so the same reload shows different prices.
+
+Scale by making one process bigger, not by adding workers, unless the caches move to
+something shared first.
+
+### Before the first TLS deploy
+
+| Do this | Why |
+|---|---|
+| Set `SESSION_COOKIE_SECURE = True` in `config.py` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Pinned by `tests/test_auth_session.py`. |
+| Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. |
+| Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `build:static` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
+| Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
+
+### Known runtime dependency on the public internet
+
+`src/routes/__root.tsx` loads Inter and JetBrains Mono from `fonts.googleapis.com`. On a
+firewalled host the app still works — text falls back to system fonts and the layout holds —
+but the request is attempted on every cold load. Self-host the two families if that matters;
+it is cosmetic, not functional.
