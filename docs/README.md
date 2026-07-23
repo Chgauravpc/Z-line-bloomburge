@@ -24,7 +24,8 @@ upstream shape is observed to change.
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the system is put together and why it is shaped this way |
 | [DATA-CONTRACTS.md](DATA-CONTRACTS.md) | What each upstream source actually returns, verified on the wire |
 | [SCHEMA.md](SCHEMA.md) | Both databases, every table, and what one row means |
-| [RUNBOOK.md](RUNBOOK.md) | Running it, diagnosing it, recovering it |
+| [MODELING.md](MODELING.md) | The Excel model builder — why the LLM cannot write a number into a cell |
+| [RUNBOOK.md](RUNBOOK.md) | Running it, diagnosing it, recovering it, deploying it (§9) |
 
 ## Quick facts
 
@@ -32,12 +33,11 @@ upstream shape is observed to change.
 |---|---|
 | Language / runtime | Python 3.13 (3.10+ required — union syntax `X \| None` is used) |
 | Web framework | FastAPI + uvicorn |
-| Frontend | One file, `index.html`, ~2,330 lines, vanilla JS, no build step |
-| Databases | SQLite ×2 — `zlcg.db` (auth/messaging), `ferc.db` (regulatory data) |
-| Backend size | ~4,300 lines across 28 modules |
-| Tests | 70, `pytest -q`, fully offline |
-| Runtime dependencies | 8 (see `requirements.txt`) |
-| Node / npm | **Not used.** Ignore any README text claiming otherwise. |
+| Frontend | `zentinel-ai/` — TanStack Start (React 19 + Vite + Tailwind), file-based routing. Vite serves it in dev and proxies the API; `npm run build:static` lets FastAPI serve it instead (`server/spa.py`). Same origin either way |
+| Databases | SQLite — `zlcg.db` (auth/messaging), `ferc.db`, `rag.db`, plus the EIA/PUC stores |
+| Tests | `pytest -q`, fully offline |
+| Runtime dependencies | see `requirements.txt` |
+| Node / npm | **Required for the frontend** since it replaced `index.html` in mid-2026. The backend still runs on Python alone; older text here claiming Node is unused predates that change. |
 
 ## Conventions used in these docs
 

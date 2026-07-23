@@ -1,10 +1,10 @@
 # Z-Line Capital Group
 
-ZLCG Portal is a lightweight market terminal demo with a Vite frontend and a FastAPI backend.
+ZLCG Portal is a market terminal with a React frontend and a FastAPI backend.
 
 ## Stack
 
-- Frontend: Vite + static HTML/CSS/JS in `index.html`
+- Frontend: `zentinel-ai/` — TanStack Start (React 19 + Vite + Tailwind), file-based routing
 - Backend: FastAPI in `server/`
 - Data sources: `yfinance` and public FRED CSV endpoints
 - Storage: SQLite (`zlcg.db`, created automatically on first run) for accounts and encrypted messages
@@ -26,10 +26,9 @@ The terminal ships with a curated equity universe in `server/config.py`:
 
 ## Run locally
 
-**Python and Git are the only prerequisites. Node is not required.** `static/vendor/olm.js`
-and `olm.wasm` are committed to this repository, so there is nothing to vendor. (An earlier
-version of this README said `npm install` was "required even to run the backend alone" --
-that was never true of the committed tree and blocked first-time setup for no reason.)
+**Python, Git, and Node are the prerequisites.** Node became one when the React app
+replaced the old single-file `index.html` terminal; the *backend alone* still needs only
+Python. `static/vendor/olm.js` and `olm.wasm` are committed, so there is nothing to vendor.
 
 1. Install Python dependencies (3.10+; 3.13 in use):
 
@@ -38,24 +37,46 @@ that was never true of the committed tree and blocked first-time setup for no re
    .venv/bin/pip install -r requirements.txt      # .venv/Scripts/pip on Windows
    ```
 
-2. Start the backend:
+2. Install frontend dependencies:
 
    ```bash
-   uvicorn server.main:app --reload
+   cd zentinel-ai && npm install                  # or `bun install`
    ```
 
-   Then open <http://127.0.0.1:8000>. The terminal is served from `index.html`; there is
-   no build step. **Expect an empty grid for the first 45-120 seconds** while the first
-   sweeps land -- see `docs/RUNBOOK.md`.
+Then pick one of two ways to run it. Both put the API and the UI on **one origin**, which
+is what lets the session cookie and the `/ws` quote stream work without CORS.
+
+**Working on the frontend** — Vite serves the UI with hot reload and proxies the API:
+
+```bash
+uvicorn server.main:app --reload                  # terminal 1, port 8000
+cd zentinel-ai && npm run dev                     # terminal 2, port 8080
+```
+
+Open <http://127.0.0.1:8080>. Point the proxy elsewhere with `ZLCG_BACKEND_URL`.
+
+**Running it for real** — build once, and uvicorn serves everything itself:
+
+```bash
+cd zentinel-ai && npm run build:static
+uvicorn server.main:app
+```
+
+Open <http://127.0.0.1:8000>. Without that build the API still runs and `/` says so.
+
+**Expect an empty grid for the first 45-120 seconds** while the first sweeps land -- see
+`docs/RUNBOOK.md`. API keys are read from the environment at call time and are not loaded
+from `.env` automatically; `docs/RUNBOOK.md` §1 shows how to source them.
 
 ## Documentation
 
 Engineering documentation lives in [`docs/`](docs/): architecture, verified upstream data
 contracts, database schema, and an operational runbook.
 
-The FastAPI app serves `index.html` at `/`, and API routes live under `/api/*`. There is no
-frontend build or preview step -- `index.html` is a single vanilla-JS file served as a
-static asset.
+API routes live under `/api/*`. Everything else is a client route: after
+`npm run build:static`, FastAPI serves the built React app for those paths (`server/spa.py`)
+and reserves `/api`, `/ws` and `/vendor` for itself, so an unknown endpoint still returns a
+JSON 404 rather than a page.
 
 ## Messaging (MSG tab)
 

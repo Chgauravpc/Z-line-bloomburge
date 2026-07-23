@@ -1,0 +1,323 @@
+"""Tests for server/routers/model_copilot.py and server/modeling/uploads.py.
+
+The behaviour under test is the one that keeps a fabricated number out of a workbook: an
+incomplete spec must produce a QUESTION back to the model, not a file. build_model is the
+only path from the LLM to a workbook, so if that path refuses to guess, nothing else can.
+"""
+
+import csv
+import io
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+
+from server import config, llm
+from server.modeling import store, uploads
+from server.routers import model_copilot
+
+
+@pytest.fixture(autouse=True)
+def clean_stores():
+    store.uploads.clear()
+    store.workbooks.clear()
+    yield
+    store.uploads.clear()
+    store.workbooks.clear()
+
+
+@pytest.fixture
+def client():
+    app = FastAPI()
+    app.include_router(model_copilot.router)
+    return TestClient(app)
+
+
+def session():
+    return model_copilot.Session(None)
+
+
+def good_spec():
+    return {
+        "model_type": "income_statement",
+        "company": "Harbour Freight Rail",
+        "periods": ["FY2024", "FY2025"],
+        "sections": {"revenue": [{"label": "Intermodal haulage", "values": [800.0, 860.0]}],
+                     "operating_expenses": [{"label": "Crew and dispatch",
+                                             "values": [300.0, 315.0]}]},
+        "assumptions": {"tax_rate": 0.25},
+    }
+
+
+# --- build_model, the only path to a workbook -------------------------------------------
+
+def test_incomplete_spec_asks_rather_than_builds():
+    s = session()
+    spec = good_spec()
+    spec["assumptions"] = {}
+    result = model_copilot._build_model(s, spec)
+    assert result.startswith("MISSING INPUTS")
+    assert "tax_rate" in result
+    assert "do not supply these yourself" in result
+    assert s.download is None
+
+
+def test_complete_spec_produces_a_download_token():
+    s = session()
+    result = model_copilot._build_model(s, good_spec())
+    assert "workbook built" in result
+    assert s.download["token"]
+    assert s.download["filename"] == "harbour-freight-rail-income-statement.xlsx"
+    assert s.download["url"].endswith(s.download["token"])
+    assert store.workbooks.get(s.download["token"])["data"][:2] == b"PK"
+
+
+def test_build_model_accepts_a_json_string_spec():
+    """Models occasionally send the object as a JSON string rather than an object."""
+    import json
+    s = session()
+    assert "workbook built" in model_copilot._build_model(s, json.dumps(good_spec()))
+    assert s.download is not None
+
+
+def test_build_model_rejects_a_non_object_spec():
+    s = session()
+    assert model_copilot._build_model(s, "not json at all").startswith("error")
+    assert s.download is None
+
+
+def test_build_model_reply_carries_no_computed_value():
+    s = session()
+    result = model_copilot._build_model(s, good_spec())
+    # It reports the inputs it used and nothing that looks like an output.
+    assert "Intermodal haulage" in result
+    assert "must not state what" in result
+
+
+# --- SEC seeding ------------------------------------------------------------------------
+
+def test_sec_seed_reports_only_what_the_cache_holds(monkeypatch):
+    from server.cache import cache
+    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "netIncome": 6.4e8, "assets": 4.2e10,
+                                    "asOf": "2025-12-31", "trend": []}})
+    out = model_copilot._get_sec_financials("nsc")
+    assert "3100000000" in out.replace(".0", "") or "3.1e+09" in out
+    assert "NOT a full statement" in out
+    assert "liabilities" not in out
+
+
+def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
+    from server.cache import cache
+    cache.set("sec:facts", {})
+    monkeypatch.setattr("server.sec_client.memoized", lambda *a, **k: {})
+    out = model_copilot._get_sec_financials("ZZZZ")
+    assert "no SEC financial data" in out
+    assert "do not supply your own" in out
+
+
+# --- uploads ----------------------------------------------------------------------------
+
+def csv_bytes(rows):
+    buf = io.StringIO()
+    csv.writer(buf).writerows(rows)
+    return buf.getvalue().encode()
+
+
+def xlsx_bytes(rows):
+    wb = Workbook()
+    for row in rows:
+        wb.active.append(row)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+SAMPLE = [
+    ["Line item", "FY2024", "FY2025"],
+    ["Intermodal haulage", "1,200.5", "1,310.0"],
+    ["Bulk commodity haulage", "(45.0)", "52.0"],
+    ["see note 4", "n/a", "n/a"],
+]
+
+
+def test_csv_upload_keeps_labels_and_parses_accounting_formats():
+    parsed = uploads.parse("actuals.csv", csv_bytes(SAMPLE))
+    assert parsed["periods"] == ["FY2024", "FY2025"]
+    assert parsed["rows"][0] == {"label": "Intermodal haulage", "values": [1200.5, 1310.0]}
+    assert parsed["rows"][1]["values"][0] == -45.0
+    assert parsed["skipped"] == ["see note 4"]
+
+
+def test_xlsx_upload_parses_the_same_way():
+    parsed = uploads.parse("actuals.xlsx", xlsx_bytes(SAMPLE))
+    assert parsed["periods"] == ["FY2024", "FY2025"]
+    assert [r["label"] for r in parsed["rows"]] == ["Intermodal haulage",
+                                                    "Bulk commodity haulage"]
+
+
+def test_summary_reports_what_was_skipped():
+    summary = uploads.summarize(uploads.parse("actuals.csv", csv_bytes(SAMPLE)))
+    assert "2 line items across 2 periods" in summary
+    assert "skipped 1 non-numeric rows" in summary
+
+
+@pytest.mark.parametrize("name,data,fragment", [
+    ("model.pdf", b"%PDF-1.4", "not accepted"),
+    ("model.csv", b"", "empty"),
+    ("model.csv", b"only one column\nand another\n", "one column per period"),
+    ("model.csv", b"Line item,FY2025\nsee note,n/a\n", "no numeric rows"),
+])
+def test_bad_uploads_are_rejected_with_a_reason(name, data, fragment):
+    with pytest.raises(uploads.UploadRejected) as exc:
+        uploads.parse(name, data)
+    assert fragment in str(exc.value)
+
+
+def test_oversize_upload_is_rejected(monkeypatch):
+    monkeypatch.setattr(config, "MODELING_UPLOAD_MAX_BYTES", 32)
+    with pytest.raises(uploads.UploadRejected) as exc:
+        uploads.parse("actuals.csv", csv_bytes(SAMPLE))
+    assert "over the" in str(exc.value)
+
+
+# --- HTTP surface -----------------------------------------------------------------------
+
+def test_upload_endpoint_returns_a_token(client):
+    res = client.post("/api/model/upload",
+                      files={"file": ("actuals.csv", csv_bytes(SAMPLE), "text/csv")})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["uploadToken"]
+    assert body["rowCount"] == 2
+    assert store.uploads.get(body["uploadToken"])["periods"] == ["FY2024", "FY2025"]
+
+
+def test_upload_endpoint_reports_a_rejection_in_band(client):
+    res = client.post("/api/model/upload",
+                      files={"file": ("notes.pdf", b"%PDF-1.4", "application/pdf")})
+    assert res.status_code == 200
+    assert "not accepted" in res.json()["error"]
+
+
+def test_download_serves_the_workbook_with_the_right_content_type(client):
+    s = session()
+    model_copilot._build_model(s, good_spec())
+    res = client.get(f"/api/model/download/{s.download['token']}")
+    assert res.status_code == 200
+    assert res.headers["content-type"] == model_copilot.XLSX_MEDIA
+    assert s.download["filename"] in res.headers["content-disposition"]
+    assert res.content[:2] == b"PK"
+
+
+def test_download_of_an_expired_token_says_so(client):
+    res = client.get("/api/model/download/nope")
+    assert res.status_code == 404
+    assert "expired" in res.text
+
+
+def test_chat_is_offline_without_a_key(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: False)
+    res = client.post("/api/model/chat", json={"question": "build me a DCF"})
+    assert res.status_code == 200
+    assert "MODELING OFFLINE" in res.json()["answer"]
+
+
+def test_chat_is_offline_when_the_feature_flag_is_off(client, monkeypatch):
+    monkeypatch.setattr(config, "MODELING_ENABLED", False)
+    res = client.post("/api/model/chat", json={"question": "build me a DCF"})
+    assert "MODELING OFFLINE" in res.json()["answer"]
+
+
+def test_chat_returns_the_download_when_a_tool_built_one(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+
+    def fake_run_tools(messages, tools, fns, **kw):
+        fns["build_model"](spec=good_spec())
+        return "Workbook ready. Assumptions used: tax rate 25%."
+
+    monkeypatch.setattr(llm, "run_tools", fake_run_tools)
+    res = client.post("/api/model/chat", json={"question": "income statement please"})
+    body = res.json()
+    assert body["download"]["filename"] == "harbour-freight-rail-income-statement.xlsx"
+    assert client.get(body["download"]["url"]).status_code == 200
+
+
+def test_chat_omits_download_when_nothing_was_built(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr(llm, "run_tools",
+                        lambda *a, **k: "What tax rate should I use?")
+    body = client.post("/api/model/chat", json={"question": "dcf for us"}).json()
+    assert "download" not in body
+    assert "tax rate" in body["answer"]
+
+
+def test_chat_tells_the_model_a_file_is_attached(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    token = store.uploads.put(uploads.parse("actuals.csv", csv_bytes(SAMPLE)))
+    seen = {}
+
+    def fake_run_tools(messages, tools, fns, **kw):
+        seen["user"] = messages[-1]["content"]
+        seen["upload"] = fns["get_uploaded_inputs"]()
+        return "ok"
+
+    monkeypatch.setattr(llm, "run_tools", fake_run_tools)
+    client.post("/api/model/chat",
+                json={"question": "use my file", "uploadToken": token, "ticker": "nsc"})
+    assert "actuals.csv" in seen["user"]
+    assert "NSC" in seen["user"]
+    assert "Intermodal haulage" in seen["upload"]
+
+
+def test_uploaded_inputs_tool_without_a_file_says_to_ask(client):
+    assert "no file is attached" in model_copilot._get_uploaded_inputs(session())
+
+
+def test_rate_limit_is_reported_in_band(client, monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+
+    def boom(*a, **k):
+        raise llm.LLMRateLimitError("x")
+
+    monkeypatch.setattr(llm, "run_tools", boom)
+    res = client.post("/api/model/chat", json={"question": "hi"})
+    assert res.status_code == 200
+    assert "MODELING BUSY" in res.json()["answer"]
+
+
+# --- store ------------------------------------------------------------------------------
+
+def test_store_expires_entries(monkeypatch):
+    s = store.TTLStore(ttl=0.0, max_entries=4)
+    token = s.put({"a": 1})
+    assert s.get(token) is None
+
+
+def test_store_evicts_beyond_its_cap():
+    s = store.TTLStore(ttl=60, max_entries=2)
+    tokens = [s.put(i) for i in range(4)]
+    alive = [t for t in tokens if s.get(t) is not None]
+    assert len(alive) == 2
+    assert tokens[-1] in alive
+
+
+def test_tool_schema_descriptions_forbid_supplying_derived_values():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "never a subtotal" in desc
+    for key in ("income_statement", "balance_sheet", "cash_flow", "dcf", "three_statement"):
+        assert key in desc
+
+
+def test_system_prompt_forbids_inventing_and_renaming():
+    p = model_copilot.SYSTEM_PROMPT
+    assert "NEVER INVENT A FIGURE" in p
+    assert "LINE ITEMS ARE THE USER'S" in p
+    assert "ASK THE USER FOR IT" in p

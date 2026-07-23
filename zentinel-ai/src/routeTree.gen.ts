@@ -9,56 +9,22 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as WorldRouteImport } from './routes/world'
-import { Route as ScreenerRouteImport } from './routes/screener'
-import { Route as PortfolioRouteImport } from './routes/portfolio'
-import { Route as NewsRouteImport } from './routes/news'
-import { Route as MessagesRouteImport } from './routes/messages'
-import { Route as HeatmapRouteImport } from './routes/heatmap'
-import { Route as FeedRouteImport } from './routes/feed'
-import { Route as EconRouteImport } from './routes/econ'
-import { Route as EarningsRouteImport } from './routes/earnings'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as EarningsRouteImport } from './routes/earnings'
+import { Route as EconRouteImport } from './routes/econ'
+import { Route as FeedRouteImport } from './routes/feed'
+import { Route as HeatmapRouteImport } from './routes/heatmap'
+import { Route as MessagesRouteImport } from './routes/messages'
+import { Route as ModelRouteImport } from './routes/model'
+import { Route as NewsRouteImport } from './routes/news'
+import { Route as PortfolioRouteImport } from './routes/portfolio'
+import { Route as ScreenerRouteImport } from './routes/screener'
+import { Route as WorldRouteImport } from './routes/world'
 import { Route as CompanySymbolRouteImport } from './routes/company.$symbol'
 
-const WorldRoute = WorldRouteImport.update({
-  id: '/world',
-  path: '/world',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ScreenerRoute = ScreenerRouteImport.update({
-  id: '/screener',
-  path: '/screener',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const PortfolioRoute = PortfolioRouteImport.update({
-  id: '/portfolio',
-  path: '/portfolio',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const NewsRoute = NewsRouteImport.update({
-  id: '/news',
-  path: '/news',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MessagesRoute = MessagesRouteImport.update({
-  id: '/messages',
-  path: '/messages',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HeatmapRoute = HeatmapRouteImport.update({
-  id: '/heatmap',
-  path: '/heatmap',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FeedRoute = FeedRouteImport.update({
-  id: '/feed',
-  path: '/feed',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const EconRoute = EconRouteImport.update({
-  id: '/econ',
-  path: '/econ',
+const IndexRoute = IndexRouteImport.update({
+  id: '/',
+  path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EarningsRoute = EarningsRouteImport.update({
@@ -66,9 +32,49 @@ const EarningsRoute = EarningsRouteImport.update({
   path: '/earnings',
   getParentRoute: () => rootRouteImport,
 } as any)
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const EconRoute = EconRouteImport.update({
+  id: '/econ',
+  path: '/econ',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FeedRoute = FeedRouteImport.update({
+  id: '/feed',
+  path: '/feed',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HeatmapRoute = HeatmapRouteImport.update({
+  id: '/heatmap',
+  path: '/heatmap',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MessagesRoute = MessagesRouteImport.update({
+  id: '/messages',
+  path: '/messages',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ModelRoute = ModelRouteImport.update({
+  id: '/model',
+  path: '/model',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NewsRoute = NewsRouteImport.update({
+  id: '/news',
+  path: '/news',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const PortfolioRoute = PortfolioRouteImport.update({
+  id: '/portfolio',
+  path: '/portfolio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ScreenerRoute = ScreenerRouteImport.update({
+  id: '/screener',
+  path: '/screener',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WorldRoute = WorldRouteImport.update({
+  id: '/world',
+  path: '/world',
   getParentRoute: () => rootRouteImport,
 } as any)
 const CompanySymbolRoute = CompanySymbolRouteImport.update({
@@ -84,6 +90,7 @@ export interface FileRoutesByFullPath {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -97,6 +104,7 @@ export interface FileRoutesByTo {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -111,6 +119,7 @@ export interface FileRoutesById {
   '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
+  '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/screener': typeof ScreenerRoute
@@ -126,6 +135,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -139,6 +149,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -152,6 +163,7 @@ export interface FileRouteTypes {
     | '/feed'
     | '/heatmap'
     | '/messages'
+    | '/model'
     | '/news'
     | '/portfolio'
     | '/screener'
@@ -166,6 +178,7 @@ export interface RootRouteChildren {
   FeedRoute: typeof FeedRoute
   HeatmapRoute: typeof HeatmapRoute
   MessagesRoute: typeof MessagesRoute
+  ModelRoute: typeof ModelRoute
   NewsRoute: typeof NewsRoute
   PortfolioRoute: typeof PortfolioRoute
   ScreenerRoute: typeof ScreenerRoute
@@ -175,60 +188,11 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/world': {
-      id: '/world'
-      path: '/world'
-      fullPath: '/world'
-      preLoaderRoute: typeof WorldRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/screener': {
-      id: '/screener'
-      path: '/screener'
-      fullPath: '/screener'
-      preLoaderRoute: typeof ScreenerRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/portfolio': {
-      id: '/portfolio'
-      path: '/portfolio'
-      fullPath: '/portfolio'
-      preLoaderRoute: typeof PortfolioRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/news': {
-      id: '/news'
-      path: '/news'
-      fullPath: '/news'
-      preLoaderRoute: typeof NewsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/messages': {
-      id: '/messages'
-      path: '/messages'
-      fullPath: '/messages'
-      preLoaderRoute: typeof MessagesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/heatmap': {
-      id: '/heatmap'
-      path: '/heatmap'
-      fullPath: '/heatmap'
-      preLoaderRoute: typeof HeatmapRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/feed': {
-      id: '/feed'
-      path: '/feed'
-      fullPath: '/feed'
-      preLoaderRoute: typeof FeedRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/econ': {
-      id: '/econ'
-      path: '/econ'
-      fullPath: '/econ'
-      preLoaderRoute: typeof EconRouteImport
+    '/': {
+      id: '/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/earnings': {
@@ -238,11 +202,67 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EarningsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/': {
-      id: '/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+    '/econ': {
+      id: '/econ'
+      path: '/econ'
+      fullPath: '/econ'
+      preLoaderRoute: typeof EconRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/feed': {
+      id: '/feed'
+      path: '/feed'
+      fullPath: '/feed'
+      preLoaderRoute: typeof FeedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/heatmap': {
+      id: '/heatmap'
+      path: '/heatmap'
+      fullPath: '/heatmap'
+      preLoaderRoute: typeof HeatmapRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/messages': {
+      id: '/messages'
+      path: '/messages'
+      fullPath: '/messages'
+      preLoaderRoute: typeof MessagesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/model': {
+      id: '/model'
+      path: '/model'
+      fullPath: '/model'
+      preLoaderRoute: typeof ModelRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/news': {
+      id: '/news'
+      path: '/news'
+      fullPath: '/news'
+      preLoaderRoute: typeof NewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/portfolio': {
+      id: '/portfolio'
+      path: '/portfolio'
+      fullPath: '/portfolio'
+      preLoaderRoute: typeof PortfolioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/screener': {
+      id: '/screener'
+      path: '/screener'
+      fullPath: '/screener'
+      preLoaderRoute: typeof ScreenerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/world': {
+      id: '/world'
+      path: '/world'
+      fullPath: '/world'
+      preLoaderRoute: typeof WorldRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/company/$symbol': {
@@ -262,6 +282,7 @@ const rootRouteChildren: RootRouteChildren = {
   FeedRoute: FeedRoute,
   HeatmapRoute: HeatmapRoute,
   MessagesRoute: MessagesRoute,
+  ModelRoute: ModelRoute,
   NewsRoute: NewsRoute,
   PortfolioRoute: PortfolioRoute,
   ScreenerRoute: ScreenerRoute,

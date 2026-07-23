@@ -78,8 +78,17 @@ the loop that streams quotes.
 | `ferc_project.py` | 555 | Raw rows → curated tables; the ticker map |
 | `ferc_form1.py` | 349 | PUDL → `form1_facts` (CLI, not a loop) |
 
+### Modeling engine (see [MODELING.md](MODELING.md))
+| Module | Responsibility |
+|---|---|
+| `modeling/schema.py` | Model shapes — sections, relationships, required assumptions. **No line items.** |
+| `modeling/builder.py` | openpyxl layer: writes caller figures as literals, everything else as formulas |
+| `modeling/templates.py` | One builder per model type, plus the DCF bridge and sensitivity grid |
+| `modeling/uploads.py` | In-memory `.xlsx`/`.csv` parsing |
+| `modeling/store.py` | TTL buffers for uploads and built workbooks — no disk |
+
 ### Routers
-21 routes across 13 files. Full list in [RUNBOOK.md](RUNBOOK.md).
+Full list in [RUNBOOK.md](RUNBOOK.md).
 
 ## 4. The cache
 
@@ -332,24 +341,62 @@ requests through), with HTTP 429 → `LLMRateLimitError` unchanged as the real b
 
 ## 8. Frontend
 
-`index.html` — one file, no build step, no framework, no bundler. Vanilla JS with global
-state (`MKT`, `PF`, `CS`). Served as a static file by FastAPI.
+`zentinel-ai/` — a TanStack Start (React 19 + Vite + Tailwind) app, file-based routing under
+`src/routes/`, data access isolated in `src/lib/repositories/` and surfaced through
+`src/hooks/`. This replaced the single-file vanilla-JS `index.html` terminal in mid-2026 —
+anything in these docs still describing global `MKT`/`PF`/`CS` state or an `mdToHtml`
+renderer refers to that removed file.
 
-The command bar (`bbg>`) dispatches on the first token: `BUY`, `ALERT`, `WATCH`,
-`UNWATCH`, `DEMO`, panel names, and `AI ` for the copilot. Anything unrecognised is
-treated as a ticker lookup.
+### How the two halves connect
 
-Function-key bar F1–F10 switch panels; **F11 and the `11·AI` tab open the copilot.** The
-copilot is a first-class panel (tab 11), not the pop-over overlay it was through mid-2026:
-that overlay was single-shot and rendered answers as raw `textContent`, so the model's
-markdown tables came out as literal pipes. The tab holds a **multi-turn conversation** — the
-frontend keeps the running exchange in `AI_HISTORY` and posts the trimmed prior turns as
-`history` so a follow-up like "and its gas capacity?" resolves against what was already asked
-(`/api/copilot` re-caps this at `COPILOT_HISTORY_MAX_MSGS` as a backstop). Answers are
-rendered as markdown by an **escape-first, whitelist-only** renderer (`mdToHtml`): the string
-is HTML-escaped, then only a fixed set of markdown constructs becomes tags and links are
-limited to `http(s)`, so no raw model HTML ever reaches the DOM. Typing `AI <question>` in
-the command bar routes into the same tab. Example-prompt chips seed the empty state.
+Every request the frontend makes is **same-origin and path-relative** (`apiGet`/`apiPost` in
+`src/lib/repositories/api-client.ts` take `/api/...`, never a host). That is deliberate: the
+session cookie `server/auth.py` sets is host-scoped and `HttpOnly`, and `/ws/quotes` is a
+WebSocket upgrade. A split origin would mean CORS with credentials, `SameSite=None`, and a
+proxy that knows how to upgrade — three things to get wrong for no gain. So both topologies
+below put the whole app on one origin, and neither needs CORS.
+
+| | Dev | Self-hosted |
+|---|---|---|
+| Command | `npm run dev` in `zentinel-ai/` + uvicorn | `npm run build:static`, then uvicorn alone |
+| Serves the UI | Vite on `:8080`, with HMR | FastAPI, from `zentinel-ai/dist/client` |
+| Reaches the API | Vite proxies `/api`, `/ws`, `/vendor` → `:8000` | Same process |
+| Set the backend | `ZLCG_BACKEND_URL` (default `http://localhost:8000`) | n/a |
+
+`server/spa.py` is the second row. It mounts `/assets` and adds a catch-all that returns the
+prerendered shell for anything left over, because the router runs in the browser and the
+server cannot know which paths are real. The catch-all explicitly **refuses** `api`, `ws`,
+`vendor`, `docs`, `redoc` and `openapi.json`: without that a misspelled endpoint would come
+back as a 200 HTML page, which the frontend would read as success and fail to parse. If no
+build is present the API still starts and `/` reports how to produce one — a missing
+frontend must never stop the backend.
+
+`npm run build` is unchanged and still produces the Nitro/SSR output the hosted deploy
+expects; `build:static` is the additional target that emits a plain client bundle plus a
+prerendered shell.
+
+### Auth
+
+`LoginGate` (`components/login-gate.tsx`) authenticates against `/api/auth/{login,register}`
+and holds no credential of its own; `lib/session-auth.ts` asks `/api/auth/me` on load so a
+live cookie skips the gate. Until mid-2026 this gate was a hardcoded `root`/`root` check in
+the browser — the credentials shipped in the bundle, and passing it established no server
+session, so everything behind it still answered 401.
+
+The MSG tab asks for the password a second time on purpose. The server session proves *who
+you are*; the Olm identity in IndexedDB is encrypted under a PBKDF2 key derived from the
+password, which the server never has and cannot supply. See §9.
+
+The AI copilot is a slide-over console (`components/ai-console.tsx`, F12) posting to
+`/api/copilot` with the prior turns as `history`, so a follow-up resolves its referent —
+without it, "and what is its market cap?" comes back as "which company?".
+
+**The MODEL tab (`12·MODEL`, F11, `routes/model.tsx`) is the modeling copilot** — a separate
+surface from the AI console, because it is a different job: it holds a multi-turn
+conversation over `/api/model/chat`, accepts a dragged `.xlsx`/`.csv`, and renders a download
+button on the turn where a workbook was actually built. It keeps its own history and posts
+the trimmed prior turns as `history`; the server re-caps at `MODELING_HISTORY_MAX_MSGS` as a
+backstop. See [MODELING.md](MODELING.md).
 
 **Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
 `p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every

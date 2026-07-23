@@ -1,0 +1,212 @@
+# Modeling Copilot
+
+A second copilot, separate from the AI console. That one answers questions about live data;
+this one collects figures and hands back a downloadable Excel workbook — income statement,
+balance sheet, cash flow, a linked three-statement model, or a DCF.
+
+Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
+surface), `zentinel-ai/src/routes/model.tsx` (the tab).
+
+---
+
+## 1. The problem this design solves
+
+The known failure mode of this system is a model inventing a plausible figure and placing it
+next to real ones, where the real figures make the invented one look verified. A spreadsheet
+is the worst possible place for that to happen: a number sitting in a cell reads as
+*computed* whether or not anything computed it, and an analyst who takes it downstream has
+no way to tell the difference.
+
+So the design does not ask the LLM to be careful. It removes the capability:
+
+- **The LLM has exactly one path to the workbook** — the `build_model(spec)` tool.
+- **A spec has no field for a derived figure.** There is nowhere to put a subtotal, a
+  margin, an EBIT, a free cash flow or an enterprise value. `tests/test_modeling_engine.py`
+  pins this: no section key or assumption key may collide with a derived-row key.
+- **Every derived cell is written as an Excel formula** by `server/modeling/builder.py`.
+  The only literals in a finished workbook are the actuals the user supplied and the
+  assumption values they chose.
+- **A missing input produces a question, not a guess.** `schema.validate` returns problems
+  phrased as things to ask for, and `build_model` returns them to the model as
+  `MISSING INPUTS — do not build yet, and do not supply these yourself.`
+
+openpyxl does not evaluate formulas. That is the guarantee, not a limitation: nothing in
+this process ever computes a number that lands in the file, so there is no path by which a
+figure can appear that the spreadsheet cannot re-derive in front of the user.
+
+## 2. Line items are the user's; only accounting is fixed
+
+There is no chart of accounts anywhere in this package. No `R&D`, no `SG&A`, no `PP&E`.
+
+`server/modeling/schema.py` declares only the **shape** of each model — which sections
+exist, how their subtotals roll into one another, which assumptions the maths needs. The
+line items inside those sections come from the user, from SEC data, or from an uploaded
+file, and keep their original labels. A utility's "Turbine capacity payments" and
+"Wheeling and transmission fees" lay out as those rows, and the subtotal is a `SUM` over
+exactly the rows that arrived.
+
+What *is* fixed is the accounting:
+
+| Relationship | How it is enforced |
+| --- | --- |
+| Section subtotal | `=SUM(<first row>:<last row>)` over the rows actually written |
+| Gross profit / EBIT / net income | signed sums of section subtotals, as formulas |
+| Tax | pre-tax income × the tax-rate assumption cell |
+| Balance sheet ties | a visible `=assets−liabilities−equity` check row that must read 0 |
+| Cash roll-forward | period *n* opening cash = period *n−1* closing cash |
+| DCF discounting | `=1/(1+WACC)^n`, PV, terminal value, EV → equity → per share |
+
+A relationship whose inputs are absent is **skipped**, not faked. An income statement with
+no cost-of-revenue section simply has no gross-profit row, rather than a gross profit
+silently equal to revenue.
+
+The one place with a fixed row list is the DCF's free-cash-flow bridge (NOPAT + D&A − capex
+− ΔNWC). That is a valuation *method*, not a chart of accounts, and its revenue base is
+still the sum of the user's own revenue lines.
+
+### Sign conventions — read off the data, not assumed
+
+A cost block arrives in one of two conventions. An analyst typing figures uses positive
+magnitudes; an exported statement carries costs as negatives (`(310.0)` → −310). Applying
+`revenue − costs` to the second computes `revenue + costs` — not a formatting nit but a
+wrong gross profit, in a file whose entire purpose is being right. **This was found by a
+live run, not by review.**
+
+So sections that a relationship *subtracts* are flagged `deduction=True` in the schema, and
+`schema.orientation()` reads the convention off the supplied figures: all non-zero values
+negative → the formula **adds** rather than subtracts. The detected convention is *disclosed*,
+never applied silently — the section header reads
+`Cost of revenue (supplied as negative figures)` and the build summary returns
+`sectionsSuppliedAsNegatives` so the copilot can repeat it back.
+
+A section that **mixes** signs is refused, not guessed at: "ask the user whether costs there
+are positive magnitudes or already negative".
+
+### No padding
+
+An optional section consisting entirely of zero figures is refused —
+*"omit the section entirely rather than padding it with a placeholder row"*. This is also a
+live finding: asked for an income statement with no other-income data, the model invented an
+"Other income/expense" line of zeros to fill the section. It changed no total, but it was a
+line item nobody supplied sitting in a model someone has to audit.
+
+The rule is scoped to *optional* sections on purpose. In a required section an all-zero
+figure is ordinary data — a company with no debt has a zero liabilities line — and refusing
+it would reject a true balance sheet.
+
+## 3. Model types
+
+Declared in `schema.MODEL_TYPES`. `*` marks a required section.
+
+| `model_type` | Sections | Notes |
+| --- | --- | --- |
+| `income_statement` | `revenue*`, `cost_of_revenue`, `operating_expenses`, `other_income_expense` | Forecasts by growth assumption per section |
+| `balance_sheet` | `assets*`, `liabilities*`, `equity*` | Presents supplied periods and proves they balance; does not forecast on its own (that needs working-capital and financing drivers this type does not ask for) |
+| `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
+| `three_statement` | all of the above | Three linked sheets — see §4 |
+| `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
+
+A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
+`exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
+exit multiple sits beside it as a cross-check — the two are never averaged into a number
+neither method produced.
+
+## 4. Statements are linked by role, not by label
+
+A three-statement model has to know which balance-sheet row is cash. It cannot know that
+from the label, because the user names it whatever their company names it — "Cash and cash
+equivalents", "Treasury float", "Cash & ST investments".
+
+So a row may carry an optional `role` from `schema.ROLES`
+(`cash`, `retained_earnings`, `net_income`, `debt`). The **label stays the user's**; the role
+is how the engine knows which relationship to enforce:
+
+- `role="cash"` → forecast columns take `='Cash Flow'!<ending cash>`
+- `role="retained_earnings"` → forecast columns roll forward with `'Income Statement'!<net income>`
+
+The balance sheet then carries a visible tie-out row —
+`balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
+to agree rather than asserted to.
+
+## 5. Inputs
+
+Three sources, in the order the copilot should reach for them:
+
+1. **`get_sec_financials(ticker)`** — as-filed headline totals from the terminal's own
+   `sec:facts` cache: revenue, net income, EPS, assets, liabilities, equity, shares, and a
+   quarterly revenue trend. There is **no cost or expense breakdown in SEC company facts**,
+   so this is a seed and never a complete statement. The tool says so in its own result, to
+   stop the model deriving missing lines from it.
+2. **`get_uploaded_inputs()`** — an `.xlsx` or `.csv` the user dragged in. Expected shape is
+   a label column then one column per period, first row a header. Accounting formats parse
+   (`1,200.5`, `(45.0)` → −45.0, `$`/`€`/`£`, trailing `%` → decimal); anything that does
+   not parse as a number is **skipped and reported**, never coerced — silently reading a
+   footnote marker as a figure is how a wrong number gets into a model.
+3. **Asking the user.** The default, and the correct move whenever the first two come up
+   short.
+
+## 6. HTTP surface
+
+| Endpoint | Behaviour |
+| --- | --- |
+| `POST /api/model/chat` | One turn. `{question, history, ticker?, uploadToken?}` → `{answer, download?}`. Always HTTP 200; failures are in-band, like `/api/copilot`. |
+| `POST /api/model/upload` | Multipart `.xlsx`/`.csv`. Always HTTP 200 — a rejection is `{error}`, which the user needs to read, not an error status. |
+| `GET /api/model/download/{token}` | Streams the workbook. 404 with a plain-text "rebuild the model" message once the TTL has passed. |
+
+`download` appears **only** on the turn where a workbook was actually built, so the frontend
+cannot render a stale link.
+
+## 7. Storage: there isn't any
+
+Uploads and generated workbooks live in a process-local TTL dict (`server/modeling/store.py`),
+capped by count and evicted oldest-first. Nothing touches the filesystem.
+
+This is deliberate. Neither is a *record*: an upload is the user's own file on its way into
+one request, and a workbook is a download they are about to take. Persisting either would
+mean writing user financial data to disk beside `zlcg.db` for no reason. A restart drops
+both, and the user rebuilds in one turn.
+
+Uploads are also capped on the way in (`MODELING_UPLOAD_MAX_BYTES`, and a bounded read in
+the handler so an oversize body cannot allocate before the size check runs).
+
+## 8. Config
+
+All in `server/config.py`, prefixed `MODELING_`. `MODELING_ENABLED` gates the router and the
+tools the same way `SEC_ENABLED` and `FERC_ENABLED` gate theirs. Notable values:
+`MODELING_UPLOAD_MAX_BYTES` (2MB), `MODELING_UPLOAD_EXTS` (`.xlsx`, `.csv` — no PDF),
+`MODELING_MAX_PERIODS` (12), `MODELING_MAX_FORECAST_PERIODS` (10),
+`MODELING_WORKBOOK_TTL_SEC` (30 min), `MODELING_UPLOAD_TTL_SEC` (1 hour).
+
+No new secret. The LLM key is still `OPENROUTER_API_KEY`, read at call time by
+`server/llm.py`, and the daily request budget in `server/llm_budget.py` is shared with the
+AI console.
+
+## 9. Tests
+
+- `tests/test_modeling_engine.py` — layout and structure. Feeds deliberately unusual labels
+  ("Coal and fuel oil purchased", "Wheeling and transmission fees") and asserts those exact
+  strings drive the layout, that no canonical line item appears alongside them, that
+  subtotal ranges grow with the rows given, that derived cells are formulas, and that an
+  incomplete spec names what to ask for.
+- `tests/test_modeling_formulas.py` — **evaluates the generated formulas** with a small
+  Excel subset (cell refs, ranges, `SUM`, `SUMPRODUCT`, cross-sheet refs) and compares
+  against arithmetic computed independently in the test. Without this the engine could emit
+  a well-formed workbook full of off-by-one references and every structural test would still
+  pass. It also checks the balance check *can* read non-zero when a sheet does not balance —
+  a check that cannot fail proves nothing.
+- `tests/test_model_copilot.py` — the tool layer, upload parsing, and the HTTP surface.
+
+## 10. Not built (deliberately)
+
+**LBO and M&A.** Both are follow-ons on the same engine and the same `build_model` contract:
+`templates.build_lbo` (sources and uses, debt schedule with cash sweep, returns/IRR) and
+`templates.build_ma` (purchase price, financing mix, EPS accretion/dilution). They are not
+here because the four Phase-1 types cover the statements-plus-valuation workflow and each of
+the two needs its own set of required inputs worth getting right separately.
+
+**Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
+model type does not collect. Forecast a balance sheet through `three_statement`, where the
+links supply them, or supply the periods directly.
+
+**PDF upload.** Extracting a statement from a PDF is a parsing problem with its own failure
+modes, and a misread figure here is exactly the outcome the whole design exists to prevent.

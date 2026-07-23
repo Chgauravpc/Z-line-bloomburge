@@ -334,6 +334,34 @@ SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
 RAG_SEC_PREFILTER_K = 8
 SEC_RAG_FORMS = ("10-K", "10-Q")
 
+# Modeling copilot (server/modeling/, server/routers/model_copilot.py)
+# Uploads are parsed in memory and never written to disk, so the caps below are the only
+# thing bounding what one request can allocate.
+MODELING_ENABLED = True
+MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
+MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
+MODELING_UPLOAD_MAX_ROWS = 400
+MODELING_UPLOAD_MAX_COLS = 24
+MODELING_MAX_PERIODS = 12
+MODELING_MAX_ROWS_PER_SECTION = 40
+MODELING_MAX_FORECAST_PERIODS = 10
+# Workbooks and parsed uploads live in a process-local dict (server/modeling/store.py).
+# A restart drops them, which is correct: neither is a record, only a handoff buffer.
+MODELING_UPLOAD_TTL_SEC = 60 * 60
+MODELING_WORKBOOK_TTL_SEC = 30 * 60
+MODELING_STORE_MAX_ENTRIES = 32
+MODELING_HISTORY_MAX_MSGS = COPILOT_HISTORY_MAX_MSGS
+
+# Built React client (server/spa.py). Produced by `npm run build:static` in zentinel-ai/;
+# absent in a dev checkout, where Vite serves the frontend and proxies the API here instead.
+SPA_CLIENT_DIR = "zentinel-ai/dist/client"
+SPA_SHELL_NAME = "_shell.html"
+
+# Marks the session cookie Secure, so the browser withholds it from plain HTTP. Off by
+# default because dev runs on http://127.0.0.1 and a Secure cookie there would silently
+# never come back. **Set it True for any deployment behind TLS** -- see RUNBOOK §9.
+SESSION_COOKIE_SECURE = False
+
 NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
 NEWS_MAX_ITEMS = 200

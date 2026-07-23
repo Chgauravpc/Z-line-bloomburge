@@ -1,0 +1,397 @@
+"""What each model type is made of -- and deliberately, what it is NOT made of.
+
+This module declares the SHAPE of a model (which sections exist, how their subtotals roll
+into each other, which assumptions the maths needs) and nothing about the LINE ITEMS inside
+those sections. There is no chart of accounts here: no "R&D", no "PP&E", no "SG&A". Those
+come from the caller's own data, keep the caller's own labels, and the engine lays out
+whatever it is given.
+
+What IS fixed is the accounting: a section's subtotal is always a SUM over exactly the rows
+that section received, a balance sheet always carries an assets - liabilities - equity
+check, net income is always pre-tax income less the tax line. Those relationships are
+written as Excel formulas over the rows actually present, so they hold for any set of line
+items rather than only for a canned one.
+
+The other half of the contract: a spec carries INPUTS ONLY. There is no field anywhere in
+which a caller can supply a subtotal, a margin, or any other derived figure -- every one of
+those is a formula this engine writes. That is what makes it impossible for the model
+driving the copilot to smuggle a computed-looking number into a cell.
+"""
+
+from dataclasses import dataclass, field
+
+# Accounting roles a row may claim. The LABEL stays the caller's ("Cash and cash
+# equivalents", "Cash & ST investments", whatever the company calls it); the role is how the
+# engine knows which relationship to enforce on it when linking statements together.
+ROLES = ("cash", "retained_earnings", "net_income", "debt")
+
+
+@dataclass(frozen=True)
+class Section:
+    """A block of caller-supplied rows plus the subtotal formula that closes it."""
+    key: str
+    title: str
+    subtotal: str
+    required: bool = False
+    growth: str | None = None   # assumption key driving this section's forecast columns
+    # True when a relationship SUBTRACTS this section's subtotal. Such a section can arrive
+    # in either sign convention -- an exported statement often carries costs as negatives --
+    # so its orientation is read off the data and the formula's sign adjusted to match. See
+    # orientation() and the note in builder._sum_formula.
+    deduction: bool = False
+
+
+@dataclass(frozen=True)
+class Derived:
+    """A row the engine computes. `terms` are (sign, ref) pairs summed together, where a ref
+    names a section subtotal or an earlier derived row. `multiplier` names an assumption the
+    sum is multiplied by. `requires` names refs without which the row is meaningless and is
+    skipped entirely -- that is how an income statement with no cost-of-revenue section
+    simply has no gross-profit row, rather than a gross profit equal to revenue.
+
+    kind='opening' is the roll-forward case: the first period takes the named assumption,
+    every later period takes the prior period's value of `terms[0]`.
+    """
+    key: str
+    label: str
+    terms: tuple[tuple[int, str], ...] = ()
+    multiplier: str | None = None
+    requires: tuple[str, ...] = ()
+    excludes: tuple[str, ...] = ()
+    kind: str = "sum"
+    opening_assumption: str | None = None
+    emphasis: bool = False
+    check: bool = False
+
+
+@dataclass(frozen=True)
+class Assumption:
+    key: str
+    label: str
+    fmt: str = "pct"            # pct | x | num | money
+    forecast_only: bool = False  # required only when forecast periods were requested
+    optional: bool = False
+
+
+@dataclass(frozen=True)
+class ModelType:
+    key: str
+    title: str
+    sheet: str
+    sections: tuple[Section, ...] = ()
+    derived: tuple[Derived, ...] = ()
+    assumptions: tuple[Assumption, ...] = ()
+    supports_forecast: bool = True
+    # False when the model has forecast columns but the caller's own rows do not extend
+    # into them -- the DCF projects through its FCF bridge, so projecting the revenue lines
+    # as well would state the same forecast twice.
+    forecast_sections: bool = True
+    note: str = ""
+    composite: tuple[str, ...] = field(default=())
+
+
+INCOME_STATEMENT = ModelType(
+    key="income_statement",
+    title="Income Statement",
+    sheet="Income Statement",
+    sections=(
+        Section("revenue", "Revenue", "Total revenue", required=True, growth="revenue_growth"),
+        Section("cost_of_revenue", "Cost of revenue", "Total cost of revenue",
+                growth="cost_growth", deduction=True),
+        Section("operating_expenses", "Operating expenses", "Total operating expenses",
+                growth="cost_growth", deduction=True),
+        Section("other_income_expense", "Other income / (expense)",
+                "Total other income / (expense)", growth="cost_growth"),
+    ),
+    derived=(
+        Derived("gross_profit", "Gross profit",
+                ((1, "revenue"), (-1, "cost_of_revenue")), requires=("cost_of_revenue",)),
+        # Two spellings of the same relationship. Only one materialises: which depends on
+        # whether the caller's data split out a cost-of-revenue section at all.
+        Derived("ebit", "Operating income (EBIT)",
+                ((1, "gross_profit"), (-1, "operating_expenses")),
+                requires=("gross_profit",), emphasis=True),
+        Derived("ebit", "Operating income (EBIT)",
+                ((1, "revenue"), (-1, "operating_expenses")),
+                excludes=("gross_profit",), emphasis=True),
+        Derived("pretax_income", "Pre-tax income",
+                ((1, "ebit"), (1, "other_income_expense"))),
+        Derived("tax_expense", "Income tax expense", ((1, "pretax_income"),),
+                multiplier="tax_rate"),
+        Derived("net_income", "Net income", ((1, "pretax_income"), (-1, "tax_expense")),
+                emphasis=True),
+    ),
+    assumptions=(
+        Assumption("tax_rate", "Effective tax rate", "pct"),
+        Assumption("revenue_growth", "Revenue growth (forecast)", "pct", forecast_only=True),
+        Assumption("cost_growth", "Cost growth (forecast)", "pct", forecast_only=True),
+    ),
+)
+
+BALANCE_SHEET = ModelType(
+    key="balance_sheet",
+    title="Balance Sheet",
+    sheet="Balance Sheet",
+    sections=(
+        Section("assets", "Assets", "Total assets", required=True),
+        Section("liabilities", "Liabilities", "Total liabilities", required=True),
+        Section("equity", "Equity", "Total equity", required=True),
+    ),
+    derived=(
+        Derived("liabilities_and_equity", "Total liabilities and equity",
+                ((1, "liabilities"), (1, "equity")), emphasis=True),
+        Derived("balance_check", "Check: assets - liabilities - equity (must be 0)",
+                ((1, "assets"), (-1, "liabilities"), (-1, "equity")), check=True),
+    ),
+    supports_forecast=False,
+    note=("Balance sheet columns are as supplied. Forecasting a balance sheet needs working "
+          "capital and financing drivers this model type does not ask for, so it presents "
+          "the periods given and proves they balance rather than projecting them."),
+)
+
+CASH_FLOW = ModelType(
+    key="cash_flow",
+    title="Cash Flow Statement",
+    sheet="Cash Flow",
+    sections=(
+        Section("operating", "Cash flow from operations", "Net cash from operations",
+                required=True),
+        Section("investing", "Cash flow from investing", "Net cash from investing"),
+        Section("financing", "Cash flow from financing", "Net cash from financing"),
+    ),
+    derived=(
+        Derived("beginning_cash", "Beginning cash", ((1, "ending_cash"),), kind="opening",
+                opening_assumption="opening_cash"),
+        Derived("net_change_in_cash", "Net change in cash",
+                ((1, "operating"), (1, "investing"), (1, "financing")), emphasis=True),
+        Derived("ending_cash", "Ending cash",
+                ((1, "beginning_cash"), (1, "net_change_in_cash")), emphasis=True),
+    ),
+    assumptions=(
+        # Named apart from the derived 'beginning_cash' row on purpose: an assumption key
+        # and a derived-row key must never collide, or a caller could address a computed row.
+        Assumption("opening_cash", "Opening cash (first period)", "money"),
+    ),
+    supports_forecast=False,
+)
+
+DCF = ModelType(
+    key="dcf",
+    title="Discounted Cash Flow",
+    sheet="DCF",
+    sections=(
+        Section("revenue", "Revenue", "Total revenue", required=True),
+    ),
+    forecast_sections=False,
+    assumptions=(
+        Assumption("revenue_growth", "Revenue growth", "pct"),
+        Assumption("ebit_margin", "EBIT margin", "pct"),
+        Assumption("tax_rate", "Effective tax rate", "pct"),
+        Assumption("da_pct_revenue", "D&A as % of revenue", "pct"),
+        Assumption("capex_pct_revenue", "Capex as % of revenue", "pct"),
+        Assumption("nwc_pct_revenue", "Change in NWC as % of revenue", "pct"),
+        Assumption("wacc", "WACC (discount rate)", "pct"),
+        Assumption("terminal_growth", "Terminal growth rate", "pct", optional=True),
+        Assumption("exit_multiple", "Exit EV/EBITDA multiple", "x", optional=True),
+        Assumption("net_debt", "Net debt", "money"),
+        Assumption("shares_outstanding", "Shares outstanding", "num"),
+    ),
+    note=("The free-cash-flow bridge below is valuation method, not a chart of accounts: "
+          "NOPAT + D&A - capex - change in NWC. Revenue lines are yours."),
+)
+
+THREE_STATEMENT = ModelType(
+    key="three_statement",
+    title="Three-Statement Model",
+    sheet="Income Statement",
+    composite=("income_statement", "cash_flow", "balance_sheet"),
+    note=("Builds the three statements on linked sheets. Where a balance-sheet row declares "
+          "role='cash' or role='retained_earnings', forecast columns are driven by formulas "
+          "off the cash flow and income statements rather than by supplied figures."),
+)
+
+MODEL_TYPES: dict[str, ModelType] = {
+    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT)
+}
+
+
+def get(model_type: str) -> ModelType | None:
+    return MODEL_TYPES.get((model_type or "").strip().lower())
+
+
+def section_keys(model: ModelType) -> tuple[str, ...]:
+    if model.composite:
+        keys: list[str] = []
+        for part in model.composite:
+            keys += [s.key for s in MODEL_TYPES[part].sections]
+        return tuple(dict.fromkeys(keys))
+    return tuple(s.key for s in model.sections)
+
+
+def _parts(model: ModelType) -> tuple[ModelType, ...]:
+    if model.composite:
+        return tuple(MODEL_TYPES[p] for p in model.composite)
+    return (model,)
+
+
+def _values(rows) -> list[float]:
+    out = []
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("values"), list):
+            out += [v for v in row["values"] if isinstance(v, (int, float))
+                    and not isinstance(v, bool)]
+    return out
+
+
+def orientation(rows) -> int:
+    """+1 when a deduction section carries costs as positive magnitudes, -1 when they are
+    already negative. Read off the data rather than assumed, because both conventions turn
+    up: analysts type costs positive, exported statements carry them negative, and getting
+    it wrong turns `revenue - costs` into `revenue + costs`.
+
+    Only ever consulted for sections flagged `deduction`, and only when the sign is
+    unambiguous -- a mixed section is refused in validate() rather than guessed at.
+    """
+    nonzero = [v for v in _values(rows) if v]
+    if nonzero and all(v < 0 for v in nonzero):
+        return -1
+    return 1
+
+
+def orientations(model: ModelType, spec: dict) -> dict[str, int]:
+    sections = spec.get("sections") or {}
+    out: dict[str, int] = {}
+    for part in _parts(model):
+        for sec in part.sections:
+            if sec.deduction:
+                out[sec.key] = orientation(sections.get(sec.key) or [])
+    return out
+
+
+def _section_problems(sec: Section, rows: list) -> list[str]:
+    """Two things a section can be wrong about that no per-row check catches."""
+    problems = []
+    values = _values(rows)
+
+    # An OPTIONAL section padded with an all-zero placeholder row. A live run produced
+    # exactly this: asked for an income statement with no other-income data, the model
+    # invented an "Other income/expense" line of zeros to fill the section. It changes no
+    # total, but it is a line item nobody supplied sitting in a model someone has to audit.
+    #
+    # Scoped to optional sections deliberately. In a REQUIRED section an all-zero figure is
+    # ordinary data -- a company with no debt has a zero liabilities line, and refusing that
+    # would reject a true balance sheet.
+    if not sec.required and rows and values and not any(values):
+        problems.append(
+            f"section '{sec.key}' contains only zero figures -- omit the section entirely "
+            f"rather than padding it with a placeholder row. Never invent a line item.")
+
+    if sec.deduction:
+        nonzero = [v for v in values if v]
+        if nonzero and not (all(v > 0 for v in nonzero) or all(v < 0 for v in nonzero)):
+            problems.append(
+                f"a consistent sign convention in section '{sec.key}' -- it mixes positive "
+                f"and negative figures. Ask the user whether costs there are positive "
+                f"magnitudes or already negative, and send them all one way.")
+    return problems
+
+
+def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
+    """Check a spec against its model type. Returns (model, problems).
+
+    Problems are phrased as things to ASK FOR, because that is what the copilot does with
+    them -- a spec that is short of an assumption produces a question to the user, never a
+    guessed value.
+    """
+    model = get(spec.get("model_type", ""))
+    if model is None:
+        return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
+
+    # Shape-check before anything reads these. A model writing the spec sends wrong-typed
+    # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
+    # live run produced -- and a TypeError deep in validation would surface as an opaque
+    # build error instead of a correction the model can act on.
+    problems: list[str] = []
+    periods = spec.get("periods") or []
+    forecast = spec.get("forecast_periods") or []
+    sections = spec.get("sections") or {}
+    assumptions = spec.get("assumptions") or {}
+
+    for name, val, want, example in (
+        ("periods", periods, list, "['FY2024','FY2025']"),
+        ("forecast_periods", forecast, list, "['FY2026','FY2027','FY2028'] -- a list of "
+                                             "period labels, not a count of years"),
+        ("sections", sections, dict, "{'revenue': [{'label': ..., 'values': [...]}]}"),
+        ("assumptions", assumptions, dict, "{'wacc': 0.09}"),
+    ):
+        if not isinstance(val, want):
+            problems.append(f"{name} must be a {want.__name__}, e.g. {example} "
+                            f"(got {type(val).__name__} {val!r})")
+    if problems:
+        return model, problems
+
+    if not periods:
+        problems.append("periods (the column headings for the figures you have, e.g. "
+                        "['FY2023','FY2024'])")
+    elif len(periods) > 12:
+        problems.append(f"at most 12 periods (got {len(periods)})")
+
+    for part in _parts(model):
+        # supports_forecast only governs whether a part's columns get PROJECTED. Its
+        # required sections are required either way -- skipping them when forecast periods
+        # happened to be supplied would let a three-statement model build a balance sheet
+        # with no rows in it.
+        for sec in part.sections:
+            rows = sections.get(sec.key) or []
+            if sec.required and not rows:
+                problems.append(
+                    f"section '{sec.key}' ({part.title} -> {sec.title}): the line items and "
+                    f"their figures, using your own labels")
+            for row in rows:
+                if not isinstance(row, dict) or not str(row.get("label", "")).strip():
+                    problems.append(f"a label for every row in section '{sec.key}'")
+                    break
+                vals = row.get("values")
+                if not isinstance(vals, list) or len(vals) != len(periods):
+                    problems.append(
+                        f"'{row.get('label')}' in section '{sec.key}' needs one figure per "
+                        f"period ({len(periods)} expected, got "
+                        f"{len(vals) if isinstance(vals, list) else 0})")
+                    break
+                if any(not isinstance(v, (int, float)) or isinstance(v, bool) for v in vals):
+                    problems.append(f"numeric figures for '{row.get('label')}' in section "
+                                    f"'{sec.key}' -- every value must be a number")
+                    break
+                role = row.get("role")
+                if role is not None and role not in ROLES:
+                    problems.append(f"role '{role}' is not one of {', '.join(ROLES)}")
+                    break
+            else:
+                problems += _section_problems(sec, rows)
+
+    for part in _parts(model):
+        for a in part.assumptions:
+            if a.optional:
+                continue
+            if a.forecast_only and not forecast:
+                continue
+            val = assumptions.get(a.key)
+            if val is None:
+                problems.append(f"assumption '{a.key}' ({a.label})")
+            elif not isinstance(val, (int, float)) or isinstance(val, bool):
+                problems.append(f"assumption '{a.key}' must be a number, got {val!r}")
+
+    if model.key == "dcf":
+        if not forecast:
+            problems.append("forecast_periods (the years to project, e.g. "
+                            "['FY2026','FY2027','FY2028','FY2029','FY2030'])")
+        has_gordon = isinstance(assumptions.get("terminal_growth"), (int, float))
+        has_exit = isinstance(assumptions.get("exit_multiple"), (int, float))
+        if not (has_gordon or has_exit):
+            problems.append("a terminal value method: either assumption 'terminal_growth' "
+                            "(Gordon growth) or 'exit_multiple' (EV/EBITDA), or both")
+
+    if len(forecast) > 10:
+        problems.append(f"at most 10 forecast periods (got {len(forecast)})")
+
+    return model, problems

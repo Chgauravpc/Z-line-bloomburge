@@ -3,7 +3,7 @@ import { useTheme } from "./theme-provider";
 import { Moon, Sun, Terminal, Sparkles, LogOut } from "lucide-react";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
 import { useBackendOnline } from "@/lib/backend-status";
-import { sessionAuth } from "@/lib/session-auth";
+import { sessionAuth, useSession } from "@/lib/session-auth";
 
 export function AiConsoleToggle() {
   const open = useAiConsoleOpen();
@@ -49,13 +49,17 @@ export function ThemeToggle() {
 }
 
 export function ProfileBadge() {
+  const { username } = useSession();
+  const name = username ?? "guest";
+  const initials = name.slice(0, 2).toUpperCase();
+
   return (
     <div className="flex items-center">
       <span className="inline-flex h-8 items-center gap-2 rounded-md pl-1 pr-2 text-muted-foreground">
         <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
-          RT
+          {initials}
         </span>
-        <span className="hidden text-xs font-medium sm:inline">root</span>
+        <span className="hidden text-xs font-medium sm:inline">{name}</span>
       </span>
       <button
         onClick={() => sessionAuth.logout()}

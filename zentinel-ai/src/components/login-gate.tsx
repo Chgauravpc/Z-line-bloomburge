@@ -1,23 +1,56 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import { ZLBrand } from "./brand";
-import { sessionAuth, useSessionAuthed } from "@/lib/session-auth";
+import { sessionAuth, useSession } from "@/lib/session-auth";
 
 export function LoginGate({ children }: { children: ReactNode }) {
-  const authed = useSessionAuthed();
-  if (!authed) return <LoginScreen />;
+  const session = useSession();
+
+  // Hold the shell back until /api/auth/me settles, or a reload with a valid cookie
+  // flashes the login screen before the answer arrives.
+  if (session.status === "checking") return <Checking />;
+  if (!session.username) return <LoginScreen />;
   return <>{children}</>;
 }
 
+function Checking() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <div className="flex flex-col items-center gap-3">
+        <ZLBrand />
+        <div className="text-[10px] tracking-[0.22em] text-muted-foreground uppercase">
+          Establishing session…
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function LoginScreen() {
+  const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const submit = (e: FormEvent) => {
+  const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok = sessionAuth.attempt(username.trim(), password);
-    if (!ok) setError("Access denied — invalid credentials");
+    const name = username.trim();
+    if (!name || !password || busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await (mode === "login" ? sessionAuth.login : sessionAuth.register).call(sessionAuth, {
+        username: name,
+        password,
+      });
+    } catch (err) {
+      // The backend's 400/401/409 detail is the useful message ("username already taken",
+      // "password must be at least 8 characters") -- show it rather than a generic denial.
+      setError(err instanceof Error ? err.message : "could not reach the terminal backend");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -31,8 +64,27 @@ function LoginScreen() {
             </div>
           </div>
 
-          <div className="rounded-md border border-hairline p-0.5 text-center text-[11px] font-medium tracking-wider uppercase">
-            <span className="block rounded bg-foreground px-2 py-1.5 text-background">Log in</span>
+          <div className="flex rounded-md border border-hairline p-0.5 text-[11px] font-medium tracking-wider uppercase">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("login");
+                setError(null);
+              }}
+              className={`flex-1 rounded px-2 py-1.5 ${mode === "login" ? "bg-foreground text-background" : "text-muted-foreground"}`}
+            >
+              Log in
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("register");
+                setError(null);
+              }}
+              className={`flex-1 rounded px-2 py-1.5 ${mode === "register" ? "bg-foreground text-background" : "text-muted-foreground"}`}
+            >
+              Register
+            </button>
           </div>
 
           <input
@@ -48,7 +100,7 @@ function LoginScreen() {
             onChange={(e) => setPassword(e.target.value)}
             type="password"
             placeholder="password"
-            autoComplete="current-password"
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
             className="mono w-full rounded-md border border-hairline bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
           />
 
@@ -56,10 +108,17 @@ function LoginScreen() {
 
           <button
             type="submit"
-            className="w-full rounded-md bg-primary py-2.5 text-[13px] font-semibold tracking-wider text-primary-foreground transition hover:opacity-90"
+            disabled={busy}
+            className="w-full rounded-md bg-primary py-2.5 text-[13px] font-semibold tracking-wider text-primary-foreground transition hover:opacity-90 disabled:opacity-50"
           >
-            Connect
+            {busy ? "Connecting…" : "Connect"}
           </button>
+
+          <p className="flex items-start gap-1.5 text-[10.5px] leading-relaxed text-muted-foreground">
+            <Lock className="mt-0.5 h-3 w-3 shrink-0" />
+            Accounts live in the terminal backend. The MSG tab asks for this password again to
+            unlock the encryption keys it holds only in this browser.
+          </p>
         </form>
       </section>
     </div>

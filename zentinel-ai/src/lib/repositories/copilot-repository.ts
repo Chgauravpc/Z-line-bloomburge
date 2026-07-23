@@ -1,6 +1,11 @@
 import { apiPost } from "./api-client";
-import type { CopilotResponse } from "./types";
+import type { CopilotResponse, CopilotTurn } from "./types";
+
+export type CopilotAskRequest = {
+  question: string;
+  history: CopilotTurn[];
+};
 
 export const copilotRepository = {
-  ask: (question: string) => apiPost<CopilotResponse>("/api/copilot", { question }),
+  ask: (body: CopilotAskRequest) => apiPost<CopilotResponse>("/api/copilot", body),
 };

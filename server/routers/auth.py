@@ -15,6 +15,7 @@ from server.auth import (
     valid_username,
     verify_password,
 )
+from server import config
 from server.db import get_db
 
 router = APIRouter()
@@ -32,7 +33,8 @@ class MeResponse(BaseModel):
 def _set_session_cookie(response: Response, token: str):
     response.set_cookie(
         SESSION_COOKIE, token,
-        httponly=True, samesite="lax", max_age=SESSION_TTL_DAYS * 24 * 3600,
+        httponly=True, samesite="lax", secure=config.SESSION_COOKIE_SECURE,
+        max_age=SESSION_TTL_DAYS * 24 * 3600,
     )
 
 

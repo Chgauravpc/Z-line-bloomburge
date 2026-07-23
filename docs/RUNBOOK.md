@@ -7,12 +7,15 @@ Operating, diagnosing, and recovering the ZLCG terminal.
 ## 1. Running it
 
 ### Prerequisites
-Python 3.10+ (3.13 in use). **No Node, no npm** — ignore any README text claiming
-otherwise; `vendor/olm.js` is a committed static asset.
+Python 3.10+ (3.13 in use), and **Node for the frontend** — that changed in mid-2026 when
+`zentinel-ai/` replaced the single-file `index.html`; earlier text here saying "no Node, no
+npm" predates it. The *backend alone* still needs only Python: `vendor/olm.js` is a
+committed static asset and there is nothing to vendor.
 
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements-dev.txt   # includes runtime deps
+cd zentinel-ai && npm install                       # or `bun install`; frontend only
 ```
 
 **On Windows, always use `.venv/Scripts/python.exe` explicitly.** A system `python` on
@@ -32,12 +35,41 @@ and `.env.*` are gitignored.
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
 | `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
 
+Nothing loads `.env` for you — no module in `server/` calls `load_dotenv`. Source it in the
+shell you start uvicorn from, or the copilot answers `COPILOT OFFLINE` while the key sits in
+a file three lines away:
+
 ```bash
 set -a && source .env && set +a          # bash
 .venv/Scripts/python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000>.
+### Serving the frontend
+
+Two ways, both single-origin (see ARCHITECTURE §8 for why that matters):
+
+```bash
+# A -- frontend work: Vite hot-reloads and proxies /api, /ws, /vendor to :8000
+cd zentinel-ai && npm run dev                   # then open http://127.0.0.1:8080
+#      ZLCG_BACKEND_URL=http://host:port  to proxy somewhere other than localhost:8000
+
+# B -- self-hosted: build once, uvicorn serves the API and the UI
+cd zentinel-ai && npm run build:static          # emits zentinel-ai/dist/client
+                                                # then open http://127.0.0.1:8000
+```
+
+**Symptom: `/` returns `{"service":"zlcg-api", ...,"frontend":"not built ..."}`.** Expected
+in a fresh checkout — `dist/client` is gitignored, so it exists only after a local
+`build:static`. The API is fine; the UI simply has not been built. Startup logs the same
+thing.
+
+**Symptom: the page loads but the header reads `DEMO DATA`.** The frontend fell back to
+`lib/mock-fallback.ts` because a fetch failed — the backend is down, on another port, or
+still cold. It is not a rendering bug; check `/api/universe` directly.
+
+**Symptom: an unknown `/api/...` path returns HTML.** Should be impossible —
+`server/spa.py` reserves the API prefixes and `tests/test_spa.py` pins it. If it happens,
+the catch-all was registered before a router in `main.py`.
 
 ### Feature gates in `config.py`
 
@@ -284,7 +316,7 @@ defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the co
 
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
-| `/` | GET | | `index.html` |
+| `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
 | `/api/universe` | GET | | 524 tickers + all overlays. `X-As-Of` header. |
 | `/api/feed` | GET | | Feed panel (F2) |
 | `/api/alerts` | GET | | Movers |
@@ -362,3 +394,63 @@ LLM key returns in-band `COPILOT OFFLINE`.
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
 contract and no stability guarantee, and reintroduces PDF storage (15–30 GB/year), OCR,
 and the LLM classifier that v1 avoids. Deferred on purpose, not forgotten.
+
+---
+
+## 9. Deploying it
+
+**The supported target is self-hosting: one uvicorn process serving both the API and the
+built React app.** Everything below assumes that. See ARCHITECTURE §8 for why one origin.
+
+`npm run build` (the default) is **not** this path — it emits a Nitro/Cloudflare worker for
+the hosted preview. Because every frontend call is path-relative, a worker deployed on its
+own has no backend at all: the pages render and every request 404s against the CDN. Use
+`npm run build:static` here.
+
+### The recipe
+
+```bash
+git pull
+.venv/Scripts/pip install -r requirements.txt
+cd zentinel-ai && npm ci && npm run build:static && cd ..     # emits dist/client
+set -a && . ./.env && set +a                                  # nothing loads this for you
+.venv/Scripts/python.exe -m uvicorn server.main:app \
+    --host 127.0.0.1 --port 8000 \
+    --workers 1 \
+    --proxy-headers --forwarded-allow-ips='127.0.0.1'
+```
+
+Then a TLS-terminating reverse proxy in front on 443, forwarding **everything** to
+`127.0.0.1:8000` — one origin, no path carve-outs. It must pass the `Upgrade`/`Connection`
+headers through, or `/ws/quotes` fails and the grid stops ticking while the rest of the app
+looks fine.
+
+### `--workers 1` is not a placeholder
+
+The quote cache (`server/cache.py`) is a plain dict in the process, and so are the modeling
+copilot's upload and workbook stores (`server/modeling/store.py`). With two workers you get:
+
+- **a download token minted on worker A and redeemed on worker B → 404 "expired"**, at
+  random, roughly half the time;
+- two independent sets of background refresh loops hitting yfinance and SEC, doubling the
+  request rate into sources that already rate-limit (see §4.1);
+- two caches disagreeing, so the same reload shows different prices.
+
+Scale by making one process bigger, not by adding workers, unless the caches move to
+something shared first.
+
+### Before the first TLS deploy
+
+| Do this | Why |
+|---|---|
+| Set `SESSION_COOKIE_SECURE = True` in `config.py` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Pinned by `tests/test_auth_session.py`. |
+| Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. |
+| Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `build:static` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
+| Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
+
+### Known runtime dependency on the public internet
+
+`src/routes/__root.tsx` loads Inter and JetBrains Mono from `fonts.googleapis.com`. On a
+firewalled host the app still works — text falls back to system fonts and the layout holds —
+but the request is attempted on every cold load. Self-host the two families if that matters;
+it is cosmetic, not functional.
