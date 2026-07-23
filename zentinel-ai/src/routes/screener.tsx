@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
+import { DemoNotice } from "@/components/demo-notice";
 import { SCREENER, fmtCompact, fmtNum } from "@/lib/mock-data";
 import { Sparkles, Filter, Search } from "lucide-react";
 import { Link } from "@tanstack/react-router";
@@ -11,10 +12,10 @@ export const Route = createFileRoute("/screener")({
       { title: "Screener · Z Terminal" },
       {
         name: "description",
-        content: "Discover small and mid-cap opportunities with AI signal flags.",
+        content: "Sample small and mid-cap list with placeholder signal tags.",
       },
       { property: "og:title", content: "Screener · Z Terminal" },
-      { property: "og:description", content: "AI-flagged screener for emerging opportunities." },
+      { property: "og:description", content: "Sample screener layout — not a live signal feed." },
     ],
   }),
   component: ScreenerPage,
@@ -54,9 +55,16 @@ function ScreenerPage() {
           Small &amp; mid-cap discovery
         </h1>
         <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-          {rows.length} names · filtered by sector · AI signals refreshed 4m ago
+          {rows.length} names · filtered by sector
         </p>
       </div>
+
+      <DemoNotice>
+        This list, its prices, and the signal tags beside each row are a fixed sample. There is no
+        screening or signal pipeline behind them — no <code>/api/screener</code> endpoint exists,
+        and nothing here refreshes. Use <strong>Universe</strong> for live coverage of all 524
+        names.
+      </DemoNotice>
 
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
@@ -81,7 +89,7 @@ function ScreenerPage() {
           </select>
         </div>
         <div className="ml-auto flex h-9 items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 text-[11.5px] text-primary">
-          <Sparkles className="h-3.5 w-3.5" /> AI Signal column active
+          <Sparkles className="h-3.5 w-3.5" /> Signal tags are sample data
         </div>
       </div>
 
@@ -95,7 +103,7 @@ function ScreenerPage() {
               <th className="px-4 py-2 text-right font-medium">Chg %</th>
               <th className="px-4 py-2 text-right font-medium">Mkt Cap</th>
               <th className="px-4 py-2 text-right font-medium">P/E</th>
-              <th className="px-4 py-2 text-left font-medium">AI Signals</th>
+              <th className="px-4 py-2 text-left font-medium">Signals (sample)</th>
             </tr>
           </thead>
           <tbody>

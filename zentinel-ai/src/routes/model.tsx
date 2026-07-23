@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FileSpreadsheet, Paperclip, Sparkles, Table2, Upload, X } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
+import { Markdown } from "@/components/markdown";
 import { useModelChat, useModelUpload } from "@/hooks/use-model-copilot";
 import type { ModelChatTurn, ModelDownload } from "@/lib/repositories/types";
 
@@ -287,8 +288,8 @@ function TurnBubble({ turn }: { turn: Turn }) {
       <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-primary uppercase">
         <Sparkles className="h-3 w-3" /> Modeling Copilot
       </div>
-      <div className="rounded-lg border border-hairline bg-background px-3 py-2 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">
-        {turn.content}
+      <div className="rounded-lg border border-hairline bg-background px-3 py-2 text-[13px] leading-relaxed text-foreground">
+        <Markdown>{turn.content}</Markdown>
       </div>
       {turn.download && (
         <a
