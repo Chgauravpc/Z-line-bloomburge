@@ -3,6 +3,7 @@ import { AppShell } from "@/components/app-shell";
 import { NewsFeed } from "@/components/news-feed";
 import { useAlerts } from "@/hooks/use-news";
 import { fmtPct } from "@/lib/format";
+import { PanelLoading, PanelError, PanelEmpty } from "@/components/panel-state";
 
 export const Route = createFileRoute("/news")({
   head: () => ({
@@ -23,7 +24,7 @@ export const Route = createFileRoute("/news")({
 });
 
 function NewsPage() {
-  const { data: alerts } = useAlerts();
+  const { data: alerts, isLoading, isError, error, refetch } = useAlerts();
 
   return (
     <AppShell aiContext="News & Alerts">
@@ -44,33 +45,35 @@ function NewsPage() {
           <div className="hairline-b px-4 py-3">
             <h2 className="text-[13px] font-semibold text-foreground">Price-Move Alerts</h2>
           </div>
-          <ul className="divide-y divide-[color:var(--color-hairline)]">
-            {(alerts ?? []).map((a) => {
-              const up = a.chg >= 0;
-              return (
-                <li key={a.t}>
-                  <Link
-                    to="/company/$symbol"
-                    params={{ symbol: a.t }}
-                    className="flex items-center justify-between gap-2 px-4 py-2 hover:bg-surface"
-                  >
-                    <div className="min-w-0">
-                      <div className="mono text-[11.5px] font-semibold text-foreground">{a.t}</div>
-                      <div className="truncate text-[10px] text-muted-foreground">{a.n}</div>
-                    </div>
-                    <span className={`mono shrink-0 text-[11px] ${up ? "text-up" : "text-down"}`}>
-                      {fmtPct(a.chg)}
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-            {(alerts ?? []).length === 0 && (
-              <li className="px-4 py-6 text-center text-[11px] text-muted-foreground">
-                No active alerts.
-              </li>
-            )}
-          </ul>
+          {isLoading && <PanelLoading label="Loading alerts…" />}
+          {isError && <PanelError error={error} onRetry={() => refetch()} compact />}
+          {alerts && (
+            <ul className="divide-y divide-[color:var(--color-hairline)]">
+              {alerts.map((a) => {
+                const up = a.chg >= 0;
+                return (
+                  <li key={a.t}>
+                    <Link
+                      to="/company/$symbol"
+                      params={{ symbol: a.t }}
+                      className="flex items-center justify-between gap-2 px-4 py-2 hover:bg-surface"
+                    >
+                      <div className="min-w-0">
+                        <div className="mono text-[11.5px] font-semibold text-foreground">
+                          {a.t}
+                        </div>
+                        <div className="truncate text-[10px] text-muted-foreground">{a.n}</div>
+                      </div>
+                      <span className={`mono shrink-0 text-[11px] ${up ? "text-up" : "text-down"}`}>
+                        {fmtPct(a.chg)}
+                      </span>
+                    </Link>
+                  </li>
+                );
+              })}
+              {alerts.length === 0 && <PanelEmpty message="No active alerts." icon={false} />}
+            </ul>
+          )}
         </aside>
       </div>
     </AppShell>

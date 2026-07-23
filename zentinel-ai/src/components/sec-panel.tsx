@@ -2,25 +2,33 @@ import { useSec } from "@/hooks/use-sec";
 import { fmtCompact, fmtNum } from "@/lib/format";
 import { ExternalLink } from "lucide-react";
 import type { SecFacts } from "@/lib/repositories/types";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 function money(v: number | null | undefined): string {
   return v == null ? "N/A" : `$${fmtCompact(v)}`;
 }
 
 export function SecPanel({ symbol }: { symbol: string }) {
-  const { data, isLoading, isError } = useSec(symbol);
+  const { data, isLoading, isError, error, refetch } = useSec(symbol);
 
   if (isLoading) {
     return (
-      <section className="rounded-lg border border-hairline bg-card p-6 text-center text-[12px] text-muted-foreground">
-        Loading SEC filings…
+      <section className="rounded-lg border border-hairline bg-card">
+        <PanelLoading label="Loading SEC filings…" />
       </section>
     );
   }
-  if (isError || !data) {
+  if (isError) {
+    return (
+      <section className="rounded-lg border border-hairline bg-card">
+        <PanelError error={error} onRetry={() => refetch()} compact />
+      </section>
+    );
+  }
+  if (!data) {
     return (
       <section className="rounded-lg border border-hairline bg-card p-6 text-center text-[12px] text-muted-foreground">
-        SEC data unavailable for {symbol}.
+        No SEC data on file for {symbol}.
       </section>
     );
   }

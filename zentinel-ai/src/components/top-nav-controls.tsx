@@ -90,7 +90,7 @@ export function StatusPill() {
         className={`h-1.5 w-1.5 rounded-full ${online ? "bg-up" : "bg-down"} ${online ? "animate-pulse" : ""}`}
       />
       <Terminal className="h-3 w-3 text-primary" />
-      <span className="uppercase">{online ? "Live" : "Demo Data"}</span>
+      <span className="uppercase">{online ? "Live" : "Offline"}</span>
       <span className="mono tabular text-foreground/70">NYSE · {time} ET</span>
     </div>
   );

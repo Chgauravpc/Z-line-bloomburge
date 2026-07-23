@@ -5,6 +5,7 @@ import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { squarify } from "@/lib/treemap";
 import { fmtPct } from "@/lib/format";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export const Route = createFileRoute("/heatmap")({
   head: () => ({
@@ -22,7 +23,7 @@ export const Route = createFileRoute("/heatmap")({
 const MAX_TILES = 150;
 
 function HeatmapPage() {
-  const { data } = useUniverse();
+  const { data, isLoading, isError, error, refetch } = useUniverse();
   const quotes = useQuoteStream();
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -116,11 +117,16 @@ function HeatmapPage() {
             </button>
           );
         })}
-        {tiles.length === 0 && (
-          <div className="flex h-full items-center justify-center text-[12px] text-muted-foreground">
-            Loading universe…
-          </div>
-        )}
+        {tiles.length === 0 &&
+          (isError ? (
+            <div className="flex h-full items-center justify-center">
+              <PanelError error={error} onRetry={() => refetch()} />
+            </div>
+          ) : isLoading ? (
+            <div className="flex h-full items-center justify-center">
+              <PanelLoading label="Loading universe…" />
+            </div>
+          ) : null)}
       </div>
     </AppShell>
   );

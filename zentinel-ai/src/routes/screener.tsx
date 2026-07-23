@@ -1,10 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
-import { DemoNotice } from "@/components/demo-notice";
-import { SCREENER, fmtCompact, fmtNum } from "@/lib/mock-data";
-import { Sparkles, Filter, Search } from "lucide-react";
-import { Link } from "@tanstack/react-router";
+import { useUniverse } from "@/hooks/use-universe";
+import { useQuoteStream } from "@/hooks/use-quote-stream";
+import { fmtCompact, fmtNum } from "@/lib/format";
+import type { UniverseItem } from "@/lib/repositories/types";
+import { Filter, Search, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 
 export const Route = createFileRoute("/screener")({
   head: () => ({
@@ -12,59 +13,164 @@ export const Route = createFileRoute("/screener")({
       { title: "Screener · Z Terminal" },
       {
         name: "description",
-        content: "Sample small and mid-cap list with placeholder signal tags.",
+        content: "Filter the live 524-name universe by sector, market cap, day change and P/E.",
       },
       { property: "og:title", content: "Screener · Z Terminal" },
-      { property: "og:description", content: "Sample screener layout — not a live signal feed." },
+      { property: "og:description", content: "Live equity screener over the full ZLCG universe." },
     ],
   }),
   component: ScreenerPage,
 });
 
-const SIGNAL_STYLES: Record<string, string> = {
-  sentiment: "bg-primary/10 text-primary",
-  filing: "bg-surface-2 text-foreground",
-  flow: "bg-primary/10 text-primary",
-  dev: "bg-surface-2 text-foreground",
-  insider: "bg-primary/10 text-primary",
+/**
+ * A real screener over the live universe.
+ *
+ * This used to be eight hardcoded rows with invented "AI signal" tags and frozen prices.
+ * It now runs the criteria below across the same 524-name set the Universe tab shows,
+ * re-priced from the quote stream -- so a filter actually discovers names, and every number
+ * is live. There is deliberately no "signals" column: sentiment/flow/8-K scanning is a
+ * backend pipeline that does not exist, and a decorative tag claiming otherwise was the
+ * whole problem with the old version.
+ *
+ * Market cap (`mc`) arrives in billions of dollars (AAPL ~= 4709.6).
+ */
+
+// Every band but "All" requires a known cap: an unknown market cap is not "small", and
+// coalescing it to 0 wrongly dropped names like KR into the <$2B band.
+const CAP_BANDS = {
+  All: () => true,
+  "Mega · >$200B": (mc: number | null) => mc != null && mc > 200,
+  "Large · $10–200B": (mc: number | null) => mc != null && mc >= 10 && mc <= 200,
+  "Mid · $2–10B": (mc: number | null) => mc != null && mc >= 2 && mc < 10,
+  "Small · <$2B": (mc: number | null) => mc != null && mc < 2,
+} as const;
+
+const MOVE_FILTERS = {
+  All: () => true,
+  Gainers: (chg: number) => chg > 0,
+  Losers: (chg: number) => chg < 0,
+  "Big movers · ±3%": (chg: number) => Math.abs(chg) >= 3,
+} as const;
+
+const PE_FILTERS = {
+  All: () => true,
+  "Profitable (P/E > 0)": (pe: number | null) => pe != null && pe > 0,
+  "Value · P/E < 15": (pe: number | null) => pe != null && pe > 0 && pe < 15,
+  "P/E 15–30": (pe: number | null) => pe != null && pe >= 15 && pe <= 30,
+  "Growth · P/E > 30": (pe: number | null) => pe != null && pe > 30,
+} as const;
+
+type SortKey = "t" | "p" | "chg" | "mc" | "pe";
+
+/** How each sortable column reads a value; nulls sort last regardless of direction. */
+const SORT_VALUE: Record<SortKey, (r: ScreenerRow) => number | string | null> = {
+  t: (r) => r.t,
+  p: (r) => r.price,
+  chg: (r) => r.chg,
+  mc: (r) => r.mc,
+  pe: (r) => r.pe,
 };
 
+type ScreenerRow = UniverseItem & { price: number; chg: number };
+
+const MAX_ROWS = 150;
+
 function ScreenerPage() {
+  const { data: universe } = useUniverse();
+  const quotes = useQuoteStream();
+
   const [q, setQ] = useState("");
-  const [sector, setSector] = useState<string>("All");
-  const sectors = useMemo(() => ["All", ...Array.from(new Set(SCREENER.map((r) => r.sector)))], []);
-  const rows = useMemo(
-    () =>
-      SCREENER.filter(
-        (r) =>
-          (sector === "All" || r.sector === sector) &&
-          (q === "" ||
-            r.symbol.toLowerCase().includes(q.toLowerCase()) ||
-            r.name.toLowerCase().includes(q.toLowerCase())),
-      ),
-    [q, sector],
+  const [sector, setSector] = useState("All");
+  const [cap, setCap] = useState<keyof typeof CAP_BANDS>("All");
+  const [move, setMove] = useState<keyof typeof MOVE_FILTERS>("All");
+  const [pe, setPe] = useState<keyof typeof PE_FILTERS>("All");
+  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({
+    key: "mc",
+    dir: "desc",
+  });
+
+  const sectors = useMemo(
+    () => ["All", ...Array.from(new Set((universe ?? []).map((r) => r.s))).sort()],
+    [universe],
   );
 
-  return (
-    <AppShell aiContext="Screener · Small/Mid-cap">
-      <div className="mb-5">
-        <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-          Screener
-        </div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-          Small &amp; mid-cap discovery
-        </h1>
-        <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-          {rows.length} names · filtered by sector
-        </p>
-      </div>
+  // Re-price every name off the live stream, the same way the portfolio tab does, then keep
+  // only rows that clear every active filter.
+  const priced = useMemo<ScreenerRow[]>(() => {
+    return (universe ?? []).map((r) => {
+      const live = quotes[r.t];
+      return { ...r, price: live?.price ?? r.p ?? 0, chg: live?.chg ?? r.chg ?? 0 };
+    });
+  }, [universe, quotes]);
 
-      <DemoNotice>
-        This list, its prices, and the signal tags beside each row are a fixed sample. There is no
-        screening or signal pipeline behind them — no <code>/api/screener</code> endpoint exists,
-        and nothing here refreshes. Use <strong>Universe</strong> for live coverage of all 524
-        names.
-      </DemoNotice>
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const rows = priced.filter(
+      (r) =>
+        (sector === "All" || r.s === sector) &&
+        CAP_BANDS[cap](r.mc) &&
+        MOVE_FILTERS[move](r.chg) &&
+        PE_FILTERS[pe](r.pe) &&
+        (needle === "" || r.t.toLowerCase().includes(needle) || r.n.toLowerCase().includes(needle)),
+    );
+
+    const read = SORT_VALUE[sort.key];
+    rows.sort((a, b) => {
+      const av = read(a);
+      const bv = read(b);
+      if (av == null && bv == null) return 0;
+      if (av == null) return 1; // nulls always last
+      if (bv == null) return -1;
+      if (typeof av === "string" || typeof bv === "string") {
+        const cmp = String(av).localeCompare(String(bv));
+        return sort.dir === "asc" ? cmp : -cmp;
+      }
+      return sort.dir === "asc" ? av - bv : bv - av;
+    });
+    return rows;
+  }, [priced, q, sector, cap, move, pe, sort]);
+
+  const shown = filtered.slice(0, MAX_ROWS);
+
+  const toggleSort = (key: SortKey) =>
+    setSort((s) =>
+      s.key === key
+        ? { key, dir: s.dir === "asc" ? "desc" : "asc" }
+        : { key, dir: key === "t" ? "asc" : "desc" },
+    );
+
+  const reset = () => {
+    setQ("");
+    setSector("All");
+    setCap("All");
+    setMove("All");
+    setPe("All");
+  };
+
+  const anyFilter = q !== "" || sector !== "All" || cap !== "All" || move !== "All" || pe !== "All";
+
+  return (
+    <AppShell aiContext="Screener · Live universe">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
+            Screener
+          </div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">Equity screener</h1>
+          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+            {filtered.length} of {priced.length} names
+            {filtered.length > MAX_ROWS ? ` · showing top ${MAX_ROWS}` : ""} · live prices
+          </p>
+        </div>
+        {anyFilter && (
+          <button
+            onClick={reset}
+            className="h-8 rounded-md border border-hairline bg-card px-3 text-[11.5px] text-muted-foreground hover:text-foreground"
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
 
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
@@ -72,89 +178,158 @@ function ScreenerPage() {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Filter by symbol or name"
-            className="w-56 bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
+            placeholder="Symbol or name"
+            className="w-44 bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
           />
         </div>
-        <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
-          <Filter className="h-3.5 w-3.5 text-muted-foreground" />
-          <select
-            value={sector}
-            onChange={(e) => setSector(e.target.value)}
-            className="bg-transparent text-[12.5px] outline-none"
-          >
-            {sectors.map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </div>
-        <div className="ml-auto flex h-9 items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 text-[11.5px] text-primary">
-          <Sparkles className="h-3.5 w-3.5" /> Signal tags are sample data
-        </div>
+        <SelectFilter icon value={sector} onChange={setSector} options={sectors} />
+        <SelectFilter
+          value={cap}
+          onChange={(v) => setCap(v as keyof typeof CAP_BANDS)}
+          options={Object.keys(CAP_BANDS)}
+        />
+        <SelectFilter
+          value={move}
+          onChange={(v) => setMove(v as keyof typeof MOVE_FILTERS)}
+          options={Object.keys(MOVE_FILTERS)}
+        />
+        <SelectFilter
+          value={pe}
+          onChange={(v) => setPe(v as keyof typeof PE_FILTERS)}
+          options={Object.keys(PE_FILTERS)}
+        />
       </div>
 
       <section className="overflow-hidden rounded-lg border border-hairline bg-card">
-        <table className="w-full">
-          <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-            <tr className="hairline-b">
-              <th className="px-4 py-2 text-left font-medium">Symbol</th>
-              <th className="px-4 py-2 text-left font-medium">Sector</th>
-              <th className="px-4 py-2 text-right font-medium">Price</th>
-              <th className="px-4 py-2 text-right font-medium">Chg %</th>
-              <th className="px-4 py-2 text-right font-medium">Mkt Cap</th>
-              <th className="px-4 py-2 text-right font-medium">P/E</th>
-              <th className="px-4 py-2 text-left font-medium">Signals (sample)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => {
-              const up = r.changePct >= 0;
-              return (
-                <tr key={r.symbol} className="hairline-t transition hover:bg-surface">
-                  <td className="px-4 py-2.5">
-                    <Link
-                      to="/company/$symbol"
-                      params={{ symbol: r.symbol }}
-                      className="flex items-center gap-2"
-                    >
-                      <span className="mono text-[12.5px] font-semibold text-foreground">
-                        {r.symbol}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">{r.name}</span>
-                    </Link>
-                  </td>
-                  <td className="px-4 py-2.5 text-[11px] text-muted-foreground">{r.sector}</td>
-                  <td className="mono px-4 py-2.5 text-right text-[12.5px]">{fmtNum(r.price)}</td>
-                  <td
-                    className={`mono px-4 py-2.5 text-right text-[12px] ${up ? "text-up" : "text-down"}`}
-                  >
-                    {up ? "+" : ""}
-                    {fmtNum(r.changePct)}%
-                  </td>
-                  <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
-                    ${fmtCompact(r.marketCap * 1_000_000)}
-                  </td>
-                  <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
-                    {r.pe < 0 ? "—" : fmtNum(r.pe, 1)}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <div className="flex flex-wrap gap-1">
-                      {r.aiSignals.map((s, i) => (
-                        <span
-                          key={i}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${SIGNAL_STYLES[s.kind]}`}
-                        >
-                          <Sparkles className="h-2.5 w-2.5" /> {s.label}
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+              <tr className="hairline-b">
+                <SortHeader label="Symbol" col="t" sort={sort} onClick={toggleSort} align="left" />
+                <th className="px-4 py-2 text-left font-medium">Sector</th>
+                <SortHeader label="Price" col="p" sort={sort} onClick={toggleSort} align="right" />
+                <SortHeader
+                  label="Chg %"
+                  col="chg"
+                  sort={sort}
+                  onClick={toggleSort}
+                  align="right"
+                />
+                <SortHeader
+                  label="Mkt Cap"
+                  col="mc"
+                  sort={sort}
+                  onClick={toggleSort}
+                  align="right"
+                />
+                <SortHeader label="P/E" col="pe" sort={sort} onClick={toggleSort} align="right" />
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((r) => {
+                const up = r.chg >= 0;
+                return (
+                  <tr key={r.t} className="hairline-t transition hover:bg-surface">
+                    <td className="px-4 py-2.5">
+                      <Link
+                        to="/company/$symbol"
+                        params={{ symbol: r.t }}
+                        className="flex items-center gap-2"
+                      >
+                        <span className="mono text-[12.5px] font-semibold text-foreground">
+                          {r.t}
                         </span>
-                      ))}
-                    </div>
+                        <span className="max-w-[220px] truncate text-[11px] text-muted-foreground">
+                          {r.n}
+                        </span>
+                      </Link>
+                    </td>
+                    <td className="px-4 py-2.5 text-[11px] text-muted-foreground">{r.s}</td>
+                    <td className="mono px-4 py-2.5 text-right text-[12.5px]">{fmtNum(r.price)}</td>
+                    <td
+                      className={`mono px-4 py-2.5 text-right text-[12px] ${up ? "text-up" : "text-down"}`}
+                    >
+                      {up ? "+" : ""}
+                      {fmtNum(r.chg)}%
+                    </td>
+                    <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
+                      {r.mc != null ? `$${fmtCompact(r.mc * 1e9)}` : "—"}
+                    </td>
+                    <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
+                      {r.pe != null && r.pe > 0 ? fmtNum(r.pe, 1) : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+              {shown.length === 0 && (
+                <tr>
+                  <td
+                    colSpan={6}
+                    className="px-4 py-10 text-center text-[12px] text-muted-foreground"
+                  >
+                    No names match these filters.
                   </td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </section>
     </AppShell>
+  );
+}
+
+function SelectFilter({
+  value,
+  onChange,
+  options,
+  icon,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  options: string[];
+  icon?: boolean;
+}) {
+  return (
+    <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
+      {icon && <Filter className="h-3.5 w-3.5 text-muted-foreground" />}
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="bg-transparent text-[12.5px] outline-none"
+      >
+        {options.map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function SortHeader({
+  label,
+  col,
+  sort,
+  onClick,
+  align,
+}: {
+  label: string;
+  col: SortKey;
+  sort: { key: SortKey; dir: "asc" | "desc" };
+  onClick: (c: SortKey) => void;
+  align: "left" | "right";
+}) {
+  const active = sort.key === col;
+  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
+  return (
+    <th className={`px-4 py-2 font-medium ${align === "right" ? "text-right" : "text-left"}`}>
+      <button
+        onClick={() => onClick(col)}
+        className={`inline-flex items-center gap-1 uppercase ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-foreground" : "hover:text-foreground"}`}
+      >
+        {label}
+        <Icon className="h-3 w-3" />
+      </button>
+    </th>
   );
 }

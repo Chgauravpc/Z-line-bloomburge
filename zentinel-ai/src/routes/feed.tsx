@@ -6,6 +6,7 @@ import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { FeedItem } from "@/lib/repositories/types";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export const Route = createFileRoute("/feed")({
   head: () => ({
@@ -18,7 +19,7 @@ export const Route = createFileRoute("/feed")({
 });
 
 function FeedPage() {
-  const { data, isLoading, isError, error } = useFeed();
+  const { data, isLoading, isError, error, refetch } = useFeed();
   const quotes = useQuoteStream();
 
   return (
@@ -34,14 +35,13 @@ function FeedPage() {
       </div>
 
       {isLoading && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-muted-foreground">
-          Loading feed…
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelLoading label="Loading feed…" />
         </section>
       )}
       {isError && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-destructive">
-          Couldn't reach the market data backend —{" "}
-          {error instanceof Error ? error.message : "unknown error"}.
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelError error={error} onRetry={() => refetch()} />
         </section>
       )}
 

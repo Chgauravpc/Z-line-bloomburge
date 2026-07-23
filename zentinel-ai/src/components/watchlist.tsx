@@ -4,18 +4,30 @@ import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
 import { useWatchlist, watchlistStore } from "@/lib/watchlist";
-import { generateCandles } from "@/lib/mock-data";
+import { useHistory } from "@/hooks/use-history";
 import { fmtNum, fmtPct } from "@/lib/format";
 
-function Sparkline({ symbol, base, up }: { symbol: string; base: number; up: boolean }) {
-  const data = generateCandles(symbol, 24, base).map((c) => c.c);
-  const min = Math.min(...data);
-  const max = Math.max(...data);
+/**
+ * A real 1-day trend line from `/api/history`. This used to be a synthetic curve from
+ * `generateCandles` -- a random walk seeded off the symbol, so the shape meant nothing next
+ * to the real price beside it. Now it draws the actual intraday closes, or nothing while
+ * loading / on error, rather than an invented shape.
+ */
+function Sparkline({ symbol, up }: { symbol: string; up: boolean }) {
+  const { data } = useHistory(symbol, "1D");
+  const closes = (data?.points ?? []).map((p) => p.c);
   const w = 64;
   const h = 20;
-  const path = data
+
+  if (closes.length < 2) {
+    return <div style={{ width: w, height: h }} className="shrink-0" aria-hidden />;
+  }
+
+  const min = Math.min(...closes);
+  const max = Math.max(...closes);
+  const path = closes
     .map((v, i) => {
-      const x = (i / (data.length - 1)) * w;
+      const x = (i / (closes.length - 1)) * w;
       const y = h - ((v - min) / Math.max(0.0001, max - min)) * h;
       return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
     })
@@ -128,7 +140,7 @@ function WatchlistRow({
       </td>
       <td className="px-3 py-2 text-right">
         <div className="ml-auto inline-block">
-          <Sparkline symbol={row.t} base={row.p ?? 100} up={up} />
+          <Sparkline symbol={row.t} up={up} />
         </div>
       </td>
     </tr>

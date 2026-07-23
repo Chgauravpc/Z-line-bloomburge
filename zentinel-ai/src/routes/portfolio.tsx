@@ -1,13 +1,11 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { AppShell } from "@/components/app-shell";
-import { DemoNotice } from "@/components/demo-notice";
-import { PORTFOLIO } from "@/lib/mock-data";
-import { fmtUSD, fmtNum, fmtCompact, fmtPct } from "@/lib/format";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
-import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
-import { Sparkles } from "lucide-react";
+import { usePositions, positionsStore } from "@/lib/positions";
+import { fmtUSD, fmtNum, fmtCompact, fmtPct } from "@/lib/format";
+import { Sparkles, Plus, X } from "lucide-react";
 
 export const Route = createFileRoute("/portfolio")({
   head: () => ({
@@ -15,10 +13,10 @@ export const Route = createFileRoute("/portfolio")({
       { title: "Portfolio & Risk · Z Terminal" },
       {
         name: "description",
-        content: "Sample holdings priced from the live feed, with risk metrics.",
+        content: "Your positions, priced live from the feed, with portfolio risk metrics.",
       },
       { property: "og:title", content: "Portfolio & Risk · Z Terminal" },
-      { property: "og:description", content: "Holdings and portfolio risk analytics." },
+      { property: "og:description", content: "Track positions and portfolio risk on live prices." },
     ],
   }),
   component: PortfolioPage,
@@ -27,12 +25,13 @@ export const Route = createFileRoute("/portfolio")({
 function PortfolioPage() {
   const { data: universe } = useUniverse();
   const quotes = useQuoteStream();
+  const stored = usePositions();
 
   const positions = useMemo(() => {
-    return PORTFOLIO.map((h) => {
+    return stored.map((h) => {
       const row = universe?.find((r) => r.t === h.symbol);
       const live = quotes[h.symbol];
-      const price = live?.price ?? row?.p ?? h.price;
+      const price = live?.price ?? row?.p ?? h.avgCost;
       const chgPct = live?.chg ?? row?.chg ?? 0;
       const mv = price * h.shares;
       const pl = (price - h.avgCost) * h.shares;
@@ -50,7 +49,7 @@ function PortfolioPage() {
         beta: row?.beta ?? null,
       };
     });
-  }, [universe, quotes]);
+  }, [stored, universe, quotes]);
 
   const totals = useMemo(() => {
     const mv = positions.reduce((a, h) => a + h.mv, 0);
@@ -77,15 +76,10 @@ function PortfolioPage() {
   }, [positions, totals.mv]);
 
   const topConcentration = sectorMix[0];
+  const empty = positions.length === 0;
 
   return (
     <AppShell aiContext="Portfolio & Risk">
-      <DemoNotice>
-        These six positions are a fixed sample, not a book this account holds — there is no{" "}
-        <code>/api/portfolio</code> endpoint and nothing is stored per user. Prices, day P/L and
-        beta <em>are</em> live: every figure below is that sample multiplied by real quotes.
-      </DemoNotice>
-
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
@@ -93,143 +87,222 @@ function PortfolioPage() {
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">Aggregate positions</h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            {positions.length} sample holdings · prices live from the ZLCG feed
+            {positions.length} {positions.length === 1 ? "position" : "positions"} · priced live ·
+            stored in this browser
           </p>
         </div>
-        <div className="flex flex-wrap gap-6">
-          <Metric label="Market Value" value={fmtUSD(totals.mv, 0)} />
-          <Metric
-            label="Day P/L"
-            value={`${totals.dayPl >= 0 ? "+" : ""}${fmtUSD(totals.dayPl, 0)}`}
-            valueClass={totals.dayPl >= 0 ? "text-up" : "text-down"}
-            sub={fmtPct(totals.dayPlPct)}
-          />
-          <Metric
-            label="Unrealized P/L"
-            value={`${totals.pl >= 0 ? "+" : ""}${fmtUSD(totals.pl, 0)}`}
-            valueClass={totals.pl >= 0 ? "text-up" : "text-down"}
-            sub={fmtPct(totals.plPct)}
-          />
-        </div>
-      </div>
-
-      <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <RiskTile
-          label="Portfolio Beta"
-          value={totals.beta != null ? fmtNum(totals.beta, 2) : "—"}
-        />
-        <RiskTile
-          label="Day P/L %"
-          value={fmtPct(totals.dayPlPct)}
-          tone={totals.dayPl >= 0 ? "up" : "down"}
-        />
-        <RiskTile
-          label="Top Sector Concentration"
-          value={
-            topConcentration
-              ? `${topConcentration.sector} ${fmtNum(topConcentration.pct, 0)}%`
-              : "—"
-          }
-          tone={topConcentration && topConcentration.pct > 50 ? "down" : undefined}
-        />
-        <RiskTile label="Positions" value={String(positions.length)} />
-      </div>
-
-      <div className="grid grid-cols-12 gap-4">
-        <section className="col-span-12 xl:col-span-8 rounded-lg border border-hairline bg-card">
-          <div className="hairline-b flex items-center justify-between px-4 py-3">
-            <h2 className="text-[13px] font-semibold">Sector Concentration</h2>
+        {!empty && (
+          <div className="flex flex-wrap gap-6">
+            <Metric label="Market Value" value={fmtUSD(totals.mv, 0)} />
+            <Metric
+              label="Day P/L"
+              value={`${totals.dayPl >= 0 ? "+" : ""}${fmtUSD(totals.dayPl, 0)}`}
+              valueClass={totals.dayPl >= 0 ? "text-up" : "text-down"}
+              sub={fmtPct(totals.dayPlPct)}
+            />
+            <Metric
+              label="Unrealized P/L"
+              value={`${totals.pl >= 0 ? "+" : ""}${fmtUSD(totals.pl, 0)}`}
+              valueClass={totals.pl >= 0 ? "text-up" : "text-down"}
+              sub={fmtPct(totals.plPct)}
+            />
           </div>
-          <div className="space-y-2 p-4">
-            {sectorMix.map((s) => (
-              <div key={s.sector} className="flex items-center gap-3">
-                <span className="w-28 shrink-0 text-[11.5px] text-muted-foreground">
-                  {s.sector}
-                </span>
-                <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-2">
-                  <div className="h-full rounded-full bg-primary" style={{ width: `${s.pct}%` }} />
+        )}
+      </div>
+
+      <AddPosition />
+
+      {empty ? (
+        <section className="rounded-lg border border-hairline bg-card px-6 py-12 text-center">
+          <p className="text-[13px] font-medium text-foreground">No positions yet.</p>
+          <p className="mx-auto mt-1 max-w-md text-[11.5px] leading-relaxed text-muted-foreground">
+            Add one above to build a book. It's priced live from the feed and kept in this browser —
+            this terminal holds no custody and executes no trades.
+          </p>
+        </section>
+      ) : (
+        <>
+          <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+            <RiskTile
+              label="Portfolio Beta"
+              value={totals.beta != null ? fmtNum(totals.beta, 2) : "—"}
+            />
+            <RiskTile
+              label="Day P/L %"
+              value={fmtPct(totals.dayPlPct)}
+              tone={totals.dayPl >= 0 ? "up" : "down"}
+            />
+            <RiskTile
+              label="Top Sector Concentration"
+              value={
+                topConcentration
+                  ? `${topConcentration.sector} ${fmtNum(topConcentration.pct, 0)}%`
+                  : "—"
+              }
+              tone={topConcentration && topConcentration.pct > 50 ? "down" : undefined}
+            />
+            <RiskTile label="Positions" value={String(positions.length)} />
+          </div>
+
+          <div className="grid grid-cols-12 gap-4">
+            <section className="col-span-12 rounded-lg border border-hairline bg-card xl:col-span-8">
+              <div className="hairline-b flex items-center justify-between px-4 py-3">
+                <h2 className="text-[13px] font-semibold">Sector Concentration</h2>
+              </div>
+              <div className="space-y-2 p-4">
+                {sectorMix.map((s) => (
+                  <div key={s.sector} className="flex items-center gap-3">
+                    <span className="w-28 shrink-0 text-[11.5px] text-muted-foreground">
+                      {s.sector}
+                    </span>
+                    <div className="h-2 flex-1 overflow-hidden rounded-full bg-surface-2">
+                      <div
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${s.pct}%` }}
+                      />
+                    </div>
+                    <span className="mono w-14 shrink-0 text-right text-[11px] text-foreground">
+                      {fmtNum(s.pct, 1)}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <div className="hairline-t flex items-start gap-2 bg-[color:var(--color-ai-bg)] px-4 py-3">
+                <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                <div>
+                  <div className="text-[10px] font-semibold tracking-wider text-primary uppercase">
+                    Risk summary · computed
+                  </div>
+                  <p className="text-[13px] leading-relaxed text-foreground">
+                    Today the book is {totals.dayPl >= 0 ? "up" : "down"}{" "}
+                    <span className="mono font-semibold">{fmtPct(totals.dayPlPct)}</span>, with a
+                    weighted beta of{" "}
+                    <span className="mono font-semibold">
+                      {totals.beta != null ? fmtNum(totals.beta, 2) : "N/A"}
+                    </span>
+                    .
+                    {topConcentration && topConcentration.pct > 50 && (
+                      <>
+                        {" "}
+                        Concentration in {topConcentration.sector} sits at{" "}
+                        <span className="mono font-semibold">
+                          {fmtNum(topConcentration.pct, 0)}%
+                        </span>{" "}
+                        — consider rebalancing if that exceeds mandate.
+                      </>
+                    )}
+                  </p>
                 </div>
-                <span className="mono w-14 shrink-0 text-right text-[11px] text-foreground">
-                  {fmtNum(s.pct, 1)}%
-                </span>
               </div>
-            ))}
-          </div>
-          <div className="hairline-t flex items-start gap-2 bg-[color:var(--color-ai-bg)] px-4 py-3">
-            <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-            <div>
-              <div className="text-[10px] font-semibold tracking-wider text-primary uppercase">
-                Risk summary · computed
-              </div>
-              <p className="text-[13px] leading-relaxed text-foreground">
-                Today the book is {totals.dayPl >= 0 ? "up" : "down"}{" "}
-                <span className="mono font-semibold">{fmtPct(totals.dayPlPct)}</span>, with a
-                weighted beta of{" "}
-                <span className="mono font-semibold">
-                  {totals.beta != null ? fmtNum(totals.beta, 2) : "N/A"}
-                </span>
-                .
-                {topConcentration && topConcentration.pct > 50 && (
-                  <>
-                    {" "}
-                    Concentration risk in {topConcentration.sector} sits at{" "}
-                    <span className="mono font-semibold">{fmtNum(topConcentration.pct, 0)}%</span> —
-                    consider rebalancing if that exceeds mandate.
-                  </>
-                )}
-              </p>
-            </div>
-          </div>
-        </section>
+            </section>
 
-        <section className="col-span-12 xl:col-span-4 rounded-lg border border-hairline bg-card">
-          <div className="hairline-b flex items-center justify-between px-4 py-3">
-            <h2 className="text-[13px] font-semibold">Holdings</h2>
-            <span className="mono text-[10.5px] text-muted-foreground">
-              {positions.length} positions
-            </span>
+            <section className="col-span-12 rounded-lg border border-hairline bg-card xl:col-span-4">
+              <div className="hairline-b flex items-center justify-between px-4 py-3">
+                <h2 className="text-[13px] font-semibold">Holdings</h2>
+                <span className="mono text-[10.5px] text-muted-foreground">
+                  {positions.length} positions
+                </span>
+              </div>
+              <table className="w-full">
+                <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                  <tr className="hairline-b">
+                    <th className="px-3 py-1.5 text-left font-medium">Sym</th>
+                    <th className="px-3 py-1.5 text-right font-medium">Shares</th>
+                    <th className="px-3 py-1.5 text-right font-medium">MV</th>
+                    <th className="px-3 py-1.5 text-right font-medium">P/L</th>
+                    <th className="px-3 py-1.5 text-right font-medium" aria-label="Remove" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {positions.map((h) => (
+                    <tr key={h.id} className="hairline-t transition hover:bg-surface">
+                      <td className="px-3 py-2">
+                        <Link
+                          to="/company/$symbol"
+                          params={{ symbol: h.symbol }}
+                          className="mono text-[12.5px] font-semibold text-foreground"
+                        >
+                          {h.symbol}
+                        </Link>
+                      </td>
+                      <td className="mono px-3 py-2 text-right text-[12px]">
+                        {fmtNum(h.shares, 0)}
+                      </td>
+                      <td className="mono px-3 py-2 text-right text-[12px]">${fmtCompact(h.mv)}</td>
+                      <td
+                        className={`mono px-3 py-2 text-right text-[12px] ${h.pl >= 0 ? "text-up" : "text-down"}`}
+                      >
+                        {fmtPct(h.plPct)}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          onClick={() => positionsStore.remove(h.id)}
+                          aria-label={`Remove ${h.symbol}`}
+                          className="text-muted-foreground hover:text-down"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
           </div>
-          <table className="w-full">
-            <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-              <tr className="hairline-b">
-                <th className="px-3 py-1.5 text-left font-medium">Sym</th>
-                <th className="px-3 py-1.5 text-right font-medium">Shares</th>
-                <th className="px-3 py-1.5 text-right font-medium">MV</th>
-                <th className="px-3 py-1.5 text-right font-medium">Day %</th>
-                <th className="px-3 py-1.5 text-right font-medium">P/L</th>
-              </tr>
-            </thead>
-            <tbody>
-              {positions.map((h) => (
-                <tr key={h.symbol} className="hairline-t transition hover:bg-surface">
-                  <td className="px-3 py-2">
-                    <Link
-                      to="/company/$symbol"
-                      params={{ symbol: h.symbol }}
-                      className="mono text-[12.5px] font-semibold text-foreground"
-                    >
-                      {h.symbol}
-                    </Link>
-                  </td>
-                  <td className="mono px-3 py-2 text-right text-[12px]">{fmtNum(h.shares, 0)}</td>
-                  <td className="mono px-3 py-2 text-right text-[12px]">${fmtCompact(h.mv)}</td>
-                  <td
-                    className={`mono px-3 py-2 text-right text-[12px] ${h.chgPct >= 0 ? "text-up" : "text-down"}`}
-                  >
-                    {fmtPct(h.chgPct)}
-                  </td>
-                  <td
-                    className={`mono px-3 py-2 text-right text-[12px] ${h.pl >= 0 ? "text-up" : "text-down"}`}
-                  >
-                    {fmtPct(h.plPct)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      </div>
+        </>
+      )}
     </AppShell>
+  );
+}
+
+function AddPosition() {
+  const [symbol, setSymbol] = useState("");
+  const [shares, setShares] = useState("");
+  const [cost, setCost] = useState("");
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const s = Number(shares);
+    const c = Number(cost);
+    if (!symbol.trim() || !(s > 0) || !(c > 0)) return;
+    positionsStore.add(symbol, s, c);
+    setSymbol("");
+    setShares("");
+    setCost("");
+  };
+
+  return (
+    <form
+      onSubmit={submit}
+      className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-2"
+    >
+      <input
+        value={symbol}
+        onChange={(e) => setSymbol(e.target.value)}
+        placeholder="Symbol"
+        className="mono w-24 rounded-md border border-hairline bg-background px-2 py-1.5 text-[12.5px] uppercase outline-none focus:border-primary"
+      />
+      <input
+        value={shares}
+        onChange={(e) => setShares(e.target.value)}
+        placeholder="Shares"
+        inputMode="decimal"
+        className="mono w-24 rounded-md border border-hairline bg-background px-2 py-1.5 text-[12.5px] outline-none focus:border-primary"
+      />
+      <input
+        value={cost}
+        onChange={(e) => setCost(e.target.value)}
+        placeholder="Avg cost"
+        inputMode="decimal"
+        className="mono w-28 rounded-md border border-hairline bg-background px-2 py-1.5 text-[12.5px] outline-none focus:border-primary"
+      />
+      <button
+        type="submit"
+        className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-[12px] font-semibold text-primary-foreground hover:opacity-90"
+      >
+        <Plus className="h-3.5 w-3.5" /> Add position
+      </button>
+    </form>
   );
 }
 

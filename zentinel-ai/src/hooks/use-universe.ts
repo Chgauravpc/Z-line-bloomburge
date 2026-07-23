@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { universeRepository } from "@/lib/repositories/universe-repository";
-import { mockUniverse } from "@/lib/mock-fallback";
-import { withFallback } from "./with-fallback";
+import { tracked, retryPolicy } from "./tracked-query";
 
 export function useUniverse() {
   return useQuery({
     queryKey: ["universe"],
-    queryFn: withFallback(universeRepository.list, mockUniverse),
+    queryFn: tracked(universeRepository.list),
     staleTime: 20_000,
     refetchInterval: 30_000,
+    retry: retryPolicy,
   });
 }

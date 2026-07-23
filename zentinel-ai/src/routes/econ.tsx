@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef, useState, useEffect } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useEcon } from "@/hooks/use-econ";
+import { PanelLoading, PanelError } from "@/components/panel-state";
 
 export const Route = createFileRoute("/econ")({
   head: () => ({
@@ -14,7 +15,7 @@ export const Route = createFileRoute("/econ")({
 });
 
 function EconPage() {
-  const { data, isLoading, isError } = useEcon();
+  const { data, isLoading, isError, error, refetch } = useEcon();
 
   return (
     <AppShell aiContext="Econ / Macro">
@@ -29,13 +30,13 @@ function EconPage() {
       </div>
 
       {isLoading && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-muted-foreground">
-          Loading macro data…
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelLoading label="Loading macro data…" />
         </section>
       )}
       {isError && (
-        <section className="rounded-lg border border-hairline bg-card p-8 text-center text-[12px] text-destructive">
-          Couldn't reach the market data backend.
+        <section className="rounded-lg border border-hairline bg-card">
+          <PanelError error={error} onRetry={() => refetch()} />
         </section>
       )}
 
