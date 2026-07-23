@@ -10,7 +10,7 @@ Doing that here rather than with a reverse proxy is not just convenience. The se
 origin means CORS with credentials, `SameSite=None`, and a second server that knows how to
 upgrade. Same origin means none of that exists to get wrong.
 
-Run `npm run build:static` in `zentinel-ai/` to produce the directory this reads. Until then
+Run `npm run build` in `zentinel-ai/` to produce the directory this reads. Until then
 the API still serves normally and `/` says how to build it -- a missing frontend must not
 stop the backend from starting.
 """

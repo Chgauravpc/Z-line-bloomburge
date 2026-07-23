@@ -361,13 +361,13 @@ app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name
 
 # Last, deliberately: the catch-all inside claims every path the routers above did not.
 if not spa.mount(app, BASE_DIR):
-    log.info("no built frontend at %s -- serving the API only; run `npm run build:static` "
+    log.info("no built frontend at %s -- serving the API only; run `npm run build` "
              "in zentinel-ai/, or `npm run dev` there for the dev server",
              config.SPA_CLIENT_DIR)
 
     @app.get("/", include_in_schema=False)
     def root():
         return {"service": "zlcg-api", "status": "ok",
-                "frontend": "not built -- run `npm run build:static` in zentinel-ai/ to "
+                "frontend": "not built -- run `npm run build` in zentinel-ai/ to "
                             f"serve it from here at {config.SPA_CLIENT_DIR}, or "
                             "`npm run dev` for the Vite dev server on :8080"}
