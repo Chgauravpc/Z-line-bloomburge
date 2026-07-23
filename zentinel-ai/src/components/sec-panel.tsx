@@ -1,0 +1,206 @@
+import { useSec } from "@/hooks/use-sec";
+import { fmtCompact, fmtNum } from "@/lib/format";
+import { ExternalLink } from "lucide-react";
+import type { SecFacts } from "@/lib/repositories/types";
+
+function money(v: number | null | undefined): string {
+  return v == null ? "N/A" : `$${fmtCompact(v)}`;
+}
+
+export function SecPanel({ symbol }: { symbol: string }) {
+  const { data, isLoading, isError } = useSec(symbol);
+
+  if (isLoading) {
+    return (
+      <section className="rounded-lg border border-hairline bg-card p-6 text-center text-[12px] text-muted-foreground">
+        Loading SEC filings…
+      </section>
+    );
+  }
+  if (isError || !data) {
+    return (
+      <section className="rounded-lg border border-hairline bg-card p-6 text-center text-[12px] text-muted-foreground">
+        SEC data unavailable for {symbol}.
+      </section>
+    );
+  }
+
+  const facts = "rev" in data.facts ? (data.facts as SecFacts) : null;
+  const hasSegments = "rows" in data.segments && data.segments.rows.length > 0;
+
+  return (
+    <section className="rounded-lg border border-hairline bg-card">
+      <div className="hairline-b px-4 py-3">
+        <h2 className="text-[13px] font-semibold text-foreground">SEC (As-Filed)</h2>
+        {data.meta?.name && (
+          <p className="mt-0.5 text-[10.5px] text-muted-foreground">
+            {data.meta.name}
+            {data.meta.sicDescription ? ` · ${data.meta.sicDescription}` : ""}
+            {data.meta.fiscalYearEnd ? ` · FY end ${data.meta.fiscalYearEnd}` : ""}
+          </p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-0 md:grid-cols-2">
+        <div className="hairline-r p-4">
+          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Financials {facts?.asOf ? `· as of ${facts.asOf}` : ""}
+          </div>
+          {facts ? (
+            <div className="space-y-1 text-[12px]">
+              <FactRow label="Revenue (qtr)" value={money(facts.rev)} />
+              <FactRow label="Net Income" value={money(facts.netIncome)} />
+              <FactRow
+                label="EPS (diluted)"
+                value={facts.eps != null ? fmtNum(facts.eps, 2) : "N/A"}
+              />
+              <FactRow
+                label="EPS (TTM)"
+                value={facts.epsTTM != null ? fmtNum(facts.epsTTM, 2) : "N/A"}
+              />
+              <FactRow
+                label="Shares Out."
+                value={facts.shares != null ? fmtCompact(facts.shares) : "N/A"}
+              />
+              <FactRow label="Total Assets" value={money(facts.assets)} />
+              <FactRow label="Total Liabilities" value={money(facts.liabilities)} />
+              <FactRow label="Stockholders' Equity" value={money(facts.equity)} />
+            </div>
+          ) : (
+            <p className="text-[11.5px] text-muted-foreground">
+              No as-filed financials found for this company.
+            </p>
+          )}
+        </div>
+
+        <div className="p-4">
+          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Recent Filings
+          </div>
+          {data.filings.length > 0 ? (
+            <ul className="space-y-1.5 text-[11.5px]">
+              {data.filings.slice(0, 8).map((f) => (
+                <li
+                  key={f.accn}
+                  className="flex items-center justify-between gap-2 border-b border-dashed border-hairline pb-1 last:border-0"
+                >
+                  <span className="mono font-semibold text-foreground">{f.form}</span>
+                  <span className="text-muted-foreground">{f.filingDate}</span>
+                  <a
+                    href={f.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-primary hover:underline"
+                  >
+                    view <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[11.5px] text-muted-foreground">No recent filings found.</p>
+          )}
+        </div>
+      </div>
+
+      {hasSegments && "rows" in data.segments && (
+        <div className="hairline-t p-4">
+          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Segment Revenue {data.segments.form ? `· ${data.segments.form}` : ""}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11.5px]">
+              <thead className="text-muted-foreground">
+                <tr className="hairline-b">
+                  <th className="p-1.5 text-left font-medium">Segment</th>
+                  {data.segments.periods.map((p) => (
+                    <th key={p} className="p-1.5 text-right font-medium">
+                      {p}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="mono">
+                {data.segments.rows.map((r) => (
+                  <tr key={r.segment} className="hairline-t">
+                    <td className="p-1.5 text-left font-sans text-foreground">{r.segment}</td>
+                    {r.values.map((v, i) => (
+                      <td key={i} className="p-1.5 text-right text-muted-foreground">
+                        {v != null ? money(v) : "—"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {data.insider.length > 0 && (
+        <div className="hairline-t p-4">
+          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Insider Activity (Form 4)
+          </div>
+          <table className="w-full text-[11.5px]">
+            <thead className="text-muted-foreground">
+              <tr className="hairline-b">
+                <th className="p-1.5 text-left font-medium">Owner</th>
+                <th className="p-1.5 text-left font-medium">Date</th>
+                <th className="p-1.5 text-left font-medium">Type</th>
+                <th className="p-1.5 text-right font-medium">Shares</th>
+                <th className="p-1.5 text-right font-medium">Price</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.insider.slice(0, 10).map((tx, i) => (
+                <tr key={i} className="hairline-t">
+                  <td className="p-1.5 text-foreground">{tx.owner}</td>
+                  <td className="mono p-1.5 text-muted-foreground">{tx.date}</td>
+                  <td
+                    className={`mono p-1.5 font-semibold ${tx.ad === "A" ? "text-up" : "text-down"}`}
+                  >
+                    {tx.ad === "A" ? "Buy" : "Sell"}
+                  </td>
+                  <td className="mono p-1.5 text-right">
+                    {tx.shares != null ? fmtNum(tx.shares, 0) : "—"}
+                  </td>
+                  <td className="mono p-1.5 text-right">
+                    {tx.price != null ? fmtNum(tx.price) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-2 text-[10px] text-muted-foreground italic">
+            Informational only, not investment advice — sourced from public SEC filings.
+          </p>
+        </div>
+      )}
+
+      {data.exhibit21.length > 0 && (
+        <div className="hairline-t p-4">
+          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Subsidiaries (10-K EX-21)
+          </div>
+          <div className="columns-1 gap-4 text-[11px] text-muted-foreground sm:columns-2 md:columns-3">
+            {data.exhibit21.map((s, i) => (
+              <div key={i} className="break-inside-avoid py-0.5">
+                {s.name} <span className="text-muted-foreground/60">— {s.jurisdiction}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FactRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between border-b border-dashed border-hairline py-1 last:border-0">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="mono font-medium text-foreground">{value}</span>
+    </div>
+  );
+}

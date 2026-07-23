@@ -1,0 +1,78 @@
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { AppShell } from "@/components/app-shell";
+import { NewsFeed } from "@/components/news-feed";
+import { useAlerts } from "@/hooks/use-news";
+import { fmtPct } from "@/lib/format";
+
+export const Route = createFileRoute("/news")({
+  head: () => ({
+    meta: [
+      { title: "News & Alerts · Z Terminal" },
+      {
+        name: "description",
+        content: "Market headlines and price-move alerts across the universe.",
+      },
+      { property: "og:title", content: "News & Alerts · Z Terminal" },
+      {
+        property: "og:description",
+        content: "Wire headlines, SEC filings, and price-move alerts.",
+      },
+    ],
+  }),
+  component: NewsPage,
+});
+
+function NewsPage() {
+  const { data: alerts } = useAlerts();
+
+  return (
+    <AppShell aiContext="News & Alerts">
+      <div className="mb-5">
+        <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
+          News & Alerts
+        </div>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight">Market intelligence</h1>
+        <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+          Wire headlines + SEC filings, tagged to your universe · price-move alerts alongside
+        </p>
+      </div>
+      <div className="grid grid-cols-12 gap-4">
+        <div className="col-span-12 xl:col-span-9">
+          <NewsFeed />
+        </div>
+        <aside className="col-span-12 xl:col-span-3 rounded-lg border border-hairline bg-card">
+          <div className="hairline-b px-4 py-3">
+            <h2 className="text-[13px] font-semibold text-foreground">Price-Move Alerts</h2>
+          </div>
+          <ul className="divide-y divide-[color:var(--color-hairline)]">
+            {(alerts ?? []).map((a) => {
+              const up = a.chg >= 0;
+              return (
+                <li key={a.t}>
+                  <Link
+                    to="/company/$symbol"
+                    params={{ symbol: a.t }}
+                    className="flex items-center justify-between gap-2 px-4 py-2 hover:bg-surface"
+                  >
+                    <div className="min-w-0">
+                      <div className="mono text-[11.5px] font-semibold text-foreground">{a.t}</div>
+                      <div className="truncate text-[10px] text-muted-foreground">{a.n}</div>
+                    </div>
+                    <span className={`mono shrink-0 text-[11px] ${up ? "text-up" : "text-down"}`}>
+                      {fmtPct(a.chg)}
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+            {(alerts ?? []).length === 0 && (
+              <li className="px-4 py-6 text-center text-[11px] text-muted-foreground">
+                No active alerts.
+              </li>
+            )}
+          </ul>
+        </aside>
+      </div>
+    </AppShell>
+  );
+}

@@ -1,8 +1,14 @@
 .venv/
 node_modules/
 dist/
+dist-ssr/
 build/
 coverage/
+.tanstack/
+.output/
+.vinxi/
+.nitro/
+.wrangler/
 __pycache__/
 *.py[cod]
 .pytest_cache/
