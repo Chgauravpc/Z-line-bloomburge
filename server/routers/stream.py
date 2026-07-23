@@ -41,6 +41,16 @@ async def ws_quotes(websocket: WebSocket):
         CLIENTS.discard(websocket)
 
 
+SEND_TIMEOUT_SEC = 1.0
+
+
+async def _send_or_drop(ws: WebSocket, payload: dict) -> None:
+    try:
+        await asyncio.wait_for(ws.send_json(payload), timeout=SEND_TIMEOUT_SEC)
+    except Exception:
+        CLIENTS.discard(ws)
+
+
 async def broadcast_loop():
     interval = config.STREAM_PUSH_MS / 1000.0
     while True:
@@ -58,8 +68,4 @@ async def broadcast_loop():
         if not payload["d"]:
             continue
 
-        for ws in list(CLIENTS):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                CLIENTS.discard(ws)
+        await asyncio.gather(*(_send_or_drop(ws, payload) for ws in list(CLIENTS)))
