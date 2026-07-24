@@ -7,12 +7,16 @@ Its revenue lines still come from the caller.
 """
 
 from openpyxl import Workbook
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment
 
 from server.modeling import schema
 from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
 )
-from server.modeling.builder import FMT, SECTION_FONT, SUB_FONT, TOTAL_FONT
+from server.modeling.builder import (
+    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER, TOTAL_FONT,
+)
 
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
               "Every other cell is a live Excel formula -- change an assumption and the "
@@ -290,10 +294,241 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
     sheet.blank()
 
 
+# --- comps ------------------------------------------------------------------------------
+
+# Column geometry for the comps table. Inputs (the sourced literals) and the formula columns
+# that stand between and after them. 1 = company label.
+_MC, _CASH, _DEBT, _NETD, _EV, _REV, _OPI, _DA, _EBITDA, _NI = range(2, 12)
+_EVREV, _EVEBITDA, _EVEBIT, _PE = range(12, 16)
+
+# (column, driver key, header, is_market): the literal inputs, each carrying a source note.
+_COMPS_INPUTS = [
+    (_MC, "mktCap", "Mkt Cap", True),
+    (_CASH, "cash", "Cash", False),
+    (_DEBT, "debt", "Debt", False),
+    (_REV, "revenue", "Revenue", False),
+    (_OPI, "operatingIncome", "Op Inc (EBIT)", False),
+    (_DA, "da", "D&A", False),
+    (_NI, "netIncome", "Net Income", False),
+]
+_COMPS_HEADERS = ["Company", "Mkt Cap", "Cash", "Debt", "Net Debt", "EV", "Revenue",
+                  "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
+                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E"]
+_MULT_COLS = [(_EVREV, "EV/Rev"), (_EVEBITDA, "EV/EBITDA"), (_EVEBIT, "EV/EBIT"), (_PE, "P/E")]
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | None:
+    """The cell comment that makes a driver traceable to its source line."""
+    if is_market:
+        return f"Market data (yfinance){', as of ' + as_of if as_of else ''}."
+    if not src:
+        return None
+    parts = [f"Source: {src.get('form') or 'SEC filing'}"]
+    if src.get("fy"):
+        parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
+    if src.get("tag"):
+        parts.append(f"XBRL {src['tag']}")
+    if src.get("accn"):
+        parts.append(f"accession {src['accn']}")
+    return " · ".join(parts)
+
+
+def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
+    """A cross-sectional comps table: peers as rows, trading multiples as columns. The only
+    literals are the sourced actuals (market cap, revenue, op income, D&A, cash, debt, net
+    income); net debt, EV, EBITDA, every multiple, the medians and the implied value are Excel
+    formulas. A missing driver renders n/m rather than a guess."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    companies = spec.get("companies") or []
+    target = str(spec.get("target") or "").upper()
+    units = spec.get("units") or ""
+
+    ws.cell(1, LABEL_COL, f"Comparable Company Analysis -- {target}").font = TITLE_FONT
+    if units:
+        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+
+    head_row = 5
+    for i, h in enumerate(_COMPS_HEADERS, start=1):
+        cell = ws.cell(head_row, i, h)
+        cell.font = HEAD_FONT
+        cell.fill = HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i == 1 else "right")
+
+    first = head_row + 1
+    row = first
+    target_row = None
+    for c in companies:
+        tkr = str(c.get("ticker") or "").upper()
+        name = str(c.get("name") or "")
+        label = ws.cell(row, LABEL_COL, f"{tkr} -- {name}".rstrip(" -"))
+        if tkr == target:
+            target_row = row
+            label.font = TOTAL_FONT
+        src = c.get("sources") or {}
+        have = {}
+        for ci, key, _h, is_mkt in _COMPS_INPUTS:
+            v = c.get(key)
+            have[key] = _is_num(v)
+            if have[key]:
+                cell = ws.cell(row, ci, v)
+                cell.number_format = MONEY
+                note = _source_note(key, is_mkt, src.get(key), c.get("asOf"))
+                if note:
+                    cell.comment = Comment(note, "ZLCG")
+
+        ev_ok = have["mktCap"] and have["cash"] and have["debt"]
+        ebitda_ok = have["operatingIncome"] and have["da"]
+        pe_ok = have["mktCap"] and have["netIncome"] and _is_num(c.get("netIncome")) \
+            and c.get("netIncome") > 0
+
+        if have["cash"] and have["debt"]:
+            ws.cell(row, _NETD, f"={col(_DEBT)}{row}-{col(_CASH)}{row}").number_format = MONEY
+        if ev_ok:
+            ws.cell(row, _EV, f"={col(_MC)}{row}+{col(_NETD)}{row}").number_format = MONEY
+        if ebitda_ok:
+            ws.cell(row, _EBITDA, f"={col(_OPI)}{row}+{col(_DA)}{row}").number_format = MONEY
+
+        _mult(ws, row, _EVREV, ev_ok and have["revenue"], f"={col(_EV)}{row}/{col(_REV)}{row}")
+        _mult(ws, row, _EVEBITDA, ev_ok and ebitda_ok, f"={col(_EV)}{row}/{col(_EBITDA)}{row}")
+        _mult(ws, row, _EVEBIT, ev_ok and have["operatingIncome"],
+              f"={col(_EV)}{row}/{col(_OPI)}{row}")
+        _mult(ws, row, _PE, pe_ok, f"={col(_MC)}{row}/{col(_NI)}{row}")
+        row += 1
+
+    last = row - 1
+    median_row, mean_row = row + 1, row + 2
+    ws.cell(median_row, LABEL_COL, "Median").font = TOTAL_FONT
+    ws.cell(mean_row, LABEL_COL, "Mean").font = TOTAL_FONT
+    for mc, _h in _MULT_COLS:
+        rng = f"{col(mc)}{first}:{col(mc)}{last}"
+        for r, fn in ((median_row, "MEDIAN"), (mean_row, "AVERAGE")):
+            cell = ws.cell(r, mc, f"={fn}({rng})")
+            cell.number_format = FMT["x"]
+            cell.font = TOTAL_FONT
+            if r == median_row:
+                cell.border = TOP_BORDER
+
+    tgt = next((c for c in companies if str(c.get("ticker") or "").upper() == target), None)
+    if target_row and tgt:
+        _comps_implied(ws, tgt, target_row, median_row, mean_row)
+
+    _comps_sources_sheet(wb, companies)
+    ws.cell(ws.max_row + 2, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    finish(wb)
+    # Comps has more than the default 14 metric columns; widen them to fit the headers.
+    for i in range(FIRST_DATA_COL, _PE + 1):
+        ws.column_dimensions[col(i)].width = 13
+    return wb
+
+
+def _mult(ws, row: int, ci: int, ok: bool, formula: str) -> None:
+    """A multiple cell: the formula when its inputs exist, else the text n/m (which MEDIAN and
+    AVERAGE ignore, so a missing peer never distorts the stats)."""
+    if ok:
+        cell = ws.cell(row, ci, formula)
+        cell.number_format = FMT["x"]
+    else:
+        cell = ws.cell(row, ci, "n/m")
+        cell.alignment = Alignment(horizontal="right")
+
+
+def _comps_implied(ws, tgt: dict, target_row: int, median_row: int, mean_row: int) -> None:
+    r = mean_row + 2
+    ws.cell(r, LABEL_COL, "IMPLIED VALUATION (target)").font = SECTION_FONT
+    r += 1
+
+    shares = tgt.get("shares")
+    shares_row = None
+    if _is_num(shares) and shares > 0:
+        ws.cell(r, LABEL_COL, "Target shares (mm)")
+        sc = ws.cell(r, FIRST_DATA_COL, shares)
+        sc.number_format = FMT["num"]
+        shares_row = r
+        r += 1
+
+    b = col(FIRST_DATA_COL)
+    tgt_ebitda_ok = _is_num(tgt.get("operatingIncome")) and _is_num(tgt.get("da"))
+    methods = [
+        ("EV/EBITDA", _EVEBITDA, _EBITDA, tgt_ebitda_ok),
+        ("EV/Revenue", _EVREV, _REV, _is_num(tgt.get("revenue"))),
+    ]
+    for label, mult_col, metric_col, ok in methods:
+        if not ok:
+            continue
+        ev_r = r
+        ws.cell(ev_r, LABEL_COL, f"Implied EV -- {label} (median x target metric)")
+        ws.cell(ev_r, FIRST_DATA_COL,
+                f"={col(mult_col)}{median_row}*{col(metric_col)}{target_row}").number_format = MONEY
+        ws.cell(ev_r + 1, LABEL_COL, "  less net debt -> implied equity")
+        ws.cell(ev_r + 1, FIRST_DATA_COL,
+                f"={b}{ev_r}-{col(_NETD)}{target_row}").number_format = MONEY
+        r = ev_r + 2
+        if shares_row:
+            cell = ws.cell(r, LABEL_COL, "  implied value / share")
+            cell.font = TOTAL_FONT
+            vc = ws.cell(r, FIRST_DATA_COL, f"={b}{ev_r + 1}/{b}{shares_row}")
+            vc.number_format = "#,##0.00"
+            vc.font = TOTAL_FONT
+            r += 1
+        r += 1
+
+
+def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
+    ws = wb.create_sheet("Sources")
+    headers = ["Company", "Driver", "Value", "Source / XBRL tag", "Form",
+               "Fiscal period", "Accession", "EDGAR"]
+    for i, h in enumerate(headers, start=1):
+        cell = ws.cell(1, i, h)
+        cell.font = HEAD_FONT
+        cell.fill = HEAD_FILL
+    r = 2
+    for c in companies:
+        tkr = str(c.get("ticker") or "").upper()
+        src = c.get("sources") or {}
+        for _ci, key, header, is_mkt in _COMPS_INPUTS:
+            v = c.get(key)
+            if not _is_num(v):
+                continue
+            if is_mkt:
+                source, form, period, accn, url = "market data (yfinance)", "", \
+                    (f"as of {c.get('asOf')}" if c.get("asOf") else ""), "", ""
+            else:
+                s = src.get(key) or {}
+                source = s.get("tag") or "SEC filing"
+                form = s.get("form") or ""
+                period = f"FY{s.get('fy')}{' ' + s['fp'] if s.get('fp') else ''}" \
+                    if s.get("fy") else ""
+                accn = s.get("accn") or ""
+                url = s.get("url") or ""
+            ws.cell(r, 1, tkr)
+            ws.cell(r, 2, header)
+            ws.cell(r, 3, v).number_format = MONEY
+            ws.cell(r, 4, source)
+            ws.cell(r, 5, form)
+            ws.cell(r, 6, period)
+            ws.cell(r, 7, accn)
+            if url:
+                link = ws.cell(r, 8, "filing")
+                link.hyperlink = url
+                link.style = "Hyperlink"
+            r += 1
+    ws.column_dimensions["A"].width = 12
+    for cidx in "BCDEFG":
+        ws.column_dimensions[cidx].width = 20
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
     "cash_flow": build_statement,
     "dcf": build_dcf,
     "three_statement": build_three_statement,
+    "comps": build_comps,
 }

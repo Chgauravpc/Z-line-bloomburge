@@ -190,6 +190,124 @@ def _build_model(session: Session, spec) -> str:
     })
 
 
+_COMPS_DRIVERS = ("mktCap", "revenue", "operatingIncome", "da", "cash", "debt", "netIncome")
+
+
+def _suggest_peers(ticker: str) -> str:
+    """Same-sector names ranked by market-cap proximity, for the user to confirm/edit."""
+    t = (ticker or "").upper().strip()
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    if not meta:
+        return (f"'{t}' is not in the terminal's universe -- ask the user for the peer tickers "
+                "directly, then call build_comps.")
+    sector = meta[1]
+    funds = cache.get("fundamentals") or {}
+    tmc = (funds.get(t) or {}).get("mc")
+    peers = []
+    for _r, sym, name, s in UNIVERSE:
+        if s != sector or sym == t:
+            continue
+        mc = (funds.get(sym) or {}).get("mc")
+        if mc is None:
+            continue
+        peers.append((sym, name, mc))
+    peers.sort(key=(lambda p: abs(p[2] - tmc)) if tmc is not None else (lambda p: -p[2]))
+    return str({
+        "target": {"ticker": t, "name": meta[0], "sector": sector, "marketCapB": tmc},
+        "suggestedPeers": [{"ticker": s, "name": n, "marketCapB": mc} for s, n, mc in peers[:8]],
+        "note": ("Same-sector names ranked by market-cap proximity. Show these to the user and "
+                 "let them add or drop names before building. Then call build_comps with the "
+                 "final target and ticker list."),
+    })
+
+
+def _comps_record(sym: str, facts: dict, mc_b, *, is_target: bool) -> dict:
+    """One company row for the comps spec. SEC figures are absolute USD -> millions; market cap
+    is billions -> millions; shares -> millions. Sources carry through for traceability."""
+    meta = _UNIVERSE_BY_TICKER.get(sym)
+    src = facts.get("sources") or {}
+
+    def mm(x):
+        return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+    return {
+        "ticker": sym,
+        "name": meta[0] if meta else sym,
+        "isTarget": is_target,
+        "mktCap": round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None,
+        "cash": mm(facts.get("cash")),
+        "debt": mm(facts.get("totalDebt")),
+        "revenue": mm(facts.get("revAnnual")),
+        "operatingIncome": mm(facts.get("operatingIncome")),
+        "da": mm(facts.get("da")),
+        "netIncome": mm(facts.get("netIncomeAnnual")),
+        "shares": mm(facts.get("shares")),
+        "asOf": facts.get("asOf"),
+        "sources": {k: v for k, v in {
+            "cash": src.get("cash"),
+            "debt": src.get("totalDebt"),
+            "revenue": src.get("revAnnual") or src.get("rev"),
+            "operatingIncome": src.get("operatingIncome"),
+            "da": src.get("da"),
+            "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
+        }.items() if v},
+    }
+
+
+def _build_comps(session: Session, target, tickers) -> str:
+    t = (target or "").upper().strip()
+    if not t:
+        return "error: a target ticker is required"
+    if isinstance(tickers, str):
+        tickers = tickers.replace(",", " ").split()
+    syms = [t] + [x.upper().strip() for x in (tickers or []) if x and x.strip().upper() != t]
+    syms = list(dict.fromkeys(syms))  # de-dupe, keep order, target first
+    if len(syms) < 2:
+        return ("error: comps needs the target plus at least one peer -- call suggest_peers "
+                "first, or ask the user for peers.")
+
+    funds = cache.get("fundamentals") or {}
+    facts_all = cache.get("sec:facts") or {}
+    companies = []
+    for sym in syms:
+        facts = (facts_all.get(sym)
+                 or sec_client.memoized("sec:facts", sym, sec_client.fetch_company_facts) or {})
+        mc_b = (funds.get(sym) or {}).get("mc")
+        companies.append(_comps_record(sym, facts, mc_b, is_target=(sym == t)))
+
+    spec = {"model_type": "comps", "target": t,
+            "units": "USD millions (shares in millions)", "companies": companies}
+    try:
+        data, _summary = modeling.build(spec)
+    except modeling.SpecIncomplete as exc:
+        return "cannot build comps yet: " + "; ".join(exc.problems)
+    except Exception as exc:
+        log.warning("comps build failed: %s", exc, exc_info=True)
+        return f"error building the comps workbook: {exc}"
+
+    filename = modeling.filename_for(spec, "comps")
+    token = store.workbooks.put({"filename": filename, "data": data})
+    session.download = {"token": token, "filename": filename,
+                        "url": f"/api/model/download/{token}"}
+
+    missing = {c["ticker"]: [k for k in _COMPS_DRIVERS
+                             if not isinstance(c.get(k), (int, float))]
+               for c in companies}
+    missing = {k: v for k, v in missing.items() if v}
+    log.info("built comps for %s (%d peers, %d bytes)", t, len(companies) - 1, len(data))
+    return str({
+        "status": "comps workbook built and ready to download",
+        "target": t,
+        "peers": [c["ticker"] for c in companies if not c["isTarget"]],
+        "multiples": ["EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E"],
+        "driversMissingShownAsNM": missing,
+        "note": ("Every multiple is a live Excel formula; the Sources sheet and per-cell notes "
+                 "trace each figure to its filing. Tell the user which drivers are n/m and why "
+                 "-- e.g. banks do not report EBITDA components cleanly, so their EV/EBITDA and "
+                 "EV/EBIT show n/m. Never state a computed multiple value yourself."),
+    })
+
+
 def _spec_doc() -> str:
     lines = []
     for key, m in schema.MODEL_TYPES.items():
@@ -267,6 +385,51 @@ TOOL_SCHEMAS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "suggest_peers",
+            "description": (
+                "Suggest a comparable-company peer set for a ticker: same GICS sector, ranked "
+                "by market-cap proximity. Call this first when the user wants comps but has not "
+                "named peers. Show the suggestions and let them add or drop names before you "
+                "call build_comps."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "The target ticker, e.g. AAPL"},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "build_comps",
+            "description": (
+                "Build a comparable-company analysis (IB comps) workbook: EV/Revenue, "
+                "EV/EBITDA, EV/EBIT and P/E across the peer set, with median and mean, and an "
+                "implied valuation for the target. You supply ONLY the target and the ticker "
+                "list -- the engine pulls every figure from SEC filings and market data itself "
+                "and writes every multiple as a live Excel formula. Do NOT pass any numbers or "
+                "multiples. A driver a company does not report shows as n/m."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "Ticker being valued, e.g. AAPL"},
+                    "tickers": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Peer tickers (the target is added automatically).",
+                    },
+                },
+                "required": ["target", "tickers"],
+            },
+        },
+    },
 ]
 
 
@@ -275,6 +438,8 @@ def _tools(session: Session) -> dict:
         "get_sec_financials": _get_sec_financials,
         "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
         "build_model": lambda spec=None, **_: _build_model(session, spec),
+        "suggest_peers": lambda ticker=None, **_: _suggest_peers(ticker),
+        "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target, tickers),
     }
 
 

@@ -210,8 +210,25 @@ THREE_STATEMENT = ModelType(
           "off the cash flow and income statements rather than by supplied figures."),
 )
 
+# Comparable company analysis. Unlike the statements this is cross-sectional -- rows are peer
+# companies, columns are trading multiples -- so it carries no sections/periods/assumptions and
+# is laid out by its own builder (templates.build_comps) rather than write_statement. Its spec
+# is assembled server-side from SEC facts + the fundamentals cache, never by the copilot, so the
+# same "no invented figures" guarantee holds: the only literals are sourced actuals and market
+# cap; EV, EBITDA, every multiple, the medians and the implied value are Excel formulas.
+COMPS = ModelType(
+    key="comps",
+    title="Comparable Company Analysis",
+    sheet="Comps",
+    supports_forecast=False,
+    note=("Trading multiples across a peer set. Market cap is live market data; revenue, "
+          "operating income, D&A, debt and cash are as-filed SEC figures. Every multiple is a "
+          "live Excel formula over them, and the Sources sheet traces each figure to its "
+          "filing. A blank driver shows as n/m rather than a guessed number."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
-    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT)
+    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS)
 }
 
 
@@ -296,6 +313,24 @@ def _section_problems(sec: Section, rows: list) -> list[str]:
     return problems
 
 
+def _validate_comps(spec: dict, model: ModelType) -> tuple[ModelType, list[str]]:
+    """A comps spec needs a target ticker and a non-empty list of company records, each with a
+    ticker. Numeric drivers are deliberately optional -- a missing one renders as n/m in the
+    workbook, never a fabricated figure."""
+    problems: list[str] = []
+    if not str(spec.get("target") or "").strip():
+        problems.append("target (the ticker being valued)")
+    companies = spec.get("companies")
+    if not isinstance(companies, list) or not companies:
+        problems.append("companies (a non-empty list of peer records)")
+    else:
+        for i, c in enumerate(companies):
+            if not isinstance(c, dict) or not str(c.get("ticker") or "").strip():
+                problems.append(f"a ticker for every company record (entry {i} has none)")
+                break
+    return model, problems
+
+
 def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     """Check a spec against its model type. Returns (model, problems).
 
@@ -306,6 +341,11 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     model = get(spec.get("model_type", ""))
     if model is None:
         return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
+
+    # Comps is cross-sectional and assembled server-side, so it skips the statement shape
+    # checks below (periods, sections, assumptions) and validates its own peer-record shape.
+    if model.key == "comps":
+        return _validate_comps(spec, model)
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
