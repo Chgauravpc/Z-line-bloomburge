@@ -28,10 +28,10 @@ export const Route = createFileRoute("/model")({
 const MAX_TURNS = 10;
 
 const SUGGESTIONS = [
+  "Build a comps table for NSC against its rail peers.",
+  "Run comparable companies for AAPL — suggest the peer set first.",
   "Build a DCF for NSC using its SEC financials — ask me for the assumptions.",
-  "Turn the file I just attached into an income statement with a 5-year forecast.",
-  "Build a balance sheet from these figures and prove it balances.",
-  "Build a linked three-statement model — I'll give you the line items.",
+  "Build a DCF for AAPL — I'll give you the assumptions.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
@@ -143,7 +143,7 @@ function ModelPage() {
             Formula-driven Excel models
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            Income statement · balance sheet · cash flow · three-statement · DCF
+            Comparable companies (comps) · DCF valuation
           </p>
         </div>
 
@@ -151,11 +151,12 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Every derived cell is written as a live Excel formula over the figures you supply —
-              subtotals, EBIT, free cash flow, discount factors, enterprise value. The copilot never
-              writes a computed number and never invents one:{" "}
-              <span className="text-foreground">anything it does not have, it asks you for</span>.
-              Line items keep your own labels.
+              Two auditable outputs: an <span className="text-foreground">IB comps table</span> and
+              a <span className="text-foreground">DCF</span>. Every derived cell — EV, EBITDA, each
+              multiple, discount factors, enterprise value — is a live Excel formula over sourced
+              figures, and each comps driver traces to its SEC filing on a Sources sheet. The
+              copilot never writes a computed number and never invents one. For live prices, news,
+              or general market questions, use the AI Console (⌘/Ctrl-J).
             </p>
           </div>
         </section>

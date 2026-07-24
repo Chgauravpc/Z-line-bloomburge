@@ -1,8 +1,13 @@
 # Modeling Copilot
 
 A second copilot, separate from the AI console. That one answers questions about live data;
-this one collects figures and hands back a downloadable Excel workbook — income statement,
-balance sheet, cash flow, a linked three-statement model, or a DCF.
+this one collects figures and hands back a downloadable Excel workbook.
+
+**v1 scope is locked to two outputs: an IB comparable-company analysis (comps) and a DCF
+valuation.** General market/finance questions are out of scope here and are redirected to the
+terminal AI console (⌘/Ctrl-J), which has the live-data tools. The statement builders
+(income statement, balance sheet, cash flow, three-statement) remain in the engine and its
+tests but are **not advertised to the agent** — see §3.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -105,11 +110,41 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
 | `three_statement` | all of the above | Three linked sheets — see §4 |
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
+| `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
 exit multiple sits beside it as a cross-check — the two are never averaged into a number
 neither method produced.
+
+**Scope lock.** Only `comps` (via `build_comps`) and `dcf` (via `build_model`) are offered to
+the agent in v1: `_spec_doc()` advertises `dcf` alone, and the system prompt names comps + DCF
+as the whole job. `income_statement`, `balance_sheet`, `cash_flow` and `three_statement` stay
+in `schema.MODEL_TYPES` and keep their tests, so the engine is unchanged — they are simply not
+reachable from the copilot. Re-advertising them is a one-line change to `_spec_doc()`.
+
+### 3a. Comparable-company analysis (comps)
+
+Comps is cross-sectional — peers are rows, trading multiples are columns — so it bypasses the
+statement layout and has its own builder (`templates.build_comps`) and validation branch.
+
+- **The agent supplies only tickers.** `suggest_peers(ticker)` returns same-sector names ranked
+  by market-cap proximity for the user to edit; `build_comps(target, tickers)` then assembles
+  every figure **server-side** from `sec:facts` + the `fundamentals` cache. The model never
+  handles a number, so the no-invented-figures guarantee holds by construction here too.
+- **Only the sourced actuals are literals.** Market cap, cash, debt, revenue, operating income,
+  D&A and net income are written as values; `NetDebt = Debt − Cash`, `EV = MktCap + NetDebt`,
+  `EBITDA = OpInc + D&A`, every multiple (`EV/Rev`, `EV/EBITDA`, `EV/EBIT`, `P/E`), the median
+  and mean rows, and the target's implied valuation are Excel **formulas**.
+- **A missing driver is `n/m`,** not a guess — the text is written into the multiple cell, and
+  `MEDIAN`/`AVERAGE` ignore it, so one gap never distorts the peer stats. Banks (no clean EBITDA
+  components) are the motivating case.
+- **Traceability.** A **Sources** sheet maps each driver → XBRL tag, form, fiscal period,
+  accession and EDGAR link, and each driver cell on the main sheet carries the same as an Excel
+  comment. Market cap is labelled market data; the rest trace to a filing line.
+- **Units.** `fundamentals.mc` is in billions and `sec:facts` are absolute USD; the router
+  normalises both to USD millions (shares in millions) so the implied per-share value comes out
+  in dollars.
 
 ## 4. Statements are linked by role, not by label
 

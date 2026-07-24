@@ -312,8 +312,21 @@ def test_tool_schema_descriptions_forbid_supplying_derived_values():
                  if t["function"]["name"] == "build_model")
     desc = build["function"]["description"]
     assert "never a subtotal" in desc
-    for key in ("income_statement", "balance_sheet", "cash_flow", "dcf", "three_statement"):
-        assert key in desc
+    # v1 scope lock: build_model advertises DCF only; the statement types stay in the engine
+    # (and its tests) but are not offered to the agent.
+    assert "dcf" in desc
+    for key in ("income_statement", "balance_sheet", "cash_flow", "three_statement"):
+        assert key not in desc
+
+
+def test_comps_tools_are_scoped_and_numberless():
+    names = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert {"suggest_peers", "build_comps"} <= names
+    comps = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_comps")
+    desc = comps["function"]["description"].lower()
+    # The agent passes only tickers; it must not pass figures or multiples.
+    assert "only the target" in desc and "do not pass any numbers" in desc
 
 
 def test_system_prompt_forbids_inventing_and_renaming():
