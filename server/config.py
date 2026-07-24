@@ -1517,22 +1517,58 @@ UNIVERSE = [
 
 TICKERS = [row[1] for row in UNIVERSE]
 
+# Every symbol below was smoke-tested against yfinance and returns a live quote (see the
+# no-fabricated-data rule). Bad/delisted symbols are skipped by the /api/world router rather
+# than shown blank, but we keep the lists clean so the World tab fills honestly.
 WORLD_INDICES = [
-    ('S&P 500', '^GSPC'), ('Dow Jones', '^DJI'), ('Nasdaq Comp', '^IXIC'), ('Russell 2000', '^RUT'),
-    ('VIX', '^VIX'), ('FTSE 100', '^FTSE'), ('DAX', '^GDAXI'), ('CAC 40', '^FCHI'),
-    ('Nikkei 225', '^N225'), ('Hang Seng', '^HSI'), ('Shanghai Comp', '000001.SS'), ('ASX 200', '^AXJO'),
+    ('S&P 500', '^GSPC'), ('Dow Jones', '^DJI'), ('Nasdaq Comp', '^IXIC'),
+    ('Nasdaq 100', '^NDX'), ('S&P 400 Mid', '^MID'), ('Russell 2000', '^RUT'),
+    ('NYSE Comp', '^NYA'), ('VIX', '^VIX'), ('FTSE 100', '^FTSE'), ('DAX', '^GDAXI'),
+    ('CAC 40', '^FCHI'), ('Euro Stoxx 50', '^STOXX50E'), ('STOXX 600', '^STOXX'),
+    ('IBEX 35', '^IBEX'), ('SMI', '^SSMI'), ('AEX', '^AEX'), ('FTSE MIB', 'FTSEMIB.MI'),
+    ('Nikkei 225', '^N225'), ('Hang Seng', '^HSI'), ('Shanghai Comp', '000001.SS'),
+    ('ASX 200', '^AXJO'), ('KOSPI', '^KS11'), ('Taiwan Weighted', '^TWII'),
+    ('Sensex', '^BSESN'), ('Nifty 50', '^NSEI'), ('Jakarta Comp', '^JKSE'),
+    ('KLCI', '^KLSE'), ('Straits Times', '^STI'), ('NZX 50', '^NZ50'),
+    ('TSX Comp', '^GSPTSE'), ('Bovespa', '^BVSP'), ('IPC Mexico', '^MXX'),
+    ('TA-125', '^TA125.TA'), ('Tadawul', '^TASI.SR'),
 ]
 WORLD_FX = [
-    ('EUR/USD', 'EURUSD=X'), ('GBP/USD', 'GBPUSD=X'), ('USD/JPY', 'USDJPY=X'), ('USD/CHF', 'USDCHF=X'),
-    ('AUD/USD', 'AUDUSD=X'), ('USD/CAD', 'USDCAD=X'), ('USD/CNH', 'USDCNH=X'), ('NZD/USD', 'NZDUSD=X'),
+    ('EUR/USD', 'EURUSD=X'), ('GBP/USD', 'GBPUSD=X'), ('USD/JPY', 'USDJPY=X'),
+    ('USD/CHF', 'USDCHF=X'), ('AUD/USD', 'AUDUSD=X'), ('USD/CAD', 'USDCAD=X'),
+    ('USD/CNH', 'USDCNH=X'), ('NZD/USD', 'NZDUSD=X'), ('EUR/GBP', 'EURGBP=X'),
+    ('EUR/JPY', 'EURJPY=X'), ('GBP/JPY', 'GBPJPY=X'), ('EUR/CHF', 'EURCHF=X'),
+    ('AUD/JPY', 'AUDJPY=X'), ('CAD/JPY', 'CADJPY=X'), ('CHF/JPY', 'CHFJPY=X'),
+    ('NZD/JPY', 'NZDJPY=X'), ('EUR/AUD', 'EURAUD=X'), ('GBP/AUD', 'GBPAUD=X'),
+    ('USD/HKD', 'USDHKD=X'), ('USD/SGD', 'USDSGD=X'), ('USD/INR', 'USDINR=X'),
+    ('USD/MXN', 'USDMXN=X'), ('USD/BRL', 'USDBRL=X'), ('USD/ZAR', 'USDZAR=X'),
+    ('USD/TRY', 'USDTRY=X'), ('USD/SEK', 'USDSEK=X'), ('USD/NOK', 'USDNOK=X'),
+    ('USD/DKK', 'USDDKK=X'), ('USD/PLN', 'USDPLN=X'), ('USD/KRW', 'USDKRW=X'),
+    ('USD/THB', 'USDTHB=X'), ('USD/TWD', 'USDTWD=X'), ('USD/CNY', 'USDCNY=X'),
+    ('Dollar Index', 'DX-Y.NYB'),
 ]
 WORLD_COMMODITIES = [
-    ('WTI Crude', 'CL=F'), ('Brent Crude', 'BZ=F'), ('Gold', 'GC=F'),
-    ('Silver', 'SI=F'), ('Nat Gas', 'NG=F'), ('Copper', 'HG=F'),
+    ('WTI Crude', 'CL=F'), ('Brent Crude', 'BZ=F'), ('RBOB Gasoline', 'RB=F'),
+    ('Heating Oil', 'HO=F'), ('Nat Gas', 'NG=F'), ('Gold', 'GC=F'), ('Silver', 'SI=F'),
+    ('Platinum', 'PL=F'), ('Palladium', 'PA=F'), ('Copper', 'HG=F'), ('Corn', 'ZC=F'),
+    ('Wheat', 'ZW=F'), ('Soybeans', 'ZS=F'), ('Soybean Oil', 'ZL=F'),
+    ('Soybean Meal', 'ZM=F'), ('Oats', 'ZO=F'), ('Rough Rice', 'ZR=F'), ('Coffee', 'KC=F'),
+    ('Cocoa', 'CC=F'), ('Sugar', 'SB=F'), ('Cotton', 'CT=F'), ('Orange Juice', 'OJ=F'),
+    ('Live Cattle', 'LE=F'), ('Feeder Cattle', 'GF=F'), ('Lean Hogs', 'HE=F'),
 ]
 WORLD_CRYPTO = [
     ('BTC-USD', 'BTC-USD'), ('ETH-USD', 'ETH-USD'), ('SOL-USD', 'SOL-USD'),
     ('XRP-USD', 'XRP-USD'), ('DOGE-USD', 'DOGE-USD'), ('BNB-USD', 'BNB-USD'),
+    ('ADA-USD', 'ADA-USD'), ('TRX-USD', 'TRX-USD'), ('LINK-USD', 'LINK-USD'),
+    ('DOT-USD', 'DOT-USD'), ('AVAX-USD', 'AVAX-USD'), ('LTC-USD', 'LTC-USD'),
+    ('BCH-USD', 'BCH-USD'), ('XLM-USD', 'XLM-USD'), ('ATOM-USD', 'ATOM-USD'),
+    ('ETC-USD', 'ETC-USD'), ('FIL-USD', 'FIL-USD'), ('ARB-USD', 'ARB-USD'),
+    ('OP-USD', 'OP-USD'), ('NEAR-USD', 'NEAR-USD'), ('ICP-USD', 'ICP-USD'),
+    ('HBAR-USD', 'HBAR-USD'), ('VET-USD', 'VET-USD'), ('ALGO-USD', 'ALGO-USD'),
+    ('AAVE-USD', 'AAVE-USD'), ('MKR-USD', 'MKR-USD'), ('SUI-USD', 'SUI20947-USD'),
+    ('TON-USD', 'TON11419-USD'), ('USDT-USD', 'USDT-USD'), ('USDC-USD', 'USDC-USD'),
+    ('CRO-USD', 'CRO-USD'), ('XMR-USD', 'XMR-USD'), ('INJ-USD', 'INJ-USD'),
+    ('EGLD-USD', 'EGLD-USD'),
 ]
 
 YIELD_YF_TICKERS = {'3M': '^IRX', '5Y': '^FVX', '10Y': '^TNX', '30Y': '^TYX'}

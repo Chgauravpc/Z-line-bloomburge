@@ -21,7 +21,14 @@ export const Route = createFileRoute("/heatmap")({
   component: HeatmapPage,
 });
 
-const MAX_TILES = 100;
+const MAX_TILES = 50;
+
+// A tile's color runs from a visible floor tint up to a near-solid peak. Without the floor a
+// day where one name is up +8% and the rest up ~0.3% renders almost entirely white, because
+// each tile is normalised against that +8% extreme -- so any non-flat move gets at least
+// FLOOR% of its side's color, and the darkest gainer/loser reaches PEAK%.
+const TINT_FLOOR = 26;
+const TINT_PEAK = 82;
 
 function HeatmapPage() {
   const { data, isLoading, isError, error, refetch } = useUniverse();
@@ -77,7 +84,7 @@ function HeatmapPage() {
             Heatmap
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            Top 100 by market cap, shaded by day's move
+            Top 50 by market cap, shaded by day's move
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -113,7 +120,10 @@ function HeatmapPage() {
           // gainer/loser is the darkest shade and everything else scales toward neutral.
           const denom = up ? maxGain : maxLoss;
           const frac = denom ? Math.min(1, chg / denom) : 0;
-          const intensity = frac * 82;
+          // Ease with a sqrt so small moves still pick up meaningful color instead of hugging
+          // zero, then lift onto a visible floor so anything green is tinted green and anything
+          // red is tinted red. Only a dead-flat 0% stays neutral.
+          const intensity = chg === 0 ? 0 : TINT_FLOOR + Math.sqrt(frac) * (TINT_PEAK - TINT_FLOOR);
           const tone = up ? "var(--color-up)" : "var(--color-down)";
           const showLabel = t.w > 42 && t.h > 26;
           return (
