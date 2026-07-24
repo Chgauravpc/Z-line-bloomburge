@@ -4,7 +4,13 @@ import { useUniverse } from "@/hooks/use-universe";
 import { Newspaper, ExternalLink } from "lucide-react";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 
-export function NewsFeed({ compact = false, sector = "All" }: { compact?: boolean; sector?: string }) {
+export function NewsFeed({
+  compact = false,
+  sector = "All",
+}: {
+  compact?: boolean;
+  sector?: string;
+}) {
   const { data, isLoading, isError, error, refetch } = useNews();
   const { data: universe } = useUniverse();
   const [showSummary, setShowSummary] = useState(true);

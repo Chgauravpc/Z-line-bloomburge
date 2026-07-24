@@ -35,8 +35,7 @@ function FeedPage() {
   const sectors = useMemo(() => sectorsOf(universe), [universe]);
 
   const rows = useMemo(
-    () =>
-      (data ?? []).filter((r) => sector === "All" || sectorByTicker.get(r.sym) === sector),
+    () => (data ?? []).filter((r) => sector === "All" || sectorByTicker.get(r.sym) === sector),
     [data, sector, sectorByTicker],
   );
 
@@ -92,7 +91,10 @@ function FeedPage() {
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-[12px] text-muted-foreground">
+                    <td
+                      colSpan={7}
+                      className="px-4 py-8 text-center text-[12px] text-muted-foreground"
+                    >
                       No symbols in {sector}.
                     </td>
                   </tr>
