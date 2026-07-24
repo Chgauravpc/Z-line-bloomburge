@@ -24,7 +24,7 @@ type Listener = (quotes: QuoteMap) => void;
  *
  * 2. **Every navigation tore the socket down and built a new one.** React unmounts the old
  *    page before mounting the new one, so the listener count passes through zero on every
- *    route change. Closing on that boundary meant a full reconnect -- and a fresh 524-symbol
+ *    route change. Closing on that boundary meant a full reconnect -- and a fresh 1,513-symbol
  *    snapshot -- for a transition the user experiences as instant. Disconnecting is now
  *    deferred, so passing through zero costs nothing.
  */

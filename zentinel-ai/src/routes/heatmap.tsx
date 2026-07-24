@@ -6,6 +6,7 @@ import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { squarify } from "@/lib/treemap";
 import { fmtPct } from "@/lib/format";
 import { PanelLoading, PanelError } from "@/components/panel-state";
+import { SectorFilter, sectorsOf } from "@/components/sector-filter";
 
 export const Route = createFileRoute("/heatmap")({
   head: () => ({
@@ -20,7 +21,7 @@ export const Route = createFileRoute("/heatmap")({
   component: HeatmapPage,
 });
 
-const MAX_TILES = 150;
+const MAX_TILES = 100;
 
 function HeatmapPage() {
   const { data, isLoading, isError, error, refetch } = useUniverse();
@@ -28,6 +29,8 @@ function HeatmapPage() {
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 1000, h: 560 });
+  const [sector, setSector] = useState("All");
+  const sectors = useMemo(() => sectorsOf(data), [data]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -38,10 +41,10 @@ function HeatmapPage() {
     return () => ro.disconnect();
   }, []);
 
-  const tiles = useMemo(() => {
-    if (!data) return [];
+  const { tiles, maxGain, maxLoss } = useMemo(() => {
+    if (!data) return { tiles: [], maxGain: 0, maxLoss: 0 };
     const rows = data
-      .filter((r) => r.mc != null && r.mc > 0)
+      .filter((r) => r.mc != null && r.mc > 0 && (sector === "All" || r.s === sector))
       .map((r) => {
         const live = quotes[r.t];
         return { t: r.t, n: r.n, mc: r.mc as number, chg: live?.chg ?? r.chg ?? 0 };
@@ -49,11 +52,22 @@ function HeatmapPage() {
       .sort((a, b) => b.mc - a.mc)
       .slice(0, MAX_TILES);
 
-    return squarify(
-      rows.map((r) => ({ value: r.mc, item: r })),
-      { x: 0, y: 0, w: dims.w, h: dims.h },
-    );
-  }, [data, quotes, dims]);
+    // Shade relative to the tiles actually shown: the biggest gainer is the darkest green
+    // and the biggest loser the darkest red, with everything scaled between. Recomputed as
+    // prices move, so the map re-normalises live rather than against a fixed +/-3% band.
+    const changes = rows.map((r) => r.chg);
+    const maxGain = Math.max(0, ...changes);
+    const maxLoss = Math.min(0, ...changes);
+
+    return {
+      tiles: squarify(
+        rows.map((r) => ({ value: r.mc, item: r })),
+        { x: 0, y: 0, w: dims.w, h: dims.h },
+      ),
+      maxGain,
+      maxLoss,
+    };
+  }, [data, quotes, dims, sector]);
 
   return (
     <AppShell aiContext="Heatmap">
@@ -63,25 +77,28 @@ function HeatmapPage() {
             Heatmap
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            Sized by market cap, colored by day change
+            Top 100 by market cap, shaded by day's move
           </h1>
         </div>
-        <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
-          <span>-3%</span>
-          <div
-            className="h-2 w-20 rounded-full"
-            style={{
-              background: "linear-gradient(to right, var(--color-down), var(--color-surface-2))",
-            }}
-          />
-          <span>0</span>
-          <div
-            className="h-2 w-20 rounded-full"
-            style={{
-              background: "linear-gradient(to right, var(--color-surface-2), var(--color-up))",
-            }}
-          />
-          <span>+3%</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
+          <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
+            <span className="mono">{maxLoss < 0 ? fmtPct(maxLoss) : "0%"}</span>
+            <div
+              className="h-2 w-20 rounded-full"
+              style={{
+                background: "linear-gradient(to right, var(--color-down), var(--color-surface-2))",
+              }}
+            />
+            <span>0</span>
+            <div
+              className="h-2 w-20 rounded-full"
+              style={{
+                background: "linear-gradient(to right, var(--color-surface-2), var(--color-up))",
+              }}
+            />
+            <span className="mono">{maxGain > 0 ? fmtPct(maxGain) : "0%"}</span>
+          </div>
         </div>
       </div>
 
@@ -91,8 +108,13 @@ function HeatmapPage() {
       >
         {tiles.map((t) => {
           const chg = t.item.chg;
-          const intensity = Math.min(1, Math.abs(chg) / 3) * 70;
-          const tone = chg >= 0 ? "var(--color-up)" : "var(--color-down)";
+          const up = chg >= 0;
+          // Normalise each tile to its side's extreme in the current view, so the biggest
+          // gainer/loser is the darkest shade and everything else scales toward neutral.
+          const denom = up ? maxGain : maxLoss;
+          const frac = denom ? Math.min(1, chg / denom) : 0;
+          const intensity = frac * 82;
+          const tone = up ? "var(--color-up)" : "var(--color-down)";
           const showLabel = t.w > 42 && t.h > 26;
           return (
             <button

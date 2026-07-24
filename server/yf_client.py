@@ -1,13 +1,22 @@
 import logging
-import threading
 
 import pandas as pd
 import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
 
+from server import config
+
 log = logging.getLogger("zlcg.yf")
 
-_YF_LOCK = threading.Lock()
+# yfinance calls used to be serialised behind a single process-wide lock, on the belief that
+# the shared session was not thread-safe. That is no longer true: on yfinance 1.5.1 (curl_cffi
+# backend) concurrent reads -- get_info, get_earnings_dates, history, and yf.download all
+# overlapping -- were measured safe and correct (2026-07-24): 8 concurrent get_info calls ran
+# 8x faster than serial with zero value discrepancies, and a mixed bulk+info+history workload
+# at concurrency 12 returned clean. So there is no lock; per-ticker concurrency is bounded by
+# the `FETCH_CONCURRENCY` semaphore in `main._sweep`, which is what makes the cold-start
+# fundamentals/earnings sweeps fast. The remaining ceiling is Yahoo's per-IP rate limit, which
+# `main._Throttle` + `FETCH_MAX_RETRIES` back off against.
 
 
 def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFrame:
@@ -21,66 +30,112 @@ def _extract(data: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFram
     return pd.DataFrame()
 
 
+def _chunk(seq: list[str], size: int):
+    for i in range(0, len(seq), size):
+        yield seq[i:i + size]
+
+
+def _yf_download(symbols: list[str], period: str, interval: str, threads: bool):
+    """One yf.download for a batch of symbols. No lock -- see the module note; this can run
+    concurrently with the per-ticker fundamentals/earnings/history fetches."""
+    return yf.download(
+        tickers=symbols, period=period, interval=interval,
+        group_by="ticker", threads=threads, progress=False, auto_adjust=False,
+    )
+
+
 def _bulk_daily(symbols: list[str], period: str = "5d", threads: bool = True) -> dict[str, dict]:
-    try:
-        with _YF_LOCK:
-            data = yf.download(
-                tickers=symbols, period=period, interval="1d",
-                group_by="ticker", threads=threads, progress=False, auto_adjust=False,
-            )
-    except Exception:
-        log.exception("bulk daily download failed for %d symbols", len(symbols))
-        return {}
     out: dict[str, dict] = {}
-    for sym in symbols:
+    for chunk in _chunk(symbols, config.BULK_QUOTE_CHUNK):
         try:
-            df = _extract(data, sym, symbols).dropna(subset=["Close"])
-            if df.empty:
-                continue
-            price = float(df.iloc[-1]["Close"])
-            prev = float(df.iloc[-2]["Close"]) if len(df) > 1 else price
-            chg = (price - prev) / prev * 100 if prev else 0.0
-            vol = df.iloc[-1].get("Volume")
-            out[sym] = {
-                "v": round(price, 4),
-                "prevClose": round(prev, 4),
-                "c": round(chg, 2),
-                "vol": int(vol) if vol is not None and not pd.isna(vol) else 0,
-            }
+            data = _yf_download(chunk, period, "1d", threads)
         except Exception:
+            log.exception("bulk daily download failed for %d symbols", len(chunk))
             continue
+        for sym in chunk:
+            try:
+                df = _extract(data, sym, chunk).dropna(subset=["Close"])
+                if df.empty:
+                    continue
+                price = float(df.iloc[-1]["Close"])
+                prev = float(df.iloc[-2]["Close"]) if len(df) > 1 else price
+                chg = (price - prev) / prev * 100 if prev else 0.0
+                vol = df.iloc[-1].get("Volume")
+                out[sym] = {
+                    "v": round(price, 4),
+                    "prevClose": round(prev, 4),
+                    "c": round(chg, 2),
+                    "vol": int(vol) if vol is not None and not pd.isna(vol) else 0,
+                }
+            except Exception:
+                continue
     return out
 
 
-def fetch_bulk_quotes(tickers: list[str]) -> dict[str, dict]:
-    daily = _bulk_daily(tickers, period="5d")
-    try:
-        with _YF_LOCK:
-            intraday = yf.download(
-                tickers=tickers, period="1d", interval="1m",
-                group_by="ticker", threads=True, progress=False, auto_adjust=False,
-            )
-    except Exception:
-        log.exception("intraday download failed for %d tickers", len(tickers))
-        intraday = None
+def fetch_bulk_quotes(tickers: list[str], sink: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Price every ticker, writing results into `sink` **progressively, one chunk at a time**.
 
-    out: dict[str, dict] = {}
-    for t in tickers:
-        base = daily.get(t)
-        if base is None:
+    `sink` is the live cache dict (`cache["quotes"]`). Each 100-ticker batch is published the
+    instant it parses, so the grid fills batch-by-batch during the first sweep instead of
+    staying empty until the whole ~1,500-name sweep finishes -- that wholesale-at-the-end
+    behaviour was why Last/Chg% was blank for most names on a cold start. Writing in place
+    also means a sweep cancelled at QUOTES_TIMEOUT_SEC keeps whatever it already filled.
+
+    The daily pass publishes a usable quote (last close + change vs prior close) for each
+    name first; the intraday pass then refines the last price and volume. Chunking also keeps
+    peak memory and per-request payload bounded."""
+    out = sink if sink is not None else {}
+
+    # Daily pass -- gives every name a Last and Chg% from the last two closes, published per
+    # batch. This is the pass that makes the grid usable quickly.
+    for chunk in _chunk(tickers, config.BULK_QUOTE_CHUNK):
+        try:
+            data = _yf_download(chunk, "5d", "1d", threads=True)
+        except Exception:
+            log.exception("bulk daily download failed for %d symbols", len(chunk))
             continue
-        price, vol = base["v"], base["vol"]
-        if intraday is not None:
+        for t in chunk:
             try:
-                idf = _extract(intraday, t, tickers).dropna(subset=["Close"])
-                if not idf.empty:
-                    price = float(idf.iloc[-1]["Close"])
-                    vol = int(idf["Volume"].sum(skipna=True))
+                df = _extract(data, t, chunk).dropna(subset=["Close"])
+                if df.empty:
+                    continue
+                price = float(df.iloc[-1]["Close"])
+                prev = float(df.iloc[-2]["Close"]) if len(df) > 1 else price
+                vol = df.iloc[-1].get("Volume")
+                chg = (price - prev) / prev * 100 if prev else 0.0
+                out[t] = {
+                    "p": round(price, 2),
+                    "prevClose": round(prev, 2),
+                    "chg": round(chg, 2),
+                    "vol": int(vol) if vol is not None and not pd.isna(vol) else 0,
+                }
             except Exception:
-                pass
-        prev_close = base["prevClose"]
-        chg = (price - prev_close) / prev_close * 100 if prev_close else 0.0
-        out[t] = {"p": round(price, 2), "prevClose": round(prev_close, 2), "chg": round(chg, 2), "vol": vol}
+                continue
+
+    # Intraday pass -- refine the last price/volume with today's 1-minute bars, again per
+    # batch so refinements land progressively over the already-visible daily quotes.
+    for chunk in _chunk(tickers, config.BULK_QUOTE_CHUNK):
+        try:
+            data = _yf_download(chunk, "1d", "1m", threads=True)
+        except Exception:
+            log.exception("intraday download failed for %d tickers", len(chunk))
+            continue
+        for t in chunk:
+            base = out.get(t)
+            if base is None:
+                continue
+            try:
+                idf = _extract(data, t, chunk).dropna(subset=["Close"])
+                if idf.empty:
+                    continue
+                price = float(idf.iloc[-1]["Close"])
+                vol = int(idf["Volume"].sum(skipna=True))
+                prev = base["prevClose"]
+                chg = (price - prev) / prev * 100 if prev else 0.0
+                out[t] = {"p": round(price, 2), "prevClose": prev, "chg": round(chg, 2), "vol": vol}
+            except Exception:
+                continue
+
     return out
 
 
@@ -95,8 +150,7 @@ def _num(v):
 
 def fetch_fundamentals(ticker: str) -> dict:
     try:
-        with _YF_LOCK:
-            info = yf.Ticker(ticker).get_info()
+        info = yf.Ticker(ticker).get_info()
     except YFRateLimitError:
         raise
     except Exception:
@@ -129,8 +183,7 @@ def fetch_fundamentals(ticker: str) -> dict:
 def fetch_earnings(ticker: str) -> dict:
     empty = {"eps": None, "epsE": None, "eDate": None, "eDatePast": False}
     try:
-        with _YF_LOCK:
-            df = yf.Ticker(ticker).get_earnings_dates(limit=8)
+        df = yf.Ticker(ticker).get_earnings_dates(limit=8)
     except YFRateLimitError:
         raise
     except KeyError as exc:
@@ -188,8 +241,7 @@ def fetch_yield_quotes(yield_tickers: dict[str, str]) -> dict[str, float]:
 
 def fetch_history(ticker: str, yf_period: str, yf_interval: str) -> pd.DataFrame:
     try:
-        with _YF_LOCK:
-            return yf.Ticker(ticker).history(period=yf_period, interval=yf_interval, auto_adjust=False)
+        return yf.Ticker(ticker).history(period=yf_period, interval=yf_interval, auto_adjust=False)
     except Exception:
         log.warning("history fetch failed for %s period=%s interval=%s", ticker, yf_period, yf_interval, exc_info=True)
         return pd.DataFrame()

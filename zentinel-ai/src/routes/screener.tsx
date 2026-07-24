@@ -13,7 +13,7 @@ export const Route = createFileRoute("/screener")({
       { title: "Screener · Z Terminal" },
       {
         name: "description",
-        content: "Filter the live 524-name universe by sector, market cap, day change and P/E.",
+        content: "Filter the live 1,513-name universe by sector, market cap, day change and P/E.",
       },
       { property: "og:title", content: "Screener · Z Terminal" },
       { property: "og:description", content: "Live equity screener over the full ZLCG universe." },
@@ -26,7 +26,7 @@ export const Route = createFileRoute("/screener")({
  * A real screener over the live universe.
  *
  * This used to be eight hardcoded rows with invented "AI signal" tags and frozen prices.
- * It now runs the criteria below across the same 524-name set the Universe tab shows,
+ * It now runs the criteria below across the same 1,513-name set the Universe tab shows,
  * re-priced from the quote stream -- so a filter actually discovers names, and every number
  * is live. There is deliberately no "signals" column: sentiment/flow/8-K scanning is a
  * backend pipeline that does not exist, and a decorative tag claiming otherwise was the

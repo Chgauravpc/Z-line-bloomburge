@@ -15,13 +15,20 @@ ZLCG Portal is a market terminal with a React frontend and a FastAPI backend.
 The terminal ships with a curated equity universe in `server/config.py`:
 
 - The first 100 names are the fixed headline universe used by the terminal UI.
-- The remaining symbols extend coverage to the broader S&P 500-style universe.
+- The remaining symbols extend coverage to the S&P Composite 1500 (large-, mid- and
+  small-cap), for **1,513 tickers** in total.
+- Every name is tagged with its **GICS sector** (the 11 standard sectors: Information
+  Technology, Financials, Health Care, Consumer Discretionary, Consumer Staples,
+  Communication Services, Energy, Industrials, Materials, Real Estate, Utilities). The
+  Universe, Screener, Earnings, Heatmap, Feed, and News tabs all filter by sector (Feed and
+  News map their rows to a sector through the universe), and the filter options are derived
+  live from the data — no hardcoded sector list.
 - Quote, fundamentals, earnings, world markets, and macro data are merged at runtime from the backend cache.
 
 ## Refresh Cadence
 
 - Quotes refresh continuously in the background.
-- The quote loop waits `QUOTES_REFRESH_SEC` (120s) *between* cycles, so the effective cadence is that sleep plus the sweep itself -- a full 524-ticker sweep measures 45-90s when healthy.
+- The quote loop waits `QUOTES_REFRESH_SEC` (120s) *between* cycles, so the effective cadence is that sleep plus the sweep itself -- a full 1,513-ticker sweep measures ~216s when healthy (measured 2026-07-24), so `QUOTES_TIMEOUT_SEC` is 420s.
 - Fundamentals and earnings refresh on longer intervals so the app stays responsive without unnecessary upstream traffic.
 
 ## Run locally
@@ -64,7 +71,7 @@ uvicorn server.main:app
 
 Open <http://127.0.0.1:8000>. Without that build the API still runs and `/` says so.
 
-**Expect an empty grid for the first 45-120 seconds** while the first sweeps land -- see
+**Expect an empty grid for the first ~3-4 minutes** while the first 1,513-ticker sweep lands -- see
 `docs/RUNBOOK.md`. API keys are read from the environment at call time and are not loaded
 from `.env` automatically; `docs/RUNBOOK.md` §1 shows how to source them.
 

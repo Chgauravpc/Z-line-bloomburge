@@ -4,6 +4,7 @@ import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
 import { fmtNum } from "@/lib/format";
 import { PanelLoading, PanelError } from "@/components/panel-state";
+import { SectorFilter, sectorsOf } from "@/components/sector-filter";
 
 export const Route = createFileRoute("/earnings")({
   head: () => ({
@@ -37,11 +38,14 @@ const STATUS_STYLE: Record<Status, string> = {
 function EarningsPage() {
   const { data, isLoading, isError, error, refetch } = useUniverse();
   const [filter, setFilter] = useState<"all" | "upcoming" | "reported">("all");
+  const [sector, setSector] = useState("All");
+  const sectors = useMemo(() => sectorsOf(data), [data]);
 
   const rows = useMemo(() => {
     if (!data) return [];
     return data
       .filter((r) => r.eDate)
+      .filter((r) => sector === "All" || r.s === sector)
       .map((r) => ({ ...r, status: status(r.eps, r.epsE, r.eDatePast) }))
       .filter((r) =>
         filter === "all"
@@ -54,7 +58,7 @@ function EarningsPage() {
         if (a.eDatePast !== b.eDatePast) return a.eDatePast ? 1 : -1;
         return (a.eDate ?? "").localeCompare(b.eDate ?? "") * (a.eDatePast ? -1 : 1);
       });
-  }, [data, filter]);
+  }, [data, filter, sector]);
 
   const beatRate = useMemo(() => {
     const reported = rows.filter(
@@ -77,16 +81,19 @@ function EarningsPage() {
             {rows.length} events{beatRate != null ? ` · beat rate ${fmtNum(beatRate, 0)}%` : ""}
           </p>
         </div>
-        <div className="flex items-center gap-1 rounded-md border border-hairline p-0.5 text-[10.5px] font-medium tracking-wider uppercase">
-          {(["all", "upcoming", "reported"] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={`rounded px-2.5 py-1 transition ${filter === f ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
-            >
-              {f}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
+          <div className="flex items-center gap-1 rounded-md border border-hairline p-0.5 text-[10.5px] font-medium tracking-wider uppercase">
+            {(["all", "upcoming", "reported"] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setFilter(f)}
+                className={`rounded px-2.5 py-1 transition ${filter === f ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -108,6 +115,7 @@ function EarningsPage() {
               <tr className="hairline-b">
                 <th className="px-4 py-2 text-left font-medium">Sym</th>
                 <th className="px-4 py-2 text-left font-medium">Name</th>
+                <th className="px-4 py-2 text-left font-medium">Sector</th>
                 <th className="px-4 py-2 text-left font-medium">Date</th>
                 <th className="px-4 py-2 text-right font-medium">EPS</th>
                 <th className="px-4 py-2 text-right font-medium">Est.</th>
@@ -129,6 +137,7 @@ function EarningsPage() {
                   <td className="max-w-[220px] truncate px-4 py-2 text-[11.5px] text-muted-foreground">
                     {r.n}
                   </td>
+                  <td className="px-4 py-2 text-[11.5px] text-muted-foreground">{r.s}</td>
                   <td className="mono px-4 py-2 text-[11.5px] text-muted-foreground">{r.eDate}</td>
                   <td className="mono px-4 py-2 text-right text-[12px]">
                     {r.eps != null ? fmtNum(r.eps, 2) : "—"}
@@ -148,7 +157,7 @@ function EarningsPage() {
               {rows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="px-4 py-8 text-center text-[12px] text-muted-foreground"
                   >
                     No earnings events match.

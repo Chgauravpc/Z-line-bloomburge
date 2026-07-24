@@ -1,7 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { NewsFeed } from "@/components/news-feed";
 import { useAlerts } from "@/hooks/use-news";
+import { useUniverse } from "@/hooks/use-universe";
+import { SectorFilter, sectorsOf } from "@/components/sector-filter";
 import { fmtPct } from "@/lib/format";
 import { PanelLoading, PanelError, PanelEmpty } from "@/components/panel-state";
 
@@ -25,21 +28,33 @@ export const Route = createFileRoute("/news")({
 
 function NewsPage() {
   const { data: alerts, isLoading, isError, error, refetch } = useAlerts();
+  const { data: universe } = useUniverse();
+  const [sector, setSector] = useState("All");
+  const sectors = useMemo(() => sectorsOf(universe), [universe]);
+
+  // Alerts already carry their sector (AlertItem.s), so filter them directly.
+  const shownAlerts = useMemo(
+    () => (alerts ?? []).filter((a) => sector === "All" || a.s === sector),
+    [alerts, sector],
+  );
 
   return (
     <AppShell aiContext="News & Alerts">
-      <div className="mb-5">
-        <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-          News & Alerts
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
+            News & Alerts
+          </div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">Market intelligence</h1>
+          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+            Wire headlines + SEC filings, tagged to your universe · price-move alerts alongside
+          </p>
         </div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">Market intelligence</h1>
-        <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-          Wire headlines + SEC filings, tagged to your universe · price-move alerts alongside
-        </p>
+        <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
       </div>
       <div className="grid grid-cols-12 gap-4">
         <div className="col-span-12 xl:col-span-9">
-          <NewsFeed />
+          <NewsFeed sector={sector} />
         </div>
         <aside className="col-span-12 xl:col-span-3 rounded-lg border border-hairline bg-card">
           <div className="hairline-b px-4 py-3">
@@ -49,7 +64,7 @@ function NewsPage() {
           {isError && <PanelError error={error} onRetry={() => refetch()} compact />}
           {alerts && (
             <ul className="divide-y divide-[color:var(--color-hairline)]">
-              {alerts.map((a) => {
+              {shownAlerts.map((a) => {
                 const up = a.chg >= 0;
                 return (
                   <li key={a.t}>
@@ -71,7 +86,12 @@ function NewsPage() {
                   </li>
                 );
               })}
-              {alerts.length === 0 && <PanelEmpty message="No active alerts." icon={false} />}
+              {shownAlerts.length === 0 && (
+                <PanelEmpty
+                  message={sector === "All" ? "No active alerts." : `No ${sector} alerts.`}
+                  icon={false}
+                />
+              )}
             </ul>
           )}
         </aside>
