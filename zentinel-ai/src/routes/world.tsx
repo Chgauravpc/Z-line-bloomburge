@@ -53,6 +53,14 @@ function WorldPage() {
   );
 }
 
+// Indices sit in the thousands while some crypto/FX trade well under a dollar. A flat two
+// decimals renders those small names as "0.00", so widen the precision as the value shrinks.
+function fmtWorldVal(v: number): string {
+  const abs = Math.abs(v);
+  if (abs !== 0 && abs < 1) return fmtNum(v, 4);
+  return fmtNum(v, 2);
+}
+
 function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
   return (
     <section className="rounded-lg border border-hairline bg-card">
@@ -67,7 +75,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
               <tr key={r.n} className="hairline-t">
                 <td className="px-3 py-1.5 text-[11.5px] text-foreground">{r.n}</td>
                 <td className="mono px-3 py-1.5 text-right text-[12px] text-foreground">
-                  {fmtNum(r.v)}
+                  {fmtWorldVal(r.v)}
                 </td>
                 <td
                   className={`mono px-3 py-1.5 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}
