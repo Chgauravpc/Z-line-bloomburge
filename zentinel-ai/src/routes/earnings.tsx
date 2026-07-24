@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
+import { ExternalLink } from "lucide-react";
 import { fmtNum } from "@/lib/format";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 import { SectorFilter, sectorsOf } from "@/components/sector-filter";
@@ -120,6 +121,7 @@ function EarningsPage() {
                 <th className="px-4 py-2 text-right font-medium">EPS</th>
                 <th className="px-4 py-2 text-right font-medium">Est.</th>
                 <th className="px-4 py-2 text-right font-medium">Status</th>
+                <th className="px-4 py-2 text-right font-medium">Source</th>
               </tr>
             </thead>
             <tbody>
@@ -152,12 +154,24 @@ function EarningsPage() {
                       {r.status}
                     </span>
                   </td>
+                  <td className="px-4 py-2 text-right">
+                    <a
+                      href={`https://finance.yahoo.com/quote/${encodeURIComponent(r.t)}/analysis`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-primary"
+                      title={`EPS estimate vs. reported detail for ${r.t} on Yahoo Finance`}
+                    >
+                      Yahoo
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  </td>
                 </tr>
               ))}
               {rows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={8}
                     className="px-4 py-8 text-center text-[12px] text-muted-foreground"
                   >
                     No earnings events match.
@@ -166,6 +180,11 @@ function EarningsPage() {
               )}
             </tbody>
           </table>
+          <div className="hairline-t px-4 py-2 text-[10px] text-muted-foreground">
+            Estimates are analyst consensus from Yahoo Finance (via yfinance); reported EPS is
+            cross-checked against SEC filings. The source link opens each name&apos;s Yahoo Finance
+            analysis page for the full estimate history and detail.
+          </div>
         </section>
       )}
     </AppShell>
