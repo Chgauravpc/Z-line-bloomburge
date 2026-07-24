@@ -103,6 +103,49 @@ _REV_TAGS = ("RevenuesNetOfInterestExpense", "RevenueFromContractWithCustomerExc
 _EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
 
+# Comps drivers. EBITDA = operating income + D&A; enterprise value = market cap + total debt
+# - cash. Each is a fallback list because filers tag the same line differently (D&A alone has
+# four common spellings), tried in order of how cleanly they map to the concept we want.
+_OPINC_TAGS = ("OperatingIncomeLoss",)
+_DA_TAGS = ("DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
+            "DepreciationAndAmortization", "DepreciationAmortizationAndOther",
+            "DepreciationDepletionAndAmortizationExcludingNuclearFuel")
+_CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue",
+              "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+_LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
+_CURDEBT_TAGS = ("LongTermDebtCurrent", "DebtCurrent")
+_DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
+
+
+def _filing_index_url(accn: str | None) -> str | None:
+    """EDGAR folder for a filing. The accession's first 10 digits are the CIK the document
+    actually lives under, which sidesteps the ticker-vs-archive CIK mismatch _archive_cik
+    exists to resolve."""
+    if not accn or not accn[:10].isdigit():
+        return None
+    return f"{_WWW}/Archives/edgar/data/{int(accn[:10])}/{accn.replace('-', '')}/"
+
+
+def _prov(p: dict | None, tag: str) -> dict | None:
+    """Filing provenance for one fact point, so a comps driver traces to its source line."""
+    if not p:
+        return None
+    return {"tag": tag, "form": p.get("form"), "fy": p.get("fy"), "fp": p.get("fp"),
+            "end": p.get("end"), "accn": p.get("accn"), "url": _filing_index_url(p.get("accn"))}
+
+
+def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool):
+    """Latest value for the first of `tags` that has data, with its provenance. `instant` picks
+    a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual flow."""
+    for tag in tags:
+        pts = _concept_points(facts, (tag,), "USD")
+        if not pts:
+            continue
+        p = _latest(pts) if instant else (_latest(_annual(pts)) or _latest_flow(pts))
+        if p is not None and p.get("val") is not None:
+            return p["val"], _prov(p, tag)
+    return None, None
+
 
 def _supersede(points: list[dict]) -> tuple[list[dict], list[dict]]:
     by_period: dict[tuple, list[dict]] = {}
@@ -231,7 +274,49 @@ def fetch_company_facts(ticker: str) -> dict:
     rev, ni, eps = _latest_flow(rev_pts), _latest_flow(ni_pts), _latest_flow(eps_pts)
     shares = _latest(share_pts)
 
+    # Comps drivers, each with provenance. EBITDA and net debt are only formed when both of
+    # their components are present -- a missing piece leaves the field None so comps can render
+    # n/m rather than a fabricated multiple (banks, for instance, tag none of these cleanly).
+    op_inc, op_inc_src = _pick(facts, _OPINC_TAGS, instant=False)
+    da, da_src = _pick(facts, _DA_TAGS, instant=False)
+    cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True)
+    combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
+    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True)
+    cur_debt, _cur_src = _pick(facts, _CURDEBT_TAGS, instant=True)
+
+    if combined_debt is not None:
+        total_debt, debt_src = combined_debt, combined_src
+    elif lt_debt is not None:
+        total_debt = lt_debt + (cur_debt or 0)
+        debt_src = lt_debt_src
+    else:
+        total_debt, debt_src = None, None
+
+    ebitda = op_inc + da if (op_inc is not None and da is not None) else None
+    net_debt = total_debt - cash_amt if (total_debt is not None and cash_amt is not None) else None
+
+    # Comps multiply against a consistent ANNUAL basis. The headline rev/ni above are the
+    # latest quarterly flow (what the terminal displays); pairing quarterly revenue with annual
+    # EBITDA in a multiple would overstate EV/Revenue ~4x, so pull the latest full-year figures
+    # from the same series for the comps drivers.
+    rev_annual_p = _latest(_annual(rev_pts))
+    ni_annual_p = _latest(_annual(ni_pts))
+    rev_annual = rev_annual_p["val"] if rev_annual_p else None
+    ni_annual = ni_annual_p["val"] if ni_annual_p else None
+
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
+
+    sources = {k: v for k, v in {
+        "rev": _prov(rev, "Revenues"),
+        "revAnnual": _prov(rev_annual_p, "Revenues"),
+        "netIncome": _prov(ni, "NetIncomeLoss"),
+        "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss"),
+        "eps": _prov(eps, "EarningsPerShareDiluted"),
+        "operatingIncome": op_inc_src,
+        "da": da_src,
+        "cash": cash_src,
+        "totalDebt": debt_src,
+    }.items() if v}
 
     out = {
         "rev": rev["val"] if rev else None,
@@ -242,8 +327,17 @@ def fetch_company_facts(ticker: str) -> dict:
         "assets": assets["val"] if assets else None,
         "liabilities": liab["val"] if liab else None,
         "equity": equity["val"] if equity else None,
+        "revAnnual": rev_annual,
+        "netIncomeAnnual": ni_annual,
+        "operatingIncome": op_inc,
+        "da": da,
+        "ebitda": ebitda,
+        "cash": cash_amt,
+        "totalDebt": total_debt,
+        "netDebt": net_debt,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
+        "sources": sources,
         "restated": {
             "rev": _restatements_for(rev_restated, {t["end"] for t in trend}),
             "eps": _restatements_for(eps_restated, {eps["end"]} if eps else set()),
