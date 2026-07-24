@@ -40,13 +40,32 @@ Blocking work (`yfinance`, `requests`) is pushed to a threadpool via
 purpose — FastAPI runs sync handlers in the threadpool, so a slow LLM call cannot stall
 the loop that streams quotes.
 
+**yfinance calls run concurrently — there is no serialization lock.** They used to: a
+single process-wide `threading.Lock` (`_YF_LOCK`) wrapped every yfinance call, on the belief
+the shared session was not thread-safe. That was removed 2026-07-24 after measuring that it
+is safe on **yfinance 1.5.1** (curl_cffi backend): 8 concurrent `get_info` calls ran **8×
+faster than serial with zero value discrepancies**, and a mixed workload (bulk `yf.download`
++ `get_info` + `history` overlapping, concurrency 12) returned clean. Per-ticker concurrency
+is now bounded only by the `FETCH_CONCURRENCY` semaphore in `_sweep` (8), so the cold-start
+fundamentals/earnings sweeps fill in ~1–2 min instead of the ~13/~60 min they took while
+serialized. The remaining ceiling is Yahoo's per-IP rate limit, which `_Throttle` +
+`FETCH_MAX_RETRIES` back off against; do not raise `FETCH_CONCURRENCY` without re-measuring,
+or a sweep tips into throttling and gets *slower*. SEC runs the same way on its own session.
+
+Because there is no lock, an interactive chart request (`routers/history.py` →
+`yf_client.fetch_history`) never queues behind a sweep — this is what fixed charts timing out
+as *"backend not responding"* once the universe grew to 1,513 tickers (before, the chart
+waited out the whole ~100 s bulk quote download that held the lock). The bulk quote sweep
+still downloads in `config.BULK_QUOTE_CHUNK` (100-name) batches, now purely to publish
+prices progressively and bound memory, not for locking.
+
 ## 3. Module map
 
 ### Core
 | Module | Lines | Responsibility |
 |---|---|---|
 | `main.py` | 362 | Lifespan, background loop registry, refresh functions |
-| `config.py` | 412 | All tunables and the 524-ticker universe. No secrets. |
+| `config.py` | 1371 | All tunables and the 1,513-ticker universe (S&P Composite 1500 + headline 100). No secrets. |
 | `cache.py` | 34 | The dict, plus `updated_at` timestamps used for staleness headers |
 | `db.py` | 76 | `zlcg.db` connection helper |
 | `auth.py` | 76 | bcrypt hashing, session cookie issue/verify |
@@ -96,7 +115,7 @@ Full list in [RUNBOOK.md](RUNBOOK.md).
 is a lie inherited from an earlier design. It is a dict plus a timestamp per key.
 
 This is correct for the workload — the key set is fixed and small (about a dozen keys,
-each holding a dict of ~524 tickers), and background loops overwrite each key wholesale on
+each holding a dict of ~1,513 tickers), and background loops overwrite each key wholesale on
 a fixed cadence. There is nothing to evict. But **do not add user-controlled keys to it**;
 it would become an unbounded memory leak with no eviction path.
 
@@ -114,12 +133,12 @@ Registered in `main.py:264-285`, started in `lifespan`.
 
 | Loop | Interval | Notes |
 |---|---|---|
-| `quotes` | 120 s | Bulk sweep of 524 tickers; takes 45–90 s when healthy |
+| `quotes` | 120 s | Bulk sweep of 1,513 tickers; takes ~216 s when healthy (measured 2026-07-24) |
 | `fundamentals` | 30 min | Market cap, P/E, dividend, 52w range, beta |
 | `earnings` | 24 h | EPS estimates and next earnings date |
 | `world` | 15 s | Indices, FX, commodities, crypto |
 | `econ` | 60 min | FRED yields and macro |
-| `ticker_news` | 10 min | Per-ticker news, ~515 tickers |
+| `ticker_news` | 10 min | Per-ticker news, ~1,513 tickers (at `FETCH_CONCURRENCY` a full pass can now approach the interval; the loop awaits completion before sleeping, so it never overlaps — it just refreshes less often under throttle) |
 | `wire_news` | 5 min | Broad RSS wires |
 | `sec_facts` | 24 h | Registered separately, gated on `SEC_ENABLED` + CIK map |
 | `sec_filings` | 24 h | Same gate |
@@ -137,12 +156,16 @@ missing key leaves the rest of the terminal untouched.
 `refresh_quotes` wraps the sweep in `asyncio.wait_for(..., QUOTES_TIMEOUT_SEC)`.
 `main.py:32-36` records that this cap was once set to 45 s against a 60–70 s healthy
 sweep, so **every healthy cycle was cancelled and the quote cache never populated at
-all.** It is now 180 s.
+all.** It rode at 180 s for the 524-ticker universe, and when that universe grew to 1,513
+tickers the same trap reopened: the healthy sweep now measures ~216 s (2026-07-24), *above*
+the old 180 s cap. The cap is now **420 s** — re-measured against the larger universe, not
+scaled by guess.
 
 The same shape can recur: under sustained polling, yfinance throttles, the sweep slows past
-180 s, gets cancelled, and retries straight back into the throttle. Measured on
-2026-07-19: 0 failures on a fresh process, 3 failures in 9 cycles after ~1 hour.
-See [RUNBOOK.md](RUNBOOK.md) §Degradation.
+the cap, gets cancelled, and retries straight back into the throttle. Measured on
+2026-07-19 (at 524 tickers): 0 failures on a fresh process, 3 failures in 9 cycles after
+~1 hour. A 1,513-ticker universe puts more sustained load on yfinance, so expect throttling
+to bite sooner; see [RUNBOOK.md](RUNBOOK.md) §Degradation.
 
 **Rule when tuning any of these caps: the timeout must sit above the measured cost of the
 call it guards, not above a guess.**
@@ -400,7 +423,7 @@ the trimmed prior turns as `history`; the server re-caps at `MODELING_HISTORY_MA
 backstop. See [MODELING.md](MODELING.md).
 
 **Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
-`p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every
+`p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 1,513 tickers on every
 poll (`src/lib/repositories/types.ts` `UniverseItem`). The FERC tables use full names
 (`legal_name`, `capacity_mw`) because those are read by a model writing SQL. Do not unify
 these conventions; they optimise for different readers.
@@ -493,11 +516,35 @@ shape (subscribe/persist/list), all empty until the user acts:
   header says "Demo ticket · not routed" — it replaced a hardcoded blotter of invented fills.
 
 The screener (`routes/screener.tsx`) is the fourth surface Category-A work touched, though it
-holds no local store: it filters/sorts the same 524-row universe the Universe tab shows
+holds no local store: it filters/sorts the same 1,513-row universe the Universe tab shows
 (search, sector, market-cap band, day move, P/E), re-pricing every row from
 `useQuoteStream()` the same way the portfolio does. It replaced eight hardcoded rows with an
 invented "AI signals" column (`1d3be8d`); there is no signals column now because there is no
 sentiment/flow pipeline behind one.
+
+### Sector taxonomy and the sector filter
+
+Each universe row carries a **GICS sector** (`UniverseItem.s`), one of the 11 standard GICS
+sectors, tagged in `server/config.py`. The values were sourced from the S&P 500/400/600
+constituent tables (with yfinance as the fallback for the handful of non-index names), not
+hand-assigned — see the generation note in that file's history.
+
+Six tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
+option list is always derived from the live rows (`sectorsOf()` → `new Set(rows.map(r => r.s))`),
+never a hardcoded constant, so it reflects exactly what the backend tags and cannot drift
+out of sync with `config.py`:
+
+- **Universe** (`universe-table.tsx`), **Screener**, **Earnings**, **Heatmap** filter their
+  rows/tiles directly on `r.s`.
+- **Feed** (`routes/feed.tsx`) and **News** (`routes/news.tsx`) are not universe grids —
+  their rows are ticks and headlines — so they map to a sector *through* the universe:
+  Feed looks up each `sym`'s sector; News keeps a headline when any ticker it is tagged with
+  is in the chosen sector (wire headlines with no ticker drop out of a specific-sector view,
+  which is intended). The News price-move alerts filter directly on `AlertItem.s`, which the
+  backend already fills from the universe (`routers/news.py`).
+
+The Portfolio tab consumes the same field for its sector-concentration panel (no filter — a
+book is small enough to read whole).
 
 ### What is still sample data
 

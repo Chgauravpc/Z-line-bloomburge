@@ -6,6 +6,7 @@ import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { squarify } from "@/lib/treemap";
 import { fmtPct } from "@/lib/format";
 import { PanelLoading, PanelError } from "@/components/panel-state";
+import { SectorFilter, sectorsOf } from "@/components/sector-filter";
 
 export const Route = createFileRoute("/heatmap")({
   head: () => ({
@@ -28,6 +29,8 @@ function HeatmapPage() {
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 1000, h: 560 });
+  const [sector, setSector] = useState("All");
+  const sectors = useMemo(() => sectorsOf(data), [data]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -41,7 +44,7 @@ function HeatmapPage() {
   const tiles = useMemo(() => {
     if (!data) return [];
     const rows = data
-      .filter((r) => r.mc != null && r.mc > 0)
+      .filter((r) => r.mc != null && r.mc > 0 && (sector === "All" || r.s === sector))
       .map((r) => {
         const live = quotes[r.t];
         return { t: r.t, n: r.n, mc: r.mc as number, chg: live?.chg ?? r.chg ?? 0 };
@@ -53,7 +56,7 @@ function HeatmapPage() {
       rows.map((r) => ({ value: r.mc, item: r })),
       { x: 0, y: 0, w: dims.w, h: dims.h },
     );
-  }, [data, quotes, dims]);
+  }, [data, quotes, dims, sector]);
 
   return (
     <AppShell aiContext="Heatmap">
@@ -66,7 +69,9 @@ function HeatmapPage() {
             Sized by market cap, colored by day change
           </h1>
         </div>
-        <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-3">
+          <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
+          <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
           <span>-3%</span>
           <div
             className="h-2 w-20 rounded-full"
@@ -82,6 +87,7 @@ function HeatmapPage() {
             }}
           />
           <span>+3%</span>
+          </div>
         </div>
       </div>
 

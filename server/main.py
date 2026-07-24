@@ -26,12 +26,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 async def refresh_quotes():
-    quotes = await asyncio.wait_for(
-        asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS),
-        timeout=config.QUOTES_TIMEOUT_SEC,
-    )
-    if quotes:
-        cache.set("quotes", quotes)
+    # Publish the dict readers see up front, then let fetch_bulk_quotes fill it in place, one
+    # batch at a time. Reusing the existing dict means a cold start populates the grid
+    # progressively (batch by batch) rather than staying empty until the whole sweep ends,
+    # and a sweep cancelled at QUOTES_TIMEOUT_SEC keeps whatever batches already landed.
+    store = cache.get("quotes")
+    if not isinstance(store, dict):
+        store = {}
+    cache.set("quotes", store)
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS, store),
+            timeout=config.QUOTES_TIMEOUT_SEC,
+        )
+    finally:
+        cache.set("quotes", store)  # bump updated_at even if the sweep timed out mid-fill
 
 
 class _Throttle:
@@ -79,8 +88,15 @@ async def _sweep(key, fetch):
     log.info("%s coverage %d/%d tickers", key, len(store), len(config.TICKERS))
 
 
+# Set after the first full fundamentals sweep. The earnings loop waits on this so the two
+# per-ticker yfinance sweeps don't run concurrently at cold start and double the yfinance
+# request load into Yahoo's rate limit -- see config.EARNINGS_START_MAX_WAIT_SEC.
+fundamentals_ready = asyncio.Event()
+
+
 async def refresh_fundamentals():
     await _sweep("fundamentals", yf_client.fetch_fundamentals)
+    fundamentals_ready.set()
 
 
 async def refresh_earnings():
@@ -222,7 +238,8 @@ async def refresh_wire_news():
 BACKGROUND_TASKS = [
     ("quotes", config.QUOTES_REFRESH_SEC, refresh_quotes),
     ("fundamentals", config.FUNDAMENTALS_REFRESH_SEC, refresh_fundamentals),
-    ("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings),
+    # earnings is started separately (see _earnings_loop) so it can wait for the first
+    # fundamentals pass before contending for the shared yfinance lock.
     ("world", config.WORLD_REFRESH_SEC, refresh_world),
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
     ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
@@ -255,6 +272,19 @@ async def _loop(name, interval, fn):
         except Exception:
             log.exception("refresh loop %s failed", name)
         await asyncio.sleep(interval)
+
+
+async def _earnings_loop():
+    # Hold earnings back until fundamentals has filled once (or a hard cap elapses), so the
+    # two per-ticker yfinance sweeps don't run at the same time and double the concurrent
+    # request load into Yahoo's rate limit. See config.EARNINGS_START_MAX_WAIT_SEC.
+    try:
+        await asyncio.wait_for(fundamentals_ready.wait(), config.EARNINGS_START_MAX_WAIT_SEC)
+        log.info("earnings loop starting -- fundamentals first pass complete")
+    except asyncio.TimeoutError:
+        log.info("earnings loop starting -- fundamentals not done after %ds cap",
+                 config.EARNINGS_START_MAX_WAIT_SEC)
+    await _loop("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings)
 
 
 @contextlib.asynccontextmanager
@@ -294,6 +324,7 @@ async def lifespan(app: FastAPI):
             log.exception("rag.db init failed -- copilot doc search falls back to keyword")
 
     tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
+    tasks.append(asyncio.create_task(_earnings_loop()))
     log.info("started %d background refresh loops", len(tasks))
 
     if config.STREAM_ENABLED:

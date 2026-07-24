@@ -393,8 +393,8 @@ Unofficial. No contract, no SLA. Two paths:
 
 | Path | Module | Behaviour |
 |---|---|---|
-| Bulk quotes | `yf_client.py` | 524 tickers, 45–90 s healthy |
-| WebSocket ticks | `stream_client.py` | 6 shards × ~90 symbols |
+| Bulk quotes | `yf_client.py` | 1,513 tickers, ~216 s healthy (measured 2026-07-24) |
+| WebSocket ticks | `stream_client.py` | ~17 shards × ~90 symbols |
 
 **Rate limiting is per client, not per request.** Once one ticker returns 429 the rest are
 about to. `_Throttle` (`main.py:45`) backs off globally rather than letting each worker
@@ -416,9 +416,12 @@ identical between sweeps — the cache timestamp advances while values do not.
 **Auth:** none, but a descriptive `User-Agent` is **mandatory** — `SEC_USER_AGENT`, set to
 `zlinecapital@gmail.com`. Requests without it are blocked.
 
-CIK map covers **524/524** of the universe. Company facts and recent filings (40/ticker)
-are overlaid onto the universe payload, with SEC as-filed EPS taking precedence over
-yfinance's.
+CIK map covered **524/524** of the original universe. The universe has since grown to
+1,513 tickers (S&P Composite 1500); the added mid- and small-caps are SEC filers and
+should resolve, but per-ticker CIK coverage on the new names has **not** been re-verified
+against a running system — treat 1,513/1,513 as expected, not measured. Company facts and
+recent filings (40/ticker) are overlaid onto the universe payload, with SEC as-filed EPS
+taking precedence over yfinance's.
 
 **Known remap:** XOM's ticker maps to CIK `0002115436`, which files no financials; the
 client remaps to `0000034088`. Logged at INFO on every startup.
