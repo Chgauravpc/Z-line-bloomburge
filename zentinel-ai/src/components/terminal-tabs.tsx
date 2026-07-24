@@ -1,4 +1,9 @@
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
+import { useMemo } from "react";
+import { useUniverse } from "@/hooks/use-universe";
+
+// Shown in tab 2 before any stock is picked, and as a fallback while the universe loads.
+const DEFAULT_SYMBOL = "AAPL";
 
 const TABS: { n: number; label: string; to: string }[] = [
   { n: 1, label: "UNIVERSE", to: "/" },
@@ -21,13 +26,34 @@ export function TerminalTabs() {
     select: (p) => (p as { symbol?: string }).symbol,
   });
   const onCompany = pathname.startsWith("/company/");
+  const { data: universe } = useUniverse();
+
+  // The day's top performer, so tab 2 has a live, meaningful stock before the user picks one.
+  // Restricted to names that carry a market cap (real ranked constituents) so a glitchy micro
+  // quote can't hijack the slot; falls back to a fixed symbol until the universe loads.
+  const topSymbol = useMemo(() => {
+    let best: { t: string; chg: number } | null = null;
+    for (const r of universe ?? []) {
+      if (r.mc == null || r.chg == null) continue;
+      if (best === null || r.chg > best.chg) best = { t: r.t, chg: r.chg };
+    }
+    return best?.t ?? DEFAULT_SYMBOL;
+  }, [universe]);
+
+  // On a company page tab 2 mirrors (and highlights) the open stock; otherwise it previews the
+  // top performer without stealing the active state from whatever tab the user is on.
+  const tab2Symbol = onCompany && symbolParam ? symbolParam : topSymbol;
+  const tab2Active = onCompany && Boolean(symbolParam);
 
   return (
     <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/60">
       <TabItem n={1} label="UNIVERSE" to="/" active={pathname === "/"} />
-      {onCompany && symbolParam ? (
-        <TabItem n={2} label={symbolParam.toUpperCase()} to={`/company/${symbolParam}`} active />
-      ) : null}
+      <TabItem
+        n={2}
+        label={tab2Symbol.toUpperCase()}
+        to={`/company/${tab2Symbol}`}
+        active={tab2Active}
+      />
       {TABS.filter((t) => t.n !== 1).map((t) => (
         <TabItem
           key={t.to}
