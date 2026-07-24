@@ -86,20 +86,61 @@ is silently absent, check these first.
 
 ## 2. Expected startup behaviour
 
-**A cold terminal looks broken for the first 45–120 seconds. This is normal.**
+**A cold terminal looks broken for the first several minutes, and fills over the first
+hour. This is normal.** The per-feature figures below were measured 2026-07-24 on the full
+1,513-ticker universe, on a fresh (un-throttled) process. Two mechanics explain the shape:
 
-| Elapsed | State |
-|---|---|
-| 0–45 s | `0/524` priced. Grid is empty. |
-| ~45–90 s | `524/524` priced in one step — the sweep fills the cache wholesale. |
-| ~2 min | Fundamentals land: P/E, market cap, dividend, 52w. |
-| ~2–4 min | SEC facts and filings land (524/524 coverage). |
+- **yfinance sweeps run concurrently** at `FETCH_CONCURRENCY` (8). The old `_YF_LOCK` that
+  serialized every yfinance call is gone (measured thread-safe on yfinance 1.5.1 — see
+  ARCHITECTURE §2), which is why fundamentals/earnings now fill in ~1–2 min rather than the
+  ~13/~60 min they took serialized. The ceiling is Yahoo's per-IP rate limit; the per-call
+  latencies below are healthy-case, and under throttling the wall-clock is longer. To avoid
+  doubling concurrent yfinance load at cold start, earnings is held back until fundamentals
+  finishes its first pass (see the Earnings row).
+- **yfinance throttles under sustained load.** Repeatedly cold-restarting the process (or a
+  long-running one polling every cycle) makes yfinance return slow responses and spurious
+  `possibly delisted` errors, which stretches all the yfinance-backed sweeps well past the
+  figures below. A freshly-started, then-left-alone process is fastest; the numbers below
+  assume that. See §Degradation.
+- **Coverage fills progressively, not all-at-once.** Both `_sweep` (fundamentals/earnings/
+  SEC) and `fetch_bulk_quotes` (quotes) mutate the same dict object the cache already holds,
+  so each ticker/batch becomes visible the instant its fetch returns — panels populate
+  gradually rather than flipping from empty to full. Quotes publish in `BULK_QUOTE_CHUNK`
+  (100-name) batches; the grid visibly fills ~100 rows at a time.
 
-This is the single most common false alarm. Measured on 2026-07-19, an audit run at t+45 s
-reported P/E coverage of **275/524** and `facts=False`; the same audit after the sweeps
-completed reported **524/524** and `facts=True`. **Nothing was wrong.** Do not diagnose
-anything until the log shows `refreshed quotes`, `refreshed fundamentals`, and
-`sec:facts coverage`.
+| Feature | First data | ~Full 1,513 coverage | Notes |
+|---|---|---|---|
+| **Quotes / prices** (grid, screener, heatmap, chart price, synthetic depth) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
+| **Fundamentals** (mkt cap, P/E, div, 52w, beta) | seconds | **~1.5–2 min** | 0.53 s/call, now run at `FETCH_CONCURRENCY=8` (no lock) — ~8× faster than when serialized. |
+| **Earnings tab** (EPS estimate, next date) | after fundamentals' first pass (or a 30 min cap) | ~6–8 min from then | 2.53 s/call at `FETCH_CONCURRENCY=8`, so ~5× slower per call than fundamentals. **Held back** until the fundamentals sweep finishes once (`_earnings_loop`, `config.EARNINGS_START_MAX_WAIT_SEC`) so the two per-ticker sweeps don't double the concurrent yfinance load at cold start. 24 h cadence after that. A few names legitimately have no yfinance earnings date. |
+| **SEC facts + filings** (SEC panel) | ~1 min | ~4–6 min each loop | CIK map loads in one fetch (**1,513/1,513 = 100% coverage**, measured); facts/filings then sweep per-ticker at `FETCH_CONCURRENCY=8` on SEC's own session. |
+| **Per-ticker news** | ~1 min | a few min | 10 min cadence; a full pass can approach the interval at 1,513 tickers. |
+| **Wire news / World / Econ (FRED)** | seconds | <1 min | Small fixed fetch sets, independent of universe size. |
+| **FERC / EIA** (energy-company & state data) | minutes | see coverage note | Gated on API keys; **not** universe-wide — see the coverage matrix below. |
+
+This progressive fill is the single most common false alarm. Measured on 2026-07-19 (at
+524 tickers), an audit at t+45 s reported P/E coverage of **275/524** and `facts=False`;
+after the sweeps completed it reported **524/524** and `facts=True`. **Nothing was wrong.**
+The same "empty then full" pattern holds at 1,513 tickers, just over the longer windows
+above. Do not diagnose anything until the log shows `refreshed quotes`,
+`refreshed fundamentals`, and `sec:facts coverage`.
+
+### Feature coverage across the universe — not everything is universe-wide
+
+Growing `UNIVERSE` to 1,513 tickers does **not** mean every panel now has data for every
+name. Three features are deliberately narrower, and this is by design:
+
+| Feature | Scope | Why |
+|---|---|---|
+| Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All 1,513 tickers** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution is 100%. |
+| **Bid/ask depth** (`depth-ladder.tsx`) | All priced tickers, but **synthetic** | Labelled "Simulated Depth (L2)". A seeded PRNG draws a book around the live price — real L2 needs a paid market-data feed. It is *not* a real quote, for any ticker. |
+| **FRED macro** (ECON tab: yield curve, PCE, unemployment, GDP, VIX, DXY) | **Global, not per-stock** | FRED here is macroeconomic series, universe-independent. There is no per-company or "energy-stock" FRED data — the ECON tab is the same regardless of universe size. |
+| **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. The 990 added mid/small-caps get **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
+| **EIA energy data** (`/api/eia/state/{state}`) | **By US state, not by ticker** | Keyed on state, not company; universe growth does not change it. Gated on `EIA_API_KEY`. |
+
+**To extend FERC coverage to a newly added energy name**, add its FERC legal-name prefixes
+to `TICKER_PREFIXES` in `server/ferc_project.py` and re-run the projection — the universe
+list alone does nothing for it.
 
 ### Market-closed behaviour is not a fault
 
@@ -321,7 +362,7 @@ defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the co
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
-| `/api/universe` | GET | | 524 tickers + all overlays. `X-As-Of` header. |
+| `/api/universe` | GET | | 1,513 tickers + all overlays. `X-As-Of` header. |
 | `/api/feed` | GET | | Feed panel (F2) |
 | `/api/alerts` | GET | | Movers |
 | `/api/news` | GET | | Wire + ticker news (F10) |
@@ -372,8 +413,11 @@ guessed snake_case field names against camelCase endpoints. Re-tested with corre
 | Frontend assets | 9/9 |
 | Unit tests | 70/70 |
 
-Field coverage on 524 tickers: price, market cap, P/E, dividend, 52w range **100%**;
-beta/EPS 98.5%; revenue 97.3%. SEC 524/524 CIK coverage.
+Field coverage measured 2026-07-19 on the then-524-ticker universe: price, market cap,
+P/E, dividend, 52w range **100%**; beta/EPS 98.5%; revenue 97.3%; SEC 524/524 CIK coverage.
+The universe has since grown to 1,513 (S&P Composite 1500); a full-universe bulk quote
+sweep on 2026-07-24 priced **1,506/1,513** (99.5%), but the fundamentals/SEC field-coverage
+figures above have **not** been re-measured against the larger set.
 
 Security specifically verified: session dies on logout; no username-existence leak; OTKs
 consumed exactly once then `null`; a third party reading another pair's thread gets `[]`;

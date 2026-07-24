@@ -1,12 +1,31 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNews } from "@/hooks/use-news";
+import { useUniverse } from "@/hooks/use-universe";
 import { Newspaper, ExternalLink } from "lucide-react";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 
-export function NewsFeed({ compact = false }: { compact?: boolean }) {
+export function NewsFeed({ compact = false, sector = "All" }: { compact?: boolean; sector?: string }) {
   const { data, isLoading, isError, error, refetch } = useNews();
+  const { data: universe } = useUniverse();
   const [showSummary, setShowSummary] = useState(true);
-  const rows = compact ? (data ?? []).slice(0, 8) : data;
+
+  // Headlines carry tickers, not a sector, so map ticker -> sector through the universe and
+  // keep a headline when any ticker it is tagged with belongs to the chosen sector. Wire
+  // headlines with no ticker fall out of a specific-sector view, which is the intent.
+  const sectorByTicker = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const r of universe ?? []) m.set(r.t, r.s);
+    return m;
+  }, [universe]);
+
+  const base = compact ? (data ?? []).slice(0, 8) : data;
+  const rows =
+    base && sector !== "All"
+      ? base.filter((n) => {
+          const tags = n.tagTicker ? [...n.tickers, n.tagTicker] : n.tickers;
+          return tags.some((t) => sectorByTicker.get(t) === sector);
+        })
+      : base;
 
   return (
     <section className="rounded-lg border border-hairline bg-card">
