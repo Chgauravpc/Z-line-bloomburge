@@ -401,9 +401,113 @@ backstop. See [MODELING.md](MODELING.md).
 
 **Wire format vs. display names.** The universe/quote payloads use terse keys (`t`, `n`,
 `p`, `chg`, `mc`) because they are bandwidth-sensitive and sent for 524 tickers on every
-poll. The FERC tables use full names (`legal_name`, `capacity_mw`) because those are read
-by a model writing SQL. Do not unify these conventions; they optimise for different
-readers.
+poll (`src/lib/repositories/types.ts` `UniverseItem`). The FERC tables use full names
+(`legal_name`, `capacity_mw`) because those are read by a model writing SQL. Do not unify
+these conventions; they optimise for different readers.
+
+### Data access layer
+
+Three layers, each with one job. `src/lib/repositories/*.ts` wrap the raw HTTP calls
+(`universe-repository.ts`, `sec-repository.ts`, …) — the only files that call `apiGet`/
+`apiPost` directly. `src/hooks/use-*.ts` wrap a repository call in a TanStack Query
+`useQuery`/`useMutation`. Components consume the hooks and never touch a repository or
+`fetch` directly. `api-client.ts` defines `ApiError` (status + message, thrown by `handle()`
+on any non-OK response) — every repository and the code below narrows on it, notably to
+tell a 4xx from a network failure.
+
+### Error handling — no mock/demo fallback
+
+There used to be a fourth layer under the hooks: `withFallback` (`hooks/with-fallback.ts`)
+tried the repository call and, on any failure, silently returned generated mock data
+(`lib/mock-data.ts`) and flipped the header to `DEMO DATA`. That hid outages behind
+plausible numbers and made every route's error branch dead code. Both files, and
+`lib/mock-fallback.ts`, are deleted (`e301a72`).
+
+In their place:
+
+- `hooks/tracked-query.ts` exports `tracked()`, which wraps a repository call, pings
+  `backend-status.ts`'s `setOnline()`/`setOffline()`, and **re-throws** rather than
+  swallowing the error. Every read hook — `use-universe.ts`, `use-feed.ts`, `use-world.ts`,
+  `use-econ.ts`, `use-news.ts`, `use-sec.ts`, `use-history.ts` — wraps its `queryFn` in it.
+  The copilot mutations (`use-copilot.ts`, `use-model-copilot.ts`) call their repositories
+  directly and are not wrapped in `tracked()` — a failed LLM turn is not a backend-offline
+  signal, it is answered in-band by the server (`COPILOT ERROR`/`COPILOT OFFLINE`, see §7).
+- The same file's `retryPolicy(failureCount, error)` is passed to every one of those hooks
+  as `retry:` — it retries a transient failure up to three times but never a 4xx
+  (`ApiError` with `status` 400–499), since a bad request or an expired session won't
+  succeed on a second try.
+- `components/panel-state.tsx` gives every panel three explicit states instead of the old
+  silent fourth one: `PanelLoading` (spinner or skeleton rows), `PanelError` (a message
+  derived from the thrown error, plus a `Retry` button when `onRetry` is passed), and
+  `PanelEmpty` (a real "nothing here" state, not a placeholder built to look occupied).
+  Eleven files consume them: `universe-table.tsx`, `chart-panel.tsx`, `sec-panel.tsx`,
+  `news-feed.tsx`, and the `feed`/`world`/`econ`/`news`/`earnings`/`heatmap` routes.
+- The status pill (`components/top-nav-controls.tsx` `StatusPill`) reads `useBackendOnline()`
+  from `lib/backend-status.ts` and renders `LIVE` or `OFFLINE` — the same store `tracked()`
+  updates, so any read hook's failure is what flips it, not a fetch a component runs itself.
+
+### Live quotes: one shared WebSocket
+
+`lib/repositories/quotes-stream.ts` owns a single `WebSocket` to `/ws/quotes`, fanned out to
+every subscriber through `useQuoteStream()` (`hooks/use-quote-stream.ts`), rather than one
+socket per component. Two bugs in the connection lifecycle were fixed together because they
+shared one symptom — `Insufficient resources` in the console, the feed dying, client count
+climbing across navigations (`25ed1e6`):
+
+1. **Identity-guarded handlers.** A socket's `onclose` used to null `this.ws` unconditionally;
+   because `close()` is async, a new socket opened by the next route could already be
+   installed by the time the old one's `onclose` fired, so it nulled the *new* socket's
+   reference and cleared its heartbeat. Every handler now closes over the socket it belongs
+   to and checks `isCurrent()` before touching shared state.
+2. **Deferred teardown across navigation.** Unsubscribing no longer closes the socket
+   immediately — React unmounts the old route before mounting the new one, so listener count
+   passes through zero on every navigation. `subscribe()`'s cleanup starts a
+   `IDLE_CLOSE_MS` (10 s) timer instead; the next page's subscription during that window
+   cancels it, so a route change costs nothing and a closed tab still stops streaming.
+
+A 15 s heartbeat (`ws.send("ping")`) and a 3 s reconnect delay round out the store; both are
+module-level constants at the top of the file.
+
+### LLM output rendering
+
+Both copilots render their answers through `components/markdown.tsx`'s `Markdown` component
+(`ai-console.tsx`, `routes/model.tsx`) — `react-markdown` + `remark-gfm`, replacing plain
+`whitespace-pre-wrap` text that used to show `**bold**` and table pipes literally
+(`25ed1e6`). `rehype-raw` is deliberately not installed: this text comes from a model, so raw
+HTML must stay inert rather than becoming an injection vector. The one custom renderer,
+`SafeLink`, keeps only `http(s)://` hrefs and renders anything else (`javascript:`, `data:`,
+a relative path the model invented) as plain text — the model can describe a link but cannot
+make the browser follow one it wrote itself.
+
+### User-owned local data
+
+Three browser-local stores, all following the same `useSyncExternalStore` + `localStorage`
+shape (subscribe/persist/list), all empty until the user acts:
+
+- `lib/watchlist.ts` — a `Set<string>` of tickers, toggled from the grid.
+- `lib/positions.ts` — the portfolio book (`routes/portfolio.tsx`). Adding a symbol already
+  held averages into the lot rather than duplicating it. There is no positions backend; this
+  replaced a fixed six-holding, ~$479K book every new account used to open to.
+- `lib/orders.ts` — a local log of demo tickets (`components/order-ticket.tsx`, the
+  `Blotter` tab). Nothing is routed anywhere — the button reads "Log demo ticket" and the
+  header says "Demo ticket · not routed" — it replaced a hardcoded blotter of invented fills.
+
+The screener (`routes/screener.tsx`) is the fourth surface Category-A work touched, though it
+holds no local store: it filters/sorts the same 524-row universe the Universe tab shows
+(search, sector, market-cap band, day move, P/E), re-pricing every row from
+`useQuoteStream()` the same way the portfolio does. It replaced eight hardcoded rows with an
+invented "AI signals" column (`1d3be8d`); there is no signals column now because there is no
+sentiment/flow pipeline behind one.
+
+### What is still sample data
+
+`components/depth-ladder.tsx` (used on the company page, `routes/company.$symbol.tsx`) is
+the one surface that still fabricates numbers, and it is the model the rest of this section
+followed: a seeded PRNG (`mulberry32`, keyed off the symbol and price) generates bid/ask
+levels around the live price. The panel is titled **"Simulated Depth (L2)"** with the copy
+"Synthetic order book — real L2 data requires a paid market-data feed, not available here"
+directly in the UI. Real L2 is out of scope without a paid feed; this is the honest way to
+show a depth-ladder-shaped panel without one.
 
 ## 9. Security posture
 
@@ -417,13 +521,16 @@ readers.
 | Cross-user reads | Message history is scoped to the session user; a third party gets `[]` |
 | SQL injection | Parameterised everywhere; an injection string in a ticker path returns 200 with an empty result |
 | API keys | Environment only, read at call time, never written to disk. `.env*` gitignored |
-| XSS in LLM output | Rendered with `textContent`, never `innerHTML` |
+| XSS in LLM output | `components/markdown.tsx`: `react-markdown` with no `rehype-raw`, so raw HTML in a model's answer renders as inert text, never `innerHTML`. Links are re-rendered through `SafeLink`, which drops anything but `http(s)://` to plain text. (This row described the pre-React `index.html` terminal, which used `textContent`; the React rewrite's equivalent guarantee is above.) |
 | Model-generated SQL | `ferc_sql.py`: SQLite authorizer (default-deny, **`ATTACH` denied**), object allowlist, `SELECT`-only, 50-row cap, 3s watchdog, audit log. `tests/test_ferc_sql.py` proves the attack works without the authorizer and fails with it |
 | Copilot ↔ `zlcg.db` | No copilot code path imports `server.db`. Backstopped by the `ATTACH` denial above — **the file split alone was not sufficient**, see §6 |
 | Copilot ↔ filesystem | No file-read tool exists. The copilot reaches cache keys, `ferc.db`'s curated objects, and `sec_client`'s public fetches — nothing else |
 
-All verified 2026-07-19, except the SQL gateway rows (2026-07-20); see
-[RUNBOOK.md](RUNBOOK.md) §Audit.
+All verified 2026-07-19, except the SQL gateway rows (2026-07-20) and the XSS row (updated
+2026-07-24). The XSS guarantee was checked in a real browser: an `<img onerror=…>` in a
+model answer rendered as inert text (no element created) and a `javascript:` link was
+dropped to plain text, while an `https://` link survived. See [RUNBOOK.md](RUNBOOK.md)
+§Audit.
 
 **Not yet addressed:** the LLM key is server-side and shared, so the OpenRouter rate limit
 is per-account, not per-user (`llm_budget.py` makes exhaustion legible but does not fix
