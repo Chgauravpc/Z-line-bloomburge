@@ -12,6 +12,7 @@ SUMPRODUCT, arithmetic) -- enough for what these templates emit, and no more.
 
 import io
 import re
+import statistics
 
 import openpyxl
 import pytest
@@ -22,6 +23,7 @@ from server import modeling
 CELL = re.compile(r"\$?([A-Z]{1,2})\$?(\d+)")
 RANGE = re.compile(r"\$?([A-Z]{1,2})\$?(\d+):\$?([A-Z]{1,2})\$?(\d+)")
 SUMPRODUCT = re.compile(r"^\(SUMPRODUCT\((.+?),\((.+?)\)\^-(.+?)\)(.*)$")
+AGG = re.compile(r"^(AVERAGE|MEDIAN|MIN|MAX)\((.+?)\)(.*)$", re.DOTALL)
 
 
 CROSS_SHEET = re.compile(r"'([^']+)'!(\$?[A-Z]{1,2}\$?\d+)")
@@ -65,6 +67,13 @@ class Evaluator:
             total = sum(self.value(a, seen) * b ** -self.value(e, seen)
                         for a, e in zip(a_cells, e_cells))
             return self._expr(f"({total!r}{rest}", seen)
+        agg = AGG.match(expr)
+        if agg:
+            fn, rng, rest = agg.groups()
+            vals = [self.value(x, seen) for x in self._cells(RANGE.match(rng))]
+            result = {"AVERAGE": statistics.fmean, "MEDIAN": statistics.median,
+                      "MIN": min, "MAX": max}[fn](vals)
+            return self._expr(f"({result!r}{rest}", seen)
         # Cross-sheet refs first: they must not be seen by the plain-cell substitution,
         # which would resolve them against the wrong sheet.
         expr = CROSS_SHEET.sub(

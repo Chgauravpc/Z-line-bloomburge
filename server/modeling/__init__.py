@@ -35,6 +35,13 @@ def build(spec: dict) -> tuple[bytes, dict]:
 def _summary(model, spec: dict) -> dict:
     """Exactly which inputs and assumptions went in, so the reply can list them and the user
     can check that nothing was invented."""
+    if model.key == "comps":
+        return {
+            "modelType": "comps", "title": model.title,
+            "company": spec.get("company") or "",
+            "target": (spec.get("target") or {}).get("ticker"),
+            "peers": [p.get("ticker") for p in spec.get("peers") or []]
+        }
     sections = spec.get("sections") or {}
     negative = [k for k, v in schema.orientations(model, spec).items()
                 if v < 0 and sections.get(k)]
