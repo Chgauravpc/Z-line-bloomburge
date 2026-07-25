@@ -34,7 +34,7 @@ from server import config
 # `debt` is still declared but not yet consumed. It is kept deliberately, as the interface the
 # debt schedule will read (roadmap issue #37, Phase 1); until then it is inert, and that is
 # recorded here rather than left for the next reader to discover.
-ROLES = ("cash", "retained_earnings", "debt")
+ROLES = ("cash", "retained_earnings", "debt", "da")
 
 
 @dataclass(frozen=True)
@@ -125,6 +125,19 @@ INCOME_STATEMENT = ModelType(
         Derived("ebit", "Operating income (EBIT)",
                 ((1, "revenue"), (-1, "operating_expenses")),
                 excludes=("gross_profit",), emphasis=True),
+        # EBITDA as a reconciliation FROM EBIT, not as a subtotal above it. D&A is a line the
+        # caller supplies inside a cost section and tags role='da', so it is already deducted by
+        # the time EBIT is struck -- presenting EBITDA above EBIT would imply an operating-expense
+        # block that excludes it, which is not the data we were given. Adding it back below,
+        # exactly as a non-GAAP reconciliation does in a filing, states the arithmetic honestly.
+        #
+        # Both rows require role:da: with no D&A identified there is no EBITDA row at all, rather
+        # than an "EBITDA" equal to EBIT. That distinction matters -- a reader who sees the label
+        # believes D&A was accounted for.
+        Derived("da_addback", "Add back: depreciation and amortisation",
+                ((1, "role:da"),), requires=("role:da",)),
+        Derived("ebitda", "EBITDA", ((1, "ebit"), (1, "da_addback")),
+                requires=("role:da",), emphasis=True),
         Derived("pretax_income", "Pre-tax income",
                 ((1, "ebit"), (1, "other_income_expense"))),
         Derived("tax_expense", "Income tax expense", ((1, "pretax_income"),),
@@ -981,6 +994,15 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                 role = row.get("role")
                 if role is not None and role not in ROLES:
                     problems.append(f"role '{role}' is not one of {', '.join(ROLES)}")
+                    break
+                # role='da' drives an add-back, so it only means anything on a line that was
+                # deducted. Tagged on revenue it would add D&A to EBIT that was never taken out,
+                # overstating EBITDA -- silently, and in the direction that flatters.
+                if role == "da" and not sec.deduction:
+                    problems.append(
+                        f"role 'da' on '{row.get('label')}' in section '{sec.key}': mark the "
+                        f"depreciation and amortisation line inside a cost section, since the "
+                        f"EBITDA row adds it back to EBIT and only a deducted line can be")
                     break
             else:
                 problems += _section_problems(sec, rows)

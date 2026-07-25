@@ -3,18 +3,25 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds eleven things:** an IB comparable-company analysis (comps), a DCF valuation, a
+**The agent builds fifteen things:** an income statement, a balance sheet, a cash-flow statement, a
+linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
 covenant-headroom analysis, a 13-week cash flow, and a budget variance. General market/finance
 questions are out of scope here and are redirected to the terminal AI console (⌘/Ctrl-J), which
 has the live-data tools.
 
-The advertised list is widened one entry at a time as each model type is finished and tested
+The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
-offer a model the moment it existed in the engine. The statement builders (income statement, balance
-sheet, cash flow, three-statement) remain in the engine and its tests but are **not advertised**;
-they are on the roadmap in issue #37.
+have offered a model the moment it existed in the engine. **That lock is now fully lifted:** every
+type the engine can build is reachable, through `build_model` or through a tool of its own (comps
+and ratios have their own, because they source their own figures rather than taking a spec of the
+user's rows). A test asserts nothing is stranded, so a type added to the engine and left unexposed
+fails the suite rather than quietly becoming dead weight a reader mistakes for a feature.
+
+The statement builders were the last to be advertised. They had been complete and tested since v1
+and held back by the comps+DCF scope lock, so nothing about them changed except that the copilot may
+now offer them — plus the EBITDA reconciliation described in §3l, which they had been missing.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -495,6 +502,32 @@ cost line:     =IF(variance <= 0, "favourable", "unfavourable")
 list of lines — but the agent is told, in the system prompt and again in the spec doc, to set it on
 every expense row. Without it a department that overspent by 20% reads as favourable.
 
+### 3l. EBITDA on the income statement
+
+The P&L used to run Gross profit → EBIT with no EBITDA anywhere, which for a reference that treats
+EBITDA as a headline figure was a real hole. It is now a **reconciliation from EBIT**, not a
+subtotal above it:
+
+```
+Operating income (EBIT)
+Add back: depreciation and amortisation
+EBITDA
+```
+
+That ordering follows from the data we are given. D&A is a line the caller supplies *inside* a cost
+section and tags `role="da"`, so it is already deducted by the time EBIT is struck. Presenting
+EBITDA above EBIT would imply an operating-expense block that excludes it — which is not what the
+user handed us. Adding it back below, exactly as a non-GAAP reconciliation does in a filing, states
+the arithmetic honestly and leaves the user's own expense lines untouched.
+
+**No tagged D&A means no EBITDA row at all.** Not an EBITDA equal to EBIT. A reader who sees the
+label believes depreciation was accounted for, so a row that silently omitted it would be worse
+than its absence — and the agent is told to ask which line is D&A rather than guess.
+
+The add-back inherits its section's sign orientation, so D&A supplied as `50` and D&A supplied as
+`−50` both add back `+50`. Without that, one of the two conventions would have reported EBITDA a
+hundred adrift on a fifty-unit line.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -502,15 +535,24 @@ from the label, because the user names it whatever their company names it — "C
 equivalents", "Treasury float", "Cash & ST investments".
 
 So a row may carry an optional `role` from `schema.ROLES`
-(`cash`, `retained_earnings`, `debt`). The **label stays the user's**; the role
+(`cash`, `retained_earnings`, `debt`, `da`). The **label stays the user's**; the role
 is how the engine knows which relationship to enforce:
 
 - `role="cash"` → forecast columns take `='Cash Flow'!<ending cash>`
 - `role="retained_earnings"` → forecast columns roll forward with `'Income Statement'!<net income>`
+- `role="da"` → identifies the depreciation and amortisation line so the P&L can reconcile to
+  EBITDA (§3l). Only valid inside a **deduction** section, and validation refuses it elsewhere:
+  the row drives an add-back, so on revenue it would add back D&A that was never taken out.
 - `role="debt"` → declared but **not yet consumed**; it is the interface the debt schedule will
   read (issue #37, Phase 1). A `net_income` role also used to be offered and was never read — the
   linker reaches the income statement through the derived `net_income` row key, not a role — so it
   was removed rather than left to imply a link that never happened.
+
+Roles are registered when the sheet is **planned**, not when it is written. A derived row that
+`requires` a role could otherwise never see it: the `present` set is built before any row is
+written, so `role:da` would have appeared one pass too late and the EBITDA row would never have
+materialised. A role also inherits its section's sign orientation, which is what lets the add-back
+come out positive whether the user typed D&A as 50 or as −50.
 
 The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
@@ -520,19 +562,42 @@ to agree rather than asserted to.
 
 Three sources, in the order the copilot should reach for them:
 
-1. **`get_sec_financials(ticker)`** — as-filed headline totals from the terminal's own
-   `sec:facts` cache: revenue, net income, EPS, assets, liabilities, equity, shares, and a
-   quarterly revenue trend. This is a **seed, not a complete statement** — it carries no
-   line-item detail, so the tool says so in its own result to stop the model deriving missing
-   lines from it.
+1. **`get_sec_financials(ticker)`** — as-filed figures from the terminal's own `sec:facts` cache,
+   in **two separate blocks**: the latest *quarter* (revenue, net income, EPS) alongside
+   point-in-time balance-sheet totals, and a *full-year* income statement down to net income —
+   cost of revenue, gross profit, operating income, D&A, interest and tax. Keeping them apart is
+   not tidiness: pairing an annual cost against a quarterly revenue produces a margin wrong by
+   about four times, and a flat payload would not have told the model which basis it held.
+
+   Still a **seed, not a complete statement**. Operating expenses are not broken out — filers do
+   not tag them at this level — so the tool says so in its own result to stop the model backing
+   them out of the totals.
 
    This used to read "there is no cost or expense breakdown in SEC company facts", which
    overstated the limit: `CostOfRevenue`, `IncomeTaxExpenseBenefit`, `AssetsCurrent`,
    `InventoryNet` and the rest are all in the `companyfacts` JSON this module already downloads
-   whole — they simply were not pulled. The ratio layer (§3c) now pulls them. What is genuinely
-   unavailable is *dimensional* detail: anything reported on an axis (per-tranche debt terms,
-   per-segment operating income) is flattened out of `companyfacts` and has to come from the
-   filing's own tables instead.
+   whole — they simply were not pulled. The ratio layer (§3c) pulls them and the income statement
+   now surfaces them. What is genuinely unavailable is *dimensional* detail: anything reported on
+   an axis (per-tranche debt terms, per-segment operating income) is flattened out of
+   `companyfacts` and has to come from the filing's own tables instead.
+
+   **Two extraction defects, both found by probing real filers rather than by review, and neither
+   of which looked like an error.** `_pick` walked the tag list and took the first tag with *any*
+   data, so a filer that had migrated concepts served its old one forever: Microsoft reported
+   `CostOfRevenue` through FY2017 and `CostOfGoodsAndServicesSold` since, and we returned the
+   FY2017 figure of 34.3bn beside FY2025 revenue of 281.7bn — gross margin 28% too high, and
+   entirely plausible on the page. It now ranks candidates (annual before quarterly, then most
+   recent period, then tag order) so freshness wins while the tuple's preference still decides
+   between concepts reported for the *same* period.
+
+   Separately, a concept a filer has abandoned kept being served indefinitely. Caterpillar tagged
+   `GrossProfit` only quarterly and stopped in 2020, so the quarterly fallback offered a Q4-2020
+   figure against FY2025 revenue — a 4% gross margin where the real one is about 34%. Exxon's
+   `InventoryNet` stopped in 2012. Anything more than `_STALE_MONTHS` (24) behind the filer's own
+   most recent reporting is now dropped, because absent is the honest answer: a missing driver
+   becomes a question, and a stale number is a guess wearing a citation. Across a twelve-filer
+   probe this corrected 16 values and dropped 13 — every one of the drops verified as abandoned
+   data, several of them years old.
 2. **`get_uploaded_inputs()`** — an `.xlsx` or `.csv` the user dragged in. Expected shape is
    a label column then one column per period, first row a header. Accounting formats parse
    (`1,200.5`, `(45.0)` → −45.0, `$`/`€`/`£`, trailing `%` → decimal); anything that does

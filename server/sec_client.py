@@ -218,8 +218,38 @@ def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> s
     return tags[0]
 
 
+# How far behind a filer's own most recent reporting a figure may be and still be offered as
+# current. Two years is deliberately generous -- a full year plus filing lag plus room -- because
+# the target is abandoned data, not merely lagging data.
+_STALE_MONTHS = 24
+
+
+def _latest_end(facts: dict) -> str | None:
+    """The most recent period this filer reported anything for: the yardstick for staleness.
+
+    Anchored on more than revenue. A filer whose revenue tags we happen not to match would
+    otherwise yield no reference at all, and the staleness check below would silently do nothing
+    for that company -- a guard that quietly stops guarding is worse than no guard, because the
+    payload looks identically trustworthy either way. `Assets` is the backstop: every filer tags
+    it, every period.
+    """
+    ends = [p["end"] for p in _concept_points(facts, _REV_TAGS, "USD") if p.get("end")]
+    if not ends:
+        ends = [p["end"] for p in _concept_points(facts, ("Assets",), "USD") if p.get("end")]
+    return max(ends, default=None)
+
+
+def _months_apart(earlier: str, later: str) -> int:
+    try:
+        ey, em = int(earlier[:4]), int(earlier[5:7])
+        ly, lm = int(later[:4]), int(later[5:7])
+    except (ValueError, IndexError):
+        return 0
+    return (ly - ey) * 12 + (lm - em)
+
+
 def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD"):
-    """Latest value for the first of `tags` that has data, with its provenance.
+    """Best value across `tags`, with its provenance: freshest data wins, not first tag listed.
 
     `instant` picks a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual
     flow, falling back to the latest flow of any duration when a filer tags no full year.
@@ -228,8 +258,20 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
     QUARTER, and pairing a quarterly operating income with an annual revenue understates a margin
     roughly fourfold -- an error that looks entirely plausible on the page. Consumers can now see
     which they were handed instead of assuming.
+
+    **Why this ranks rather than taking the first tag with data.** Filers migrate tags, and the old
+    one keeps its history forever: Microsoft reported `CostOfRevenue` through FY2017 and has used
+    `CostOfGoodsAndServicesSold` since, so a first-match loop returned 34.3bn -- an eight-year-old
+    figure -- beside FY2025 revenue of 281.7bn. Nothing in the payload said the two were years
+    apart, and gross margin came out 28% too high while looking entirely ordinary. Every
+    multi-tag driver had this, not just cost of revenue.
+
+    Ranking is (annual before quarterly, then most recent period, then tag order). Tag order still
+    decides between tags a filer reports for the SAME period, which is the preference the tuple was
+    written to express; it just no longer outranks being current.
     """
-    for tag in tags:
+    best = None
+    for i, tag in enumerate(tags):
         pts = _concept_points(facts, (tag,), unit)
         if not pts:
             continue
@@ -239,9 +281,25 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
             annual = _latest(_annual(pts))
             p = annual or _latest_flow(pts)
             basis = "annual" if annual is not None else "quarterly"
-        if p is not None and p.get("val") is not None:
-            return p["val"], _prov(p, tag, basis=basis)
-    return None, None
+        if p is None or p.get("val") is None:
+            continue
+        # -i so that, at equal freshness, the EARLIER tag in the tuple sorts higher.
+        key = (basis != "quarterly", p.get("end") or "", -i)
+        if best is None or key > best[0]:
+            best = (key, p["val"], _prov(p, tag, basis=basis))
+    if best is None:
+        return None, None
+
+    # Abandoned concepts, dropped rather than served. Caterpillar tagged GrossProfit only
+    # QUARTERLY and stopped in 2020, so the quarterly fallback offered a Q4-2020 figure beside
+    # FY2025 revenue: a 4% gross margin against a real ~34%, with a `basis` of "quarterly" that
+    # was true and still told the reader nothing about it being five years old. Absent is the
+    # honest answer -- the engine's rule is that a missing driver becomes a question, never a
+    # guess, and a stale number is a guess wearing a citation.
+    ref, end = _latest_end(facts), best[0][1]
+    if ref and end and _months_apart(end, ref) > _STALE_MONTHS:
+        return None, None
+    return best[1], best[2]
 
 
 def _supersede(points: list[dict]) -> tuple[list[dict], list[dict]]:

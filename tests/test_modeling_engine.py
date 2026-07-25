@@ -354,12 +354,14 @@ def test_unknown_role_is_rejected():
 
 
 # A figure that one model computes is, in another, sometimes a genuine input. credit_capacity is
-# point-in-time: it has no statements to compute EBIT FROM, and EBIT is a covenant-defined term the
-# user reads off their credit agreement, so taking it as an input is the honest construction --
-# deriving it would force a D&A field that the agreement may not use. Anything added to this set
-# needs the same argument: the model must have no way to derive the figure itself, which the
-# per-model assertion below enforces unconditionally.
-_INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER = {("credit_capacity", "ebit")}
+# point-in-time: it has no statements to compute EBIT or EBITDA FROM, and both are terms the credit
+# agreement DEFINES -- the user reads them off the contract, and a covenant's "EBITDA" routinely
+# differs from the income statement's by add-backs the agreement names. Deriving them here would
+# quietly substitute our arithmetic for the lender's. Anything added to this set needs the same
+# argument: the model must have no way to derive the figure itself, which the per-model assertion
+# below enforces unconditionally.
+_INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER = {("credit_capacity", "ebit"),
+                                          ("credit_capacity", "ebitda")}
 
 
 def test_spec_has_no_field_for_a_derived_figure():

@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from server import config, llm
-from server.modeling import store, uploads
+from server.modeling import schema, store, templates, uploads
 from server.routers import model_copilot
 
 
@@ -104,8 +104,29 @@ def test_sec_seed_reports_only_what_the_cache_holds(monkeypatch):
                                     "asOf": "2025-12-31", "trend": []}})
     out = model_copilot._get_sec_financials("nsc")
     assert "3100000000" in out.replace(".0", "") or "3.1e+09" in out
-    assert "NOT a full statement" in out
+    assert "NOT a complete statement" in out
     assert "liabilities" not in out
+    # The cached entry carries no annual figures, so the annual block must be absent rather than
+    # present-and-empty: an empty object reads as "the filer reports nothing", which is a
+    # different claim from "we did not fetch it". Matched as a dict key, not as a substring --
+    # the note names the block too, and that mention is not the block.
+    assert "'annualIncomeStatement':" not in out
+
+
+def test_the_sec_seed_separates_annual_figures_from_the_latest_quarter(monkeypatch):
+    """Mixing the two silently multiplies a margin by about four. The payload keeps them in
+    different blocks and the note says which is which, so the model cannot pair them by accident
+    without ignoring a label it was handed."""
+    from server.cache import cache
+    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "revAnnual": 12.2e9, "cogs": 7.0e9,
+                                    "grossProfit": 5.2e9, "da": 1.4e9, "netIncomeAnnual": 2.9e9,
+                                    "asOf": "2025-12-31", "trend": []}})
+    out = model_copilot._get_sec_financials("nsc")
+    assert "'annualIncomeStatement':" in out
+    assert "'latestQuarter':" in out
+    assert "12200000000" in out.replace(".0", "") or "1.22e+10" in out
+    assert "FULL-YEAR" in out and "QUARTER" in out
 
 
 def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
@@ -314,11 +335,16 @@ def test_tool_schema_descriptions_forbid_supplying_derived_values():
                  if t["function"]["name"] == "build_model")
     desc = build["function"]["description"]
     assert "never a subtotal" in desc
-    # v1 scope lock: build_model advertises DCF only; the statement types stay in the engine
-    # (and its tests) but are not offered to the agent.
     assert "dcf" in desc
+    # Whatever is advertised, the prohibition is what the description must carry: the agent may
+    # name sections and assumptions and never a computed figure. The statement types made this
+    # sharper rather than softer -- they are the models with the most subtotals to smuggle.
     for key in ("income_statement", "balance_sheet", "cash_flow", "three_statement"):
-        assert key not in desc
+        assert key in desc
+    derived = {d.key for m in schema.MODEL_TYPES.values() for d in m.derived}
+    for key in ("gross_profit", "net_income", "ebitda", "balance_check"):
+        assert key in derived
+        assert f"'{key}'" not in desc, f"{key} is derived and must not read as a field to supply"
 
 
 def test_comps_tools_are_scoped_and_numberless():
@@ -338,18 +364,33 @@ def test_system_prompt_forbids_inventing_and_renaming():
     assert "ASK THE USER FOR IT" in p
 
 
-def test_build_model_advertises_only_the_finished_model_types():
-    """The advertised list is widened one entry at a time as each model is finished, rather than
-    exposing everything in MODEL_TYPES -- which would offer a model the moment it existed in the
-    engine, tested or not."""
+def test_every_advertised_model_type_is_one_the_engine_can_actually_build():
+    """The list was widened one entry at a time as each model was finished, rather than exposing
+    everything in MODEL_TYPES -- which would offer a model the moment it existed in the engine,
+    tested or not. Now that all of them are finished the guard inverts: nothing may be advertised
+    that the engine cannot build, so a key deleted or renamed in the schema fails here instead of
+    at a user's request."""
     build = next(t for t in model_copilot.TOOL_SCHEMAS
                  if t["function"]["name"] == "build_model")
     desc = build["function"]["description"]
     assert "dcf" in desc and "debt_schedule" in desc
-    for not_yet in ("income_statement", "balance_sheet", "cash_flow", "three_statement"):
-        assert not_yet not in desc
-    # comps has its own tool, because it sources its own figures rather than taking a spec.
+    for key in model_copilot._ADVERTISED:
+        assert key in schema.MODEL_TYPES, f"{key} is advertised but not a model type"
+        assert key in templates.BUILDERS, f"{key} is advertised with no builder"
+        assert key in desc, f"{key} is advertised but absent from the tool description"
+    # comps and ratios have their own tools, because they source their own figures rather than
+    # taking a spec of the user's rows.
     assert "comps" not in model_copilot._ADVERTISED
+    assert "ratios" not in model_copilot._ADVERTISED
+
+
+def test_no_model_type_is_stranded_in_the_engine():
+    """The v1 scope lock is fully lifted, so every type the engine can build is reachable --
+    through build_model, or through a tool of its own. A type in MODEL_TYPES that no tool exposes
+    is dead weight a reader would mistake for a feature."""
+    own_tool = {"comps", "ratios"}
+    stranded = set(schema.MODEL_TYPES) - set(model_copilot._ADVERTISED) - own_tool
+    assert not stranded, f"built but unreachable: {sorted(stranded)}"
 
 
 def test_the_debt_schedule_tranche_shape_is_documented_for_the_model():

@@ -164,3 +164,94 @@ def test_derived_provenance_names_its_inputs_instead_of_a_filing_line():
     assert prov["derived"] == "operating income + D&A"
     assert prov["from"] == ["operatingIncome", "da"]
     assert "tag" not in prov, "a computed figure must not claim a filing line"
+
+
+# --- _pick: freshest wins, and abandoned concepts are dropped -------------------------------
+#
+# Both defects below were found by probing real filers while wiring the income statement into the
+# modelling agent, not by review, and neither showed as an error -- each produced a plausible
+# number of the right order of magnitude sitting beside current figures.
+
+def _annual_pt(val, year, tag_end="12-31"):
+    return _pt(val, start=f"{year}-01-01", end=f"{year}-{tag_end}", fy=year)
+
+
+def _rev_anchor(latest_year):
+    """Revenue is the yardstick _latest_end measures staleness against."""
+    return [_annual_pt(1_000, y) for y in range(latest_year - 3, latest_year + 1)]
+
+
+def test_pick_takes_the_freshest_tag_not_the_first_one_listed():
+    """Microsoft reported CostOfRevenue through FY2017 and CostOfGoodsAndServicesSold since. A
+    first-match loop returned the FY2017 figure beside FY2025 revenue -- gross margin 28% too
+    high, and nothing in the payload said the two were eight years apart."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(34_261, 2017)],
+        CostOfGoodsAndServicesSold=[_annual_pt(87_831, 2025)],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 87_831
+    assert prov["tag"] == "CostOfGoodsAndServicesSold"
+
+
+def test_tag_order_still_decides_between_tags_of_the_same_vintage():
+    """Freshness outranks tag order; it does not replace it. Where a filer reports both concepts
+    for the SAME period, the tuple's preference is what the tuple was written to express."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(500, 2025)],
+        CostOfGoodsAndServicesSold=[_annual_pt(900, 2025)],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 500, "CostOfRevenue is listed first and is equally current"
+    assert prov["tag"] == "CostOfRevenue"
+
+
+def test_an_annual_figure_outranks_a_more_recent_quarter():
+    """A quarter is not a better answer for being newer -- pairing it with annual revenue is the
+    fourfold-margin error the basis flag exists to warn about. Prefer the year, and say so."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(4_000, 2024)],
+        CostOfGoodsAndServicesSold=[_pt(1_100, start="2025-07-01", end="2025-09-30", fp="Q3")],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 4_000
+    assert prov["basis"] == "annual"
+
+
+def test_an_abandoned_concept_is_dropped_rather_than_served():
+    """Caterpillar tagged GrossProfit only QUARTERLY and stopped in 2020, so the quarterly
+    fallback offered a Q4-2020 figure beside FY2025 revenue: a 4% gross margin against a real
+    ~34%. Exxon's InventoryNet stopped in 2012. Absent is the honest answer -- a missing driver
+    becomes a question, and a stale number is a guess wearing a citation."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        GrossProfit=[_pt(2_786, start="2020-10-01", end="2020-12-31", fy=2020, fp="Q4")],
+    )
+    val, prov = sec_client._pick(facts, ("GrossProfit",), instant=False)
+    assert val is None and prov is None
+
+
+def test_a_merely_lagging_figure_is_still_served():
+    """The target is abandoned data, not lagging data. A full year plus filing lag must survive,
+    or every filer loses its annual drivers for the months before the next 10-K."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        GrossProfit=[_annual_pt(5_200, 2024)],
+    )
+    val, _ = sec_client._pick(facts, ("GrossProfit",), instant=False)
+    assert val == 5_200
+
+
+def test_staleness_has_a_yardstick_even_when_revenue_tags_do_not_match():
+    """A guard that quietly stops guarding is worse than no guard: the payload looks identically
+    trustworthy either way. Assets is the backstop anchor."""
+    facts = _facts(
+        Assets=[_pt(90_000, end="2025-12-31")],
+        InventoryNet=[_pt(15_160, end="2012-06-30", fy=2012)],
+    )
+    assert sec_client._latest_end(facts) == "2025-12-31"
+    val, _ = sec_client._pick(facts, ("InventoryNet",), instant=True)
+    assert val is None, "the 2012 inventory must not be offered as current"

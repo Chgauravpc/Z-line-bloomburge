@@ -37,18 +37,28 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly eleven "
-    "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly fifteen "
+    "kinds: an income statement, a balance sheet, a cash-flow statement, a linked three-statement "
+    "model, an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
     "with a cash sweep, a ratio analysis, a leveraged buyout, a precedent-transactions analysis, "
     "a merger model, a sum-of-the-parts, a debt-capacity and covenant-headroom analysis, a "
     "13-week cash flow, and a budget variance. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
-    "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
-    "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those eleven models, tell the user to ask the terminal AI Console "
-    "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
-    "from memory.\n\n"
+    "news, macro, 'what is a good WACC', 'how did the stock do'. For anything outside those "
+    "fifteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
+    "which has the live-data tools, and stop. Do not answer it from memory.\n\n"
+
+    "STATEMENTS. income_statement, balance_sheet and cash_flow each stand alone; "
+    "three_statement links them, so net income flows to retained earnings and ending cash to "
+    "the balance sheet, and the balance check must read zero. The engine sets no line items of "
+    "its own: sections are the USER'S rows, in their words, so ask what they have rather than "
+    "imposing a chart of accounts. Two things to get right. Costs may be given as positives or "
+    "as negatives and the engine reads the convention off the data, so do NOT flip signs to "
+    "'help' -- pass the figures as the user stated them. And to get an EBITDA row, tag the "
+    "depreciation and amortisation line with role='da' inside whichever cost section holds it; "
+    "without that tag there is no EBITDA row at all, which is correct, because an EBITDA that "
+    "silently equalled EBIT would be a lie. Never guess which line is D&A -- ask.\n\n"
 
     "HOW THE WORKBOOK IS PRODUCED. You never write numbers into cells. A deterministic engine "
     "lays out sourced inputs and writes every derived cell as a live Excel formula -- "
@@ -220,11 +230,28 @@ def _get_sec_financials(ticker: str) -> str:
                               ("liabilities", facts.get("liabilities")),
                               ("equity", facts.get("equity"))) if v is not None
         },
+        # Annual-basis income-statement drivers. Kept in their own block, and labelled annual,
+        # because the headline figures above are the latest QUARTER: pairing an annual cost
+        # against a quarterly revenue silently produces a margin that is wrong by about 4x, and
+        # nothing in a flat payload would have told the model which basis it was holding.
+        "annualIncomeStatement": {
+            k: v for k, v in (("revenue", facts.get("revAnnual")),
+                              ("costOfRevenue", facts.get("cogs")),
+                              ("grossProfit", facts.get("grossProfit")),
+                              ("operatingIncome", facts.get("operatingIncome")),
+                              ("depreciationAndAmortisation", facts.get("da")),
+                              ("interestExpense", facts.get("interestExpense")),
+                              ("pretaxIncome", facts.get("pretaxIncome")),
+                              ("taxExpense", facts.get("taxExpense")),
+                              ("netIncome", facts.get("netIncomeAnnual"))) if v is not None
+        },
         "sharesOutstanding": facts.get("shares"),
         "quarterlyRevenueTrend": facts.get("trend") or [],
-        "note": ("These are as-filed headline totals, NOT a full statement -- there is no "
-                 "cost or expense breakdown here. Treat them as a seed and ask the user for "
-                 "anything else the model needs. Do not derive missing lines from them."),
+        "note": ("As-filed figures, NOT a complete statement. The headline block is the latest "
+                 "QUARTER; annualIncomeStatement is FULL-YEAR -- never mix the two in one model. "
+                 "Operating expenses are not broken out by filers at this level, so ask the user "
+                 "for their expense lines rather than backing them out. Anything absent here is "
+                 "absent from the filing: ask for it. Do not derive missing lines."),
     }
     return str({k: v for k, v in out.items() if v not in (None, {}, [])})
 
@@ -454,7 +481,8 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
+_ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statement",
+               "dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
                "credit_capacity", "cash_13week", "variance")
 
 
@@ -628,10 +656,12 @@ TOOL_SCHEMAS = [
             "name": "get_sec_financials",
             "description": (
                 "Look up a company's as-filed SEC headline financials to seed a model: "
-                "latest revenue, net income, EPS, total assets, liabilities, equity, shares "
-                "outstanding, and a quarterly revenue trend. Returns only what the terminal "
-                "holds -- there is no cost or expense breakdown, so this is a starting point "
-                "and never a complete statement. Call it when the user names a ticker."
+                "latest-quarter revenue, net income and EPS; total assets, liabilities, equity "
+                "and shares outstanding; a quarterly revenue trend; and a full-year income "
+                "statement down to net income, including cost of revenue, gross profit, "
+                "operating income, D&A, interest and tax. Operating expenses are NOT broken out "
+                "-- filers do not tag them at this level -- so this seeds a model and is never a "
+                "complete statement. Call it when the user names a ticker."
             ),
             "parameters": {
                 "type": "object",
