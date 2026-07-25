@@ -623,6 +623,142 @@ def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
         ws.column_dimensions[cidx].width = 20
 
 
+# --- debt schedule ----------------------------------------------------------------------
+
+def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
+    """Tranched debt with mandatory amortisation and a cash sweep, entirely in formulas.
+
+    Layout is two-pass -- every row's number is reserved before any formula is written -- because
+    a tranche's sweep references the cash pool computed below it, and the pool references the total
+    interest computed from the tranche blocks above.
+
+    The one modelling decision that shapes everything: **interest is charged on the opening
+    balance**. Charging it on the closing balance is circular (interest consumes cash, cash drives
+    the sweep, the sweep sets the closing balance) and needs Excel's iterative calculation to
+    settle. Opening-balance interest makes period n depend only on n-1, which is a chain -- so
+    every figure here is verifiable, and a reader can follow the arithmetic without trusting a
+    converged number they cannot reproduce.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    write_statement(sheet, model, spec)
+
+    tranches = sorted(spec.get("tranches") or [],
+                      key=lambda t: (t.get("priority") if isinstance(t.get("priority"), int)
+                                     else 99))
+    cols = list(sheet.data_cols())
+    a = sheet.assumption
+    cash_row = sheet.rows["cash_available"]
+
+    # --- pass one: reserve every row -----------------------------------------------------
+    sheet.blank()
+    ws = sheet.ws
+    ws.cell(sheet.cursor, LABEL_COL, "TRANCHES").font = SECTION_FONT
+    sheet.cursor += 1
+
+    blocks = []
+    for t in tranches:
+        label = str(t.get("label"))
+        ws.cell(sheet.cursor, LABEL_COL, label).font = TOTAL_FONT
+        sheet.cursor += 1
+        rows = {}
+        # The rate and amortisation share are input CELLS, not numbers baked into the interest
+        # formula. A rate embedded in `=B12*0.075` cannot be changed by the person reviewing the
+        # model, which defeats the point of shipping a live workbook.
+        for key, text in (("rate", "  Interest rate"),
+                          ("amort_pct", "  Mandatory amortisation (% of original)"),
+                          ("opening", "  Opening balance"),
+                          ("interest", "  Interest on the opening balance"),
+                          ("mandatory", "  Mandatory amortisation"),
+                          ("sweep", "  Cash sweep"),
+                          ("closing", "  Closing balance")):
+            rows[key] = sheet.label_row(text, TOTAL_FONT if key == "closing" else None)
+        blocks.append((t, rows))
+        sheet.blank()
+
+    ws.cell(sheet.cursor, LABEL_COL, "CASH SWEEP WATERFALL").font = SECTION_FONT
+    sheet.cursor += 1
+    r_interest = sheet.label_row("Total interest", TOTAL_FONT)
+    r_mandatory = sheet.label_row("Total mandatory amortisation", TOTAL_FONT)
+    r_pool = sheet.label_row("Cash available to sweep (after interest, amortisation and minimum "
+                             "cash)")
+    pool_rows = [sheet.label_row(f"  Remaining after {t.get('label')}") for t, _ in blocks]
+    sheet.blank()
+    r_swept = sheet.label_row("Total debt repaid (amortisation and sweep)", TOTAL_FONT)
+    r_close = sheet.label_row("Total closing debt", TOTAL_FONT)
+    r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
+
+    # --- pass two: write the terms, then the formulas -------------------------------------
+    b = col(FIRST_DATA_COL)
+    for t, rows in blocks:
+        ws.cell(rows["rate"], FIRST_DATA_COL, t.get("rate")).number_format = FMT["pct"]
+        ws.cell(rows["amort_pct"], FIRST_DATA_COL,
+                t.get("amortisation") or 0.0).number_format = FMT["pct"]
+
+    for ci, c in enumerate(cols):
+        cl = col(c)
+        prev = col(c - 1) if ci else None
+
+        for t, rows in blocks:
+            rate_ref = f"${b}${rows['rate']}"
+            amort_ref = f"${b}${rows['amort_pct']}"
+            # The original principal IS the first period's opening balance, so the amortisation
+            # formula points at that cell rather than repeating the number. Amortisation off the
+            # CURRENT balance would slow as the loan repaid, which is not how a term loan works.
+            orig_ref = f"${b}${rows['opening']}"
+            if ci == 0:
+                # The only literal in the schedule proper: the balance the caller started with.
+                ws.cell(rows["opening"], c, t.get("opening")).number_format = MONEY
+            else:
+                _put(sheet, rows["opening"], c, f"={prev}{rows['closing']}")
+            _put(sheet, rows["interest"], c, f"={cl}{rows['opening']}*{rate_ref}")
+            # Capped at what is actually outstanding, so a facility the sweep already repaid does
+            # not keep amortising into a negative balance.
+            _put(sheet, rows["mandatory"], c,
+                 f"=MIN({cl}{rows['opening']},{orig_ref}*{amort_ref})")
+
+        _put(sheet, r_interest, c,
+             "=" + "+".join(f"{cl}{rows['interest']}" for _t, rows in blocks))
+        _put(sheet, r_mandatory, c,
+             "=" + "+".join(f"{cl}{rows['mandatory']}" for _t, rows in blocks))
+        # Cash left for the sweep: what debt service did not consume, less the cash the business
+        # is required to keep, times the share the agreement actually sweeps. Floored at zero --
+        # a shortfall does not become a negative repayment.
+        _put(sheet, r_pool, c,
+             f"=MAX(0,({cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}-{a('minimum_cash')})"
+             f"*{a('sweep_pct')})")
+
+        prior_pool = f"{cl}{r_pool}"
+        for (t, rows), pool_row in zip(blocks, pool_rows):
+            sweepable = t.get("sweepable", True)
+            if sweepable:
+                # Capped twice over: by the cash in the pool, and by what is left outstanding
+                # after mandatory amortisation. Either cap alone would let the schedule repay
+                # money it does not have, or more than it owes.
+                _put(sheet, rows["sweep"], c,
+                     f"=MIN({prior_pool},{cl}{rows['opening']}-{cl}{rows['mandatory']})")
+            else:
+                _put(sheet, rows["sweep"], c, "=0")
+            _put(sheet, pool_row, c, f"={prior_pool}-{cl}{rows['sweep']}")
+            prior_pool = f"{cl}{pool_row}"
+
+        for _t, rows in blocks:
+            _put(sheet, rows["closing"], c,
+                 f"={cl}{rows['opening']}-{cl}{rows['mandatory']}-{cl}{rows['sweep']}")
+
+        _put(sheet, r_swept, c,
+             f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
+        _put(sheet, r_close, c,
+             "=" + "+".join(f"{cl}{rows['closing']}" for _t, rows in blocks))
+        # A visible proof rather than an assertion: total sweep less the pool it came from.
+        _put(sheet, r_check, c,
+             "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -630,4 +766,5 @@ BUILDERS = {
     "dcf": build_dcf,
     "three_statement": build_three_statement,
     "comps": build_comps,
+    "debt_schedule": build_debt_schedule,
 }

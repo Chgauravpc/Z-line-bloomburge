@@ -336,3 +336,25 @@ def test_system_prompt_forbids_inventing_and_renaming():
     assert "NEVER INVENT A FIGURE" in p
     assert "LINE ITEMS ARE THE USER'S" in p
     assert "ASK THE USER FOR IT" in p
+
+
+def test_build_model_advertises_only_the_finished_model_types():
+    """The advertised list is widened one entry at a time as each model is finished, rather than
+    exposing everything in MODEL_TYPES -- which would offer a model the moment it existed in the
+    engine, tested or not."""
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "dcf" in desc and "debt_schedule" in desc
+    for not_yet in ("income_statement", "balance_sheet", "cash_flow", "three_statement"):
+        assert not_yet not in desc
+    # comps has its own tool, because it sources its own figures rather than taking a spec.
+    assert "comps" not in model_copilot._ADVERTISED
+
+
+def test_the_debt_schedule_tranche_shape_is_documented_for_the_model():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "tranches" in desc
+    assert "FRACTIONS" in desc, "a rate sent as 7.5 rather than 0.075 is a hundredfold error"
