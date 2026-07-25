@@ -522,13 +522,16 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
     _mult(ws, row, _PB, have["mktCap"] and pos("bookValue"), f"{mc}/{col(_BV)}{row}")
 
 
-def _mult(ws, row: int, ci: int, ok: bool, formula: str) -> None:
+def _mult(ws, row: int, ci: int, ok: bool, formula: str, fmt: str = "x") -> None:
     """A multiple cell: the formula when its inputs exist, else the text n/m. Excel's MEDIAN,
-    AVERAGE, MIN and MAX all skip text, so a company missing a driver drops out of the peer
-    statistics instead of being counted as a zero."""
+    AVERAGE, MIN and MAX all skip text, so a row missing a driver drops out of the statistics
+    instead of being counted as a zero.
+
+    `fmt` because a control premium is a percentage while the multiples beside it are not.
+    """
     if ok:
         cell = ws.cell(row, ci, formula)
-        cell.number_format = FMT["x"]
+        cell.number_format = FMT.get(fmt, FMT["x"])
     else:
         cell = ws.cell(row, ci, "n/m")
         cell.alignment = Alignment(horizontal="right")
@@ -1162,6 +1165,165 @@ def build_lbo(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- precedent transactions -------------------------------------------------------------
+
+# Column geometry. Deal facts first, then the multiples derived from them.
+_PT_ACQ, _PT_TGT, _PT_DATE = 1, 2, 3
+_PT_EV, _PT_REV, _PT_EBITDA, _PT_EBIT = 4, 5, 6, 7
+_PT_OFFER, _PT_UNAFF = 8, 9
+_PT_EVREV, _PT_EVEBITDA, _PT_EVEBIT, _PT_PREM = 10, 11, 12, 13
+_PT_SOURCE = 14
+
+_PT_HEADERS = ["Acquirer", "Target", "Announced", "Enterprise value", "Revenue", "EBITDA", "EBIT",
+               "Offer / share", "Unaffected / share",
+               "EV/Rev", "EV/EBITDA", "EV/EBIT", "Premium", "Source"]
+
+# (column, key) for the supplied deal figures.
+_PT_INPUTS = ((_PT_EV, "ev"), (_PT_REV, "revenue"), (_PT_EBITDA, "ebitda"), (_PT_EBIT, "ebit"),
+              (_PT_OFFER, "offer_price"), (_PT_UNAFF, "unaffected_price"))
+
+# (column, label, format) for the statistics rows.
+_PT_STAT_COLS = ((_PT_EVREV, "EV/Rev", "x"), (_PT_EVEBITDA, "EV/EBITDA", "x"),
+                 (_PT_EVEBIT, "EV/EBIT", "x"), (_PT_PREM, "Premium", "pct"))
+
+
+def build_precedents(model: schema.ModelType, spec: dict) -> Workbook:
+    """Transactions as rows, multiples as columns -- the comps layout applied to deals.
+
+    The difference from comps is where the figures come from, and it is not a detail. Comps assembles
+    itself from filings; a precedent set cannot, because a transaction's enterprise value lives in a
+    press release rather than in a tagged fact. So every row carries the source it was given, printed
+    on the sheet beside the multiple it produced, and the header says plainly that the deals are as
+    supplied. A reader who cannot tell sourced figures from remembered ones has no way to weigh them.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    deals = spec.get("transactions") or []
+    units = spec.get("units") or ""
+    target = spec.get("target") or ""
+
+    ws.cell(1, _PT_ACQ, f"{model.title}{' -- ' + target if target else ''}").font = TITLE_FONT
+    if units:
+        ws.cell(2, _PT_ACQ, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, _PT_ACQ, model.note).font = SUB_FONT
+
+    head = 5
+    for i, h in enumerate(_PT_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i <= 3 or i == _PT_SOURCE else "right")
+
+    first = head + 1
+    for i, d in enumerate(deals):
+        r = first + i
+        ws.cell(r, _PT_ACQ, str(d.get("acquirer") or ""))
+        ws.cell(r, _PT_TGT, str(d.get("target") or ""))
+        ws.cell(r, _PT_DATE, str(d.get("date") or ""))
+        have = {}
+        for c, key in _PT_INPUTS:
+            v = d.get(key)
+            have[key] = _is_num(v)
+            if have[key]:
+                ws.cell(r, c, v).number_format = MONEY
+        # The source travels with the figures, not in a footnote. An unsourced row is refused in
+        # validation, so anything here has at least been claimed.
+        ws.cell(r, _PT_SOURCE, str(d.get("source") or ""))
+
+        def pos(key):
+            v = d.get(key)
+            return _is_num(v) and v > 0
+
+        ev = f"{col(_PT_EV)}{r}"
+        _mult(ws, r, _PT_EVREV, have["ev"] and pos("revenue"), f"={ev}/{col(_PT_REV)}{r}")
+        _mult(ws, r, _PT_EVEBITDA, have["ev"] and pos("ebitda"), f"={ev}/{col(_PT_EBITDA)}{r}")
+        _mult(ws, r, _PT_EVEBIT, have["ev"] and pos("ebit"), f"={ev}/{col(_PT_EBIT)}{r}")
+        # The control premium: what the acquirer paid over where the shares traded before the deal
+        # leaked. Only meaningful with both prices, and only for a public target.
+        _mult(ws, r, _PT_PREM, pos("offer_price") and pos("unaffected_price"),
+              f"={col(_PT_OFFER)}{r}/{col(_PT_UNAFF)}{r}-1", fmt="pct")
+    last = first + len(deals) - 1
+
+    stat_rows = {}
+    r = last + 2
+    ws.cell(r - 1, _PT_ACQ, "STATISTICS (over the transactions supplied)").font = SUB_FONT
+    for i, (label, fn) in enumerate(_COMPS_STATS):
+        rr = r + i
+        ws.cell(rr, _PT_ACQ, label).font = TOTAL_FONT
+        stat_rows[fn] = rr
+        for c, _h, fmt in _PT_STAT_COLS:
+            cell = ws.cell(rr, c, f"={fn}({col(c)}{first}:{col(c)}{last})")
+            cell.number_format = FMT.get(fmt, MONEY)
+            cell.font = TOTAL_FONT
+            if i == 0:
+                cell.border = TOP_BORDER
+    r += len(_COMPS_STATS)
+
+    tm = spec.get("target_metrics") or {}
+    if tm:
+        r = _precedent_implied(ws, tm, stat_rows["MEDIAN"], r + 1, target)
+
+    ws.cell(r + 1, _PT_ACQ,
+            "The transactions above are AS SUPPLIED. The terminal cannot source deal multiples from "
+            "filings, so each row states where its figures came from.").font = SUB_FONT
+    ws.cell(r + 2, _PT_ACQ, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _PT_ACQ, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    for i in range(1, _PT_SOURCE + 1):
+        ws.column_dimensions[col(i)].width = 30 if i in (1, 2, _PT_SOURCE) else 14
+    return wb
+
+
+def _precedent_implied(ws, tm: dict, median_row: int, r: int, target: str) -> int:
+    """What the median deal implies for the target, on each metric it has."""
+    ws.cell(r, _PT_ACQ, f"IMPLIED VALUE{' -- ' + target if target else ''} "
+                        f"(median transaction multiple x the target's metric)").font = SECTION_FONT
+    r += 1
+    b = col(2)
+    rows = {}
+    for key, label in (("revenue", "Target revenue"), ("ebitda", "Target EBITDA"),
+                       ("ebit", "Target EBIT"), ("net_debt", "Target net debt"),
+                       ("shares", "Target shares"), ("unaffected_price", "Target price")):
+        if _is_num(tm.get(key)):
+            ws.cell(r, _PT_ACQ, label)
+            ws.cell(r, 2, tm[key]).number_format = (FMT["num"] if key == "shares" else MONEY)
+            rows[key] = r
+            r += 1
+
+    for mult_col, label, metric in ((_PT_EVEBITDA, "EV/EBITDA", "ebitda"),
+                                    (_PT_EVREV, "EV/Revenue", "revenue"),
+                                    (_PT_EVEBIT, "EV/EBIT", "ebit")):
+        if metric not in rows:
+            continue
+        ev_row = r
+        ws.cell(r, _PT_ACQ, f"{label}: implied enterprise value")
+        ws.cell(r, 2, f"={col(mult_col)}{median_row}*{b}{rows[metric]}").number_format = MONEY
+        r += 1
+        if "net_debt" in rows:
+            ws.cell(r, _PT_ACQ, "  less net debt -> implied equity")
+            ws.cell(r, 2, f"={b}{ev_row}-{b}{rows['net_debt']}").number_format = MONEY
+            eq_row = r
+            r += 1
+            if "shares" in rows:
+                cell = ws.cell(r, _PT_ACQ, "  implied value / share")
+                cell.font = TOTAL_FONT
+                vc = ws.cell(r, 2, f"={b}{eq_row}/{b}{rows['shares']}")
+                vc.number_format, vc.font = "#,##0.00", TOTAL_FONT
+                r += 1
+        r += 1
+
+    # The premium route is a separate answer, not an average with the multiples: it values the shares
+    # off where they actually trade, which is a different claim from a multiple on earnings.
+    if "unaffected_price" in rows:
+        cell = ws.cell(r, _PT_ACQ, "Premium route: implied value / share "
+                                   "(target price x (1 + median premium))")
+        cell.font = TOTAL_FONT
+        vc = ws.cell(r, 2, f"={b}{rows['unaffected_price']}*(1+{col(_PT_PREM)}{median_row})")
+        vc.number_format, vc.font = "#,##0.00", TOTAL_FONT
+        r += 1
+    return r
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -1172,4 +1334,5 @@ BUILDERS = {
     "debt_schedule": build_debt_schedule,
     "ratios": build_ratios,
     "lbo": build_lbo,
+    "precedents": build_precedents,
 }

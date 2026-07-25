@@ -37,14 +37,15 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly five "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly six "
     "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
-    "with a cash sweep, a ratio analysis, and a leveraged buyout. That is all you build.\n\n"
+    "with a cash sweep, a ratio analysis, a leveraged buyout, and a precedent-transactions "
+    "analysis. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those five models, tell the user to ask the terminal AI Console "
+    "anything outside those six models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -70,6 +71,18 @@ SYSTEM_PROMPT = (
     "ticker. Report which drivers the filing did not provide and what that costs -- a bank reports "
     "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
     "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
+
+    "PRECEDENT TRANSACTIONS. build_model with model_type 'precedents' builds a table of multiples "
+    "paid in past deals. Read this twice, because it is the one model whose inputs you must not "
+    "produce: THE TERMINAL HAS NO DEAL DATA. Transaction enterprise values live in press releases "
+    "and merger proxies, not in the SEC facts you can reach, and no tool here returns them. If the "
+    "user asks for 'recent deals in the sector' or 'comparable transactions', say plainly that the "
+    "terminal does not hold transaction data, and ask them to supply the deals or attach a file. Do "
+    "NOT list deals from memory -- a plausible set of acquirers, targets and multiples is exactly "
+    "what you would produce if you tried, and it would be indistinguishable from research. Every "
+    "transaction requires a `source` naming where its figures came from, and the build is refused "
+    "without one. That field is not a formality; it is the only thing standing between the workbook "
+    "and invented history.\n\n"
 
     "THE DISCOUNT RATE. A DCF takes either a WACC directly, or the components to build one. Prefer "
     "the build: call get_cost_of_capital(ticker) for the beta, risk-free rate and capital weights "
@@ -411,7 +424,7 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule", "lbo")
+_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents")
 
 
 def _build_ratios(session: Session, ticker) -> str:
@@ -548,6 +561,13 @@ def _spec_doc() -> str:
                  "amortisation?, priority?, sweepable?}. Rates and amortisation are FRACTIONS "
                  "(7.5% is 0.075). Priority 1 sweeps first. sweepable=false for a facility that "
                  "cannot be prepaid, such as senior notes.")
+    lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
+                 "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
+    lines.append("- precedents takes `transactions`: 3 to 15 of {acquirer, target, source, ev, "
+                 "date?, revenue?, ebitda?, ebit?, offer_price?, unaffected_price?}, plus optional "
+                 "`target_metrics` {revenue, ebitda, ebit, net_debt, shares, unaffected_price} for "
+                 "an implied value. `source` is REQUIRED on every deal and the build fails without "
+                 "it -- the terminal cannot source deal data, so the figures are the user's.")
     return "\n".join(lines)
 
 

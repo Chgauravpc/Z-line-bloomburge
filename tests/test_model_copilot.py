@@ -358,3 +358,21 @@ def test_the_debt_schedule_tranche_shape_is_documented_for_the_model():
     desc = build["function"]["description"]
     assert "tranches" in desc
     assert "FRACTIONS" in desc, "a rate sent as 7.5 rather than 0.075 is a hundredfold error"
+
+
+def test_precedents_is_advertised_with_its_source_requirement():
+    """The terminal cannot source deal data, so the tool description has to say the figures are the
+    user's -- otherwise the model has no reason not to supply them from memory."""
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "precedents" in desc
+    assert "source` is REQUIRED" in desc or "source is REQUIRED" in desc
+    assert "cannot source deal data" in desc
+
+
+def test_the_prompt_forbids_supplying_transactions_from_memory():
+    p = model_copilot.SYSTEM_PROMPT
+    assert "THE TERMINAL HAS NO DEAL DATA" in p
+    assert "Do NOT list deals from memory" in p
+    assert "invented history" in p
