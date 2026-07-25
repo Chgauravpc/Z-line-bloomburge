@@ -13,7 +13,7 @@ export const Route = createFileRoute("/model")({
       {
         name: "description",
         content:
-          "Build auditable Excel financial models — statements and DCF — where every derived cell is a live formula.",
+          "Build auditable Excel financial models — comps, DCF, debt schedules and ratio analysis — where every derived cell is a live formula.",
       },
       { property: "og:title", content: "Modeling · Z Terminal" },
       {
@@ -32,6 +32,7 @@ const SUGGESTIONS = [
   "Run comparable companies for AAPL — suggest the peer set first.",
   "Build a DCF for NSC using its SEC financials — ask me for the assumptions.",
   "Build a debt schedule: a revolver, a term loan and senior notes, with a cash sweep.",
+  "Run a ratio analysis for KO — margins, returns, leverage and working capital.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
@@ -143,7 +144,7 @@ function ModelPage() {
             Formula-driven Excel models
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            Comparable companies (comps) · DCF valuation · Debt schedule
+            Comps · DCF · Debt schedule · Ratio analysis
           </p>
         </div>
 
@@ -151,12 +152,15 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Two auditable outputs: an <span className="text-foreground">IB comps table</span> and
-              a <span className="text-foreground">DCF</span>. Every derived cell — EV, EBITDA, each
-              multiple, discount factors, enterprise value — is a live Excel formula over sourced
-              figures, and each comps driver traces to its SEC filing on a Sources sheet. The
-              copilot never writes a computed number and never invents one. For live prices, news,
-              or general market questions, use the AI Console (⌘/Ctrl-J).
+              Four auditable outputs: an <span className="text-foreground">IB comps table</span>, a{" "}
+              <span className="text-foreground">DCF</span>, a{" "}
+              <span className="text-foreground">debt schedule</span> with a cash sweep, and a{" "}
+              <span className="text-foreground">ratio analysis</span>. Every derived cell — EV,
+              EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
+              formula over sourced figures, and each driver traces to its SEC filing on a Sources
+              sheet. The copilot never writes a computed number and never invents one; a figure a
+              filing does not provide reads n/m rather than zero. For live prices, news, or general
+              market questions, use the AI Console (⌘/Ctrl-J).
             </p>
           </div>
         </section>

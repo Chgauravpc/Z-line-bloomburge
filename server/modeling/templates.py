@@ -759,6 +759,194 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- ratios -----------------------------------------------------------------------------
+
+# Driver rows, in the order they read on a page: income statement, then balance sheet.
+_RATIO_INPUT_ROWS = (
+    ("revenue", "Revenue"),
+    ("cogs", "Cost of revenue"),
+    ("grossProfit", "Gross profit"),
+    ("ebitda", "EBITDA"),
+    ("operatingIncome", "Operating income (EBIT)"),
+    ("interestExpense", "Interest expense"),
+    ("pretaxIncome", "Pre-tax income"),
+    ("taxExpense", "Income tax expense"),
+    ("netIncome", "Net income"),
+    ("assets", "Total assets"),
+    ("currentAssets", "Current assets"),
+    ("inventory", "Inventory"),
+    ("receivables", "Accounts receivable"),
+    ("payables", "Accounts payable"),
+    ("currentLiabilities", "Current liabilities"),
+    ("totalDebt", "Total debt"),
+    ("cash", "Cash and equivalents"),
+    ("equity", "Total equity"),
+)
+
+# (key, label, format, needs, guard, formula). `formula` receives a resolver that turns a driver or
+# an earlier ratio key into a cell reference in the column being written. Declared as data so a
+# reader can check the arithmetic against a textbook without reading any layout code.
+#
+# `needs` is what makes a missing driver honest: a ratio whose inputs the filing does not provide
+# is skipped entirely rather than computed against a blank cell treated as zero. A ratio may name
+# an earlier ratio in `needs` -- ROIC needs NOPAT -- so the group is planned before it is written.
+#
+# `guard` names the single figure whose being zero makes the ratio meaningless, stated explicitly
+# rather than parsed back out of the formula text: `receivables/revenue*365` ends in `*365`, and a
+# guard inferred from the last division would test `revenue*365` instead of `revenue`.
+_RATIO_GROUPS = (
+    ("PROFITABILITY", (
+        ("gross_margin", "Gross margin", "pct", ("grossProfit", "revenue"), "revenue",
+         lambda r: f"{r('grossProfit')}/{r('revenue')}"),
+        # Filers that report no gross profit line but do report cost of revenue: compute it,
+        # rather than leaving a company with a perfectly derivable margin blank.
+        ("gross_margin", "Gross margin", "pct", ("revenue", "cogs"), "revenue",
+         lambda r: f"({r('revenue')}-{r('cogs')})/{r('revenue')}"),
+        ("ebitda_margin", "EBITDA margin", "pct", ("ebitda", "revenue"), "revenue",
+         lambda r: f"{r('ebitda')}/{r('revenue')}"),
+        ("net_margin", "Net margin", "pct", ("netIncome", "revenue"), "revenue",
+         lambda r: f"{r('netIncome')}/{r('revenue')}"),
+        ("roe", "Return on equity (ROE)", "pct", ("netIncome", "equity"), "equity",
+         lambda r: f"{r('netIncome')}/{r('equity')}"),
+        ("roa", "Return on assets (ROA)", "pct", ("netIncome", "assets"), "assets",
+         lambda r: f"{r('netIncome')}/{r('assets')}"),
+        # ROIC's intermediate steps are rows of their own. Folding them into one expression would
+        # hide an effective tax rate that a reader has every reason to want to see.
+        ("effective_tax", "Effective tax rate", "pct", ("taxExpense", "pretaxIncome"),
+         "pretaxIncome", lambda r: f"{r('taxExpense')}/{r('pretaxIncome')}"),
+        ("nopat", "NOPAT (EBIT x (1 - effective tax rate))", "money",
+         ("operatingIncome", "effective_tax"), None,
+         lambda r: f"{r('operatingIncome')}*(1-{r('effective_tax')})"),
+        ("invested_capital", "Invested capital (debt + equity - cash)", "money",
+         ("totalDebt", "equity", "cash"), None,
+         lambda r: f"{r('totalDebt')}+{r('equity')}-{r('cash')}"),
+        ("roic", "Return on invested capital (ROIC)", "pct", ("nopat", "invested_capital"),
+         "invested_capital", lambda r: f"{r('nopat')}/{r('invested_capital')}"),
+    )),
+    ("LIQUIDITY", (
+        ("current_ratio", "Current ratio", "x", ("currentAssets", "currentLiabilities"),
+         "currentLiabilities", lambda r: f"{r('currentAssets')}/{r('currentLiabilities')}"),
+        ("quick_ratio", "Quick ratio (excluding inventory)", "x",
+         ("currentAssets", "inventory", "currentLiabilities"), "currentLiabilities",
+         lambda r: f"({r('currentAssets')}-{r('inventory')})/{r('currentLiabilities')}"),
+    )),
+    ("LEVERAGE", (
+        ("debt_ebitda", "Debt / EBITDA", "x", ("totalDebt", "ebitda"), "ebitda",
+         lambda r: f"{r('totalDebt')}/{r('ebitda')}"),
+        ("debt_equity", "Debt / equity", "x", ("totalDebt", "equity"), "equity",
+         lambda r: f"{r('totalDebt')}/{r('equity')}"),
+        # A company with no debt reports no interest expense, so this guard fires in practice.
+        ("interest_cover", "Interest coverage (EBIT / interest)", "x",
+         ("operatingIncome", "interestExpense"), "interestExpense",
+         lambda r: f"{r('operatingIncome')}/{r('interestExpense')}"),
+    )),
+    ("EFFICIENCY", (
+        ("dso", "Days sales outstanding (DSO)", "num", ("receivables", "revenue"), "revenue",
+         lambda r: f"{r('receivables')}/{r('revenue')}*365"),
+        ("dio", "Days inventory outstanding (DIO)", "num", ("inventory", "cogs"), "cogs",
+         lambda r: f"{r('inventory')}/{r('cogs')}*365"),
+        ("dpo", "Days payable outstanding (DPO)", "num", ("payables", "cogs"), "cogs",
+         lambda r: f"{r('payables')}/{r('cogs')}*365"),
+        ("ccc", "Cash conversion cycle (DSO + DIO - DPO)", "num", ("dso", "dio", "dpo"), None,
+         lambda r: f"{r('dso')}+{r('dio')}-{r('dpo')}"),
+    )),
+    ("WORKING CAPITAL", (
+        ("nwc", "Net working capital", "money", ("currentAssets", "currentLiabilities"), None,
+         lambda r: f"{r('currentAssets')}-{r('currentLiabilities')}"),
+    )),
+)
+
+
+def build_ratios(model: schema.ModelType, spec: dict) -> Workbook:
+    """Ratio analysis: the supplied figures, then every ratio as a formula over them.
+
+    Two rules keep it honest. A ratio whose drivers the filing does not provide is **omitted**, so
+    the sheet never implies an analysis it could not perform -- banks report no cost of revenue and
+    no classified balance sheet, and their margin and liquidity rows genuinely cannot exist. And
+    every division is guarded, because a zero denominator is not hypothetical here: a company with
+    no debt has no interest expense, and `EBIT/0` would render as `#DIV/0!` across the sheet.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    periods = list(spec.get("periods") or [])
+    drivers = spec.get("drivers") or {}
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, LABEL_COL, f"{company} -- {model.title}").font = TITLE_FONT
+    if units:
+        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+
+    head = 5
+    ws.cell(head, LABEL_COL, "").fill = HEAD_FILL
+    for i, label in enumerate(periods):
+        cell = ws.cell(head, FIRST_DATA_COL + i, label)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(horizontal="right")
+
+    rows: dict[str, int] = {}
+    r = head + 1
+    ws.cell(r, LABEL_COL, "AS FILED").font = SECTION_FONT
+    r += 1
+    for key, label in _RATIO_INPUT_ROWS:
+        vals = drivers.get(key)
+        if not isinstance(vals, list) or all(v is None for v in vals):
+            continue
+        ws.cell(r, LABEL_COL, label)
+        for i, v in enumerate(vals[:len(periods)]):
+            if _is_num(v):
+                ws.cell(r, FIRST_DATA_COL + i, v).number_format = MONEY
+        rows[key] = r
+        r += 1
+
+    for title, ratios in _RATIO_GROUPS:
+        # Plan the group before writing it: a ratio may depend on an earlier ratio (ROIC on NOPAT,
+        # the cash conversion cycle on DSO/DIO/DPO), so availability is checked against what this
+        # group WILL contain, not only against the driver rows already on the sheet.
+        planned: list[tuple] = []
+        available = set(rows)
+        for key, label, fmt, needs, guard, formula in ratios:
+            if key in available or not all(n in available for n in needs):
+                continue           # already satisfied by an earlier variant, or unavailable
+            planned.append((key, label, fmt, guard, formula))
+            available.add(key)
+        if not planned:
+            continue
+        r += 1
+        ws.cell(r, LABEL_COL, title).font = SECTION_FONT
+        r += 1
+        for key, label, _fmt, _guard, _formula in planned:
+            ws.cell(r, LABEL_COL, label)
+            rows[key] = r
+            r += 1
+        for key, _label, fmt, guard, formula in planned:
+            for i in range(len(periods)):
+                c = FIRST_DATA_COL + i
+                ref = lambda k, c=c: f"{col(c)}{rows[k]}"  # noqa: E731
+                cell = ws.cell(rows[key], c,
+                               _guarded(formula(ref), ref(guard) if guard else None))
+                cell.number_format = FMT.get(fmt, MONEY)
+
+    ws.cell(r + 2, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, LABEL_COL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    return wb
+
+
+def _guarded(body: str, denominator: str | None) -> str:
+    """Wrap a ratio so a zero denominator reads n/m instead of #DIV/0!.
+
+    Not defensive padding: a company with no debt reports no interest expense and a services
+    business reports no inventory, so zero denominators are ordinary here. `#DIV/0!` down a column
+    reads as a broken model rather than as a ratio that does not apply.
+    """
+    if not denominator:
+        return f"={body}"
+    return f'=IF({denominator}=0,"n/m",{body})'
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -767,4 +955,5 @@ BUILDERS = {
     "three_statement": build_three_statement,
     "comps": build_comps,
     "debt_schedule": build_debt_schedule,
+    "ratios": build_ratios,
 }

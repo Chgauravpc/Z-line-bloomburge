@@ -129,6 +129,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
+| `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -214,6 +215,44 @@ detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore a
 for filers like Caterpillar and NextEra that tag nothing else; the provenance records which concept
 was used.
 
+### 3c. Ratio analysis
+
+`build_ratios(ticker)` assembles the drivers server-side from `sec:facts` — the copilot passes a
+ticker and nothing else — and every ratio is a formula over them:
+
+| Group | Ratios |
+| --- | --- |
+| Profitability | gross / EBITDA / net margin, ROE, ROA, ROIC |
+| Liquidity | current ratio, quick ratio |
+| Leverage | Debt/EBITDA, Debt/equity, interest coverage |
+| Efficiency | DSO, DIO, DPO, cash conversion cycle |
+| Working capital | net working capital |
+
+Four things worth knowing:
+
+- **Intermediate steps are rows, not hidden sub-expressions.** ROIC is preceded by its effective
+  tax rate, its NOPAT and its invested capital. An ROIC whose tax rate you cannot see is an ROIC
+  you cannot argue with.
+- **A ratio whose drivers the filing does not provide is omitted entirely** — not shown as zero. A
+  bank reports no cost of revenue and no classified balance sheet, so JPM's gross margin, current
+  ratio, DSO, DIO and cash conversion cycle are genuinely uncomputable; a `0.0` there would read as
+  "no margin" rather than "not disclosed".
+- **Every division is guarded** (`=IF(denominator=0,"n/m",…)`), because a zero denominator is
+  ordinary here: a debt-free company reports no interest expense. The guard names the denominator
+  explicitly rather than inferring it from the formula text — DSO ends in `*365`, and a guard
+  parsed from the last division would test `revenue*365` instead of `revenue`.
+- **Gross margin prefers the filed `GrossProfit`** and falls back to `(revenue − cost of revenue)`
+  for filers like Walmart that report the second but not the first. The reported line is the one an
+  auditor checks, so it wins when both exist.
+
+Ratios are annual throughout, and the column is labelled with the period the **annual** figures
+cover — not `facts["asOf"]`, which is the latest *quarter's* end and would have put a quarterly date
+on a column of full-year drivers.
+
+Verified live: Apple's cash conversion cycle comes out at **−57 days** (it collects before it pays
+suppliers), Coca-Cola's gross margin at 62% with 94 days of inventory, and JPMorgan's ROE at 16%
+with every bank-incompatible ratio absent.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -241,9 +280,17 @@ Three sources, in the order the copilot should reach for them:
 
 1. **`get_sec_financials(ticker)`** — as-filed headline totals from the terminal's own
    `sec:facts` cache: revenue, net income, EPS, assets, liabilities, equity, shares, and a
-   quarterly revenue trend. There is **no cost or expense breakdown in SEC company facts**,
-   so this is a seed and never a complete statement. The tool says so in its own result, to
-   stop the model deriving missing lines from it.
+   quarterly revenue trend. This is a **seed, not a complete statement** — it carries no
+   line-item detail, so the tool says so in its own result to stop the model deriving missing
+   lines from it.
+
+   This used to read "there is no cost or expense breakdown in SEC company facts", which
+   overstated the limit: `CostOfRevenue`, `IncomeTaxExpenseBenefit`, `AssetsCurrent`,
+   `InventoryNet` and the rest are all in the `companyfacts` JSON this module already downloads
+   whole — they simply were not pulled. The ratio layer (§3c) now pulls them. What is genuinely
+   unavailable is *dimensional* detail: anything reported on an axis (per-tranche debt terms,
+   per-segment operating income) is flattened out of `companyfacts` and has to come from the
+   filing's own tables instead.
 2. **`get_uploaded_inputs()`** — an `.xlsx` or `.csv` the user dragged in. Expected shape is
    a label column then one column per period, first row a header. Accounting formats parse
    (`1,200.5`, `(45.0)` → −45.0, `$`/`€`/`£`, trailing `%` → decimal); anything that does

@@ -37,14 +37,14 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly three "
-    "kinds: an IB comparable-company analysis (comps), a DCF valuation, and a tranched debt "
-    "schedule with a cash sweep. That is all you build.\n\n"
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly four "
+    "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
+    "with a cash sweep, and a ratio analysis. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those three models, tell the user to ask the terminal AI Console "
+    "anything outside those four models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -65,6 +65,11 @@ SYSTEM_PROMPT = (
     "DCF. Gather RAW INPUTS (historical revenue as the user's own line items) and ASSUMPTIONS "
     "(growth, margins, tax rate, WACC, terminal growth or exit multiple, net debt, shares), "
     "then call build_model with model_type 'dcf'.\n\n"
+
+    "RATIOS. build_ratios(ticker) builds a ratio analysis from a company's filings. Pass only the "
+    "ticker. Report which drivers the filing did not provide and what that costs -- a bank reports "
+    "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
+    "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
 
     "DEBT SCHEDULE. build_model with model_type 'debt_schedule' lays out tranched debt with "
     "mandatory amortisation and a cash sweep. Ask for each facility's name, opening balance, rate "
@@ -392,6 +397,85 @@ def _build_comps(session: Session, target, tickers) -> str:
 _ADVERTISED = ("dcf", "debt_schedule")
 
 
+def _build_ratios(session: Session, ticker) -> str:
+    """Ratio analysis for one ticker, assembled server-side from its filings.
+
+    Same contract as build_comps: the model passes a ticker and nothing else, and every figure is
+    read here. A driver the filing does not provide stays None, which makes the ratios that depend
+    on it absent from the sheet rather than computed against a zero.
+    """
+    t = (ticker or "").upper().strip()
+    if not t:
+        return "error: a ticker is required"
+    facts = ((cache.get("sec:facts") or {}).get(t)
+             or sec_client.memoized("sec:facts", t, sec_client.fetch_company_facts) or {})
+    if not facts:
+        return (f"no SEC financial data for {t} -- ask the user for the figures, do not supply "
+                "your own")
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    src = facts.get("sources") or {}
+
+    def mm(x):
+        return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+    # Annual figures throughout, so a margin never divides a quarter by a year. The basis each
+    # driver was read on is recorded in sec:facts sources.
+    drivers = {k: [v] for k, v in {
+        "revenue": mm(facts.get("revAnnual")),
+        "cogs": mm(facts.get("cogs")),
+        "grossProfit": mm(facts.get("grossProfit")),
+        "ebitda": mm(facts.get("ebitda")),
+        "operatingIncome": mm(facts.get("operatingIncome")),
+        "netIncome": mm(facts.get("netIncomeAnnual")),
+        "interestExpense": mm(facts.get("interestExpense")),
+        "taxExpense": mm(facts.get("taxExpense")),
+        "pretaxIncome": mm(facts.get("pretaxIncome")),
+        "assets": mm(facts.get("assets")),
+        "currentAssets": mm(facts.get("currentAssets")),
+        "inventory": mm(facts.get("inventory")),
+        "receivables": mm(facts.get("receivables")),
+        "payables": mm(facts.get("payables")),
+        "currentLiabilities": mm(facts.get("currentLiabilities")),
+        "equity": mm(facts.get("equity")),
+        "totalDebt": mm(facts.get("totalDebt")),
+        "cash": mm(facts.get("cash")),
+    }.items() if v is not None}
+
+    # Label the column with the period the ANNUAL figures cover, not facts["asOf"] -- that is the
+    # latest quarter's end, so a column of full-year drivers would have carried a quarter's date.
+    annual_src = src.get("revAnnual") or src.get("netIncomeAnnual") or {}
+    period = annual_src.get("end") or facts.get("asOf") or "latest"
+    spec = {"model_type": "ratios", "company": meta[0] if meta else t,
+            "units": "USD millions", "periods": [period], "drivers": drivers}
+    try:
+        data, _summary = modeling.build(spec)
+    except modeling.SpecIncomplete as exc:
+        return "cannot build the ratio sheet: " + "; ".join(exc.problems)
+    except Exception as exc:
+        log.warning("ratios build failed: %s", exc, exc_info=True)
+        return f"error building the ratio sheet: {exc}"
+
+    filename = modeling.filename_for(spec, "ratios")
+    token = store.workbooks.put({"filename": filename, "data": data})
+    session.download = {"token": token, "filename": filename,
+                        "url": f"/api/model/download/{token}"}
+    missing = [k for k in schema.RATIO_DRIVERS if k not in drivers]
+    log.info("built ratios for %s (%d drivers, %d bytes)", t, len(drivers), len(data))
+    return json.dumps({
+        "status": "ratio sheet built and ready to download",
+        "ticker": t,
+        "asOf": period,
+        "driversFound": sorted(drivers),
+        "driversTheFilingDoesNotProvide": missing,
+        "note": ("Every ratio is a live Excel formula over the as-filed figures, and a ratio whose "
+                 "drivers are missing is left off the sheet entirely. Tell the user which drivers "
+                 "were unavailable and what that costs them -- a bank reports no cost of revenue "
+                 "and no classified balance sheet, so its margins, liquidity and working-capital "
+                 "ratios genuinely cannot be computed. Never state a ratio value yourself."),
+        "sourcesAvailableFor": sorted(k for k in src if k in schema.RATIO_DRIVERS),
+    })
+
+
 def _spec_doc() -> str:
     lines = []
     for key in _ADVERTISED:
@@ -509,6 +593,28 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "build_ratios",
+            "description": (
+                "Build a ratio-analysis workbook for one company from its filings: margins, ROE, "
+                "ROA, ROIC, current and quick ratios, Debt/EBITDA, Debt/equity, interest coverage, "
+                "DSO, DIO, DPO, the cash conversion cycle and net working capital. You supply ONLY "
+                "the ticker -- the engine reads every figure itself and writes each ratio as a live "
+                "Excel formula, showing intermediate steps such as the effective tax rate and "
+                "invested capital as their own rows. Do NOT pass any numbers. A ratio whose drivers "
+                "the filing does not provide is left off the sheet rather than guessed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "The company's ticker, e.g. AAPL"},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_comps",
             "description": (
                 "Build a trading-comparables workbook: EV/Revenue, EV/EBITDA, EV/EBIT, P/E, "
@@ -546,6 +652,7 @@ def _tools(session: Session) -> dict:
         "build_model": lambda spec=None, **_: _build_model(session, spec),
         "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,
                                                                            tickers),
+        "build_ratios": lambda ticker=None, **_: _build_ratios(session, ticker),
     }
 
 

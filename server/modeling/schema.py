@@ -265,10 +265,33 @@ DEBT_SCHEDULE = ModelType(
           "this way every cell is a formula over the period before it."),
 )
 
+# Ratio analysis. Like comps, the figures are assembled server-side from filings rather than typed
+# by the copilot, and every ratio is a formula over them -- including the intermediate steps, so
+# ROIC shows its effective tax rate and invested capital as rows rather than burying them in one
+# expression nobody can check.
+RATIOS = ModelType(
+    key="ratios",
+    title="Ratio Analysis",
+    sheet="Ratios",
+    supports_forecast=False,
+    note=("Profitability, liquidity, leverage and efficiency ratios as live formulas over as-filed "
+          "figures. A ratio whose inputs the filing does not provide reads n/m -- banks report no "
+          "cost of revenue and no classified balance sheet, so their margins and liquidity ratios "
+          "are genuinely unavailable rather than zero."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE)
+                       DEBT_SCHEDULE, RATIOS)
 }
+
+# Every figure a ratio row may draw on. Values arrive as one list per driver, aligned to `periods`.
+RATIO_DRIVERS = (
+    "revenue", "cogs", "grossProfit", "ebitda", "operatingIncome", "netIncome",
+    "interestExpense", "taxExpense", "pretaxIncome",
+    "assets", "currentAssets", "inventory", "receivables", "payables", "currentLiabilities",
+    "equity", "totalDebt", "cash",
+)
 
 # What a tranche record may carry. `amortisation` is the fraction of the ORIGINAL principal repaid
 # each period (a term loan's 1%/yr), not a fraction of the current balance.
@@ -418,6 +441,42 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_ratios(spec: dict) -> tuple[ModelType, list[str]]:
+    """Periods, and at least one driver, with one value per period.
+
+    Individual drivers are optional on purpose: which ones a filing provides varies by industry,
+    and a ratio without its inputs is reported n/m rather than refused. What is NOT optional is
+    that a driver supplied at all has a value for every period -- a short list would silently
+    shift figures into the wrong column.
+    """
+    model = MODEL_TYPES["ratios"]
+    problems: list[str] = []
+    periods = spec.get("periods")
+    if not isinstance(periods, list) or not periods:
+        problems.append("periods (the column headings, e.g. ['FY2024','FY2025'])")
+        periods = []
+    drivers = spec.get("drivers")
+    if not isinstance(drivers, dict) or not drivers:
+        problems.append(f"drivers (an object of figure to one value per period; any of "
+                        f"{', '.join(RATIO_DRIVERS)})")
+        return model, problems
+    unknown = [k for k in drivers if k not in RATIO_DRIVERS]
+    if unknown:
+        problems.append(f"unknown driver(s) {', '.join(sorted(unknown))} -- valid drivers are "
+                        f"{', '.join(RATIO_DRIVERS)}")
+    for key, vals in drivers.items():
+        if key in unknown:
+            continue
+        if not isinstance(vals, list):
+            problems.append(f"driver '{key}' must be a list with one value per period")
+        elif periods and len(vals) != len(periods):
+            problems.append(f"driver '{key}' has {len(vals)} values for {len(periods)} periods")
+        elif any(v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool))
+                 for v in vals):
+            problems.append(f"driver '{key}' must hold numbers (or null where a filing is silent)")
+    return model, problems
+
+
 def _validate_tranches(spec: dict) -> list[str]:
     """Each tranche needs a label, an opening balance and a rate; the rest have defaults.
 
@@ -475,6 +534,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
     if model.key == "comps":
         return _validate_comps(spec)
+    if model.key == "ratios":
+        return _validate_ratios(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
