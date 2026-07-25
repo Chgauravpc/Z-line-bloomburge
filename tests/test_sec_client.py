@@ -115,3 +115,52 @@ def test_pick_falls_back_to_next_tag_when_first_is_empty():
 def test_pick_returns_none_when_no_tag_has_data():
     val, prov = sec_client._pick(_facts(), sec_client._OPINC_TAGS, instant=False)
     assert val is None and prov is None
+
+
+# --- provenance completeness and the annual/quarterly basis -------------------------------
+#
+# A ratio layer divides one driver by another, so an untraceable denominator or a mismatched
+# period is not cosmetic. These pin both.
+
+def _pt(val, start=None, end="2025-12-31", fy=2025, fp="FY", accn="0000320193-25-000079"):
+    p = {"val": val, "end": end, "fy": fy, "fp": fp, "accn": accn, "form": "10-K",
+         "filed": end}
+    if start:
+        p["start"] = start
+    return p
+
+
+def test_a_flow_driver_says_it_is_annual():
+    facts = _facts(OperatingIncomeLoss=[_pt(1000, start="2025-01-01")])
+    _val, prov = sec_client._pick(facts, ("OperatingIncomeLoss",), instant=False)
+    assert prov["basis"] == "annual"
+
+
+def test_a_flow_driver_that_falls_back_to_a_quarter_says_so():
+    """The fallback is rare among large filers but silent, and pairing a quarterly operating
+    income with an annual revenue understates a margin roughly fourfold."""
+    facts = _facts(OperatingIncomeLoss=[
+        _pt(250, start="2025-07-01", end="2025-09-30", fp="Q3")])
+    val, prov = sec_client._pick(facts, ("OperatingIncomeLoss",), instant=False)
+    assert val == 250
+    assert prov["basis"] == "quarterly", "a single quarter must not pass as a year"
+
+
+def test_a_balance_sheet_driver_is_marked_instant():
+    facts = _facts(CashAndCashEquivalentsAtCarryingValue=[_pt(500)])
+    _val, prov = sec_client._pick(facts, sec_client._CASH_TAGS, instant=True)
+    assert prov["basis"] == "instant"
+
+
+def test_pick_can_read_a_non_usd_unit():
+    """Share counts are in `shares`, not USD -- provenance for them needs the unit passed."""
+    facts = {"us-gaap": {"CommonStockSharesOutstanding": {"units": {"shares": [_pt(1_000)]}}}}
+    val, prov = sec_client._pick(facts, sec_client._SHARE_TAGS, instant=True, unit="shares")
+    assert val == 1_000 and prov["tag"] == "CommonStockSharesOutstanding"
+
+
+def test_derived_provenance_names_its_inputs_instead_of_a_filing_line():
+    prov = sec_client._derived_prov(("operatingIncome", "da"), "operating income + D&A")
+    assert prov["derived"] == "operating income + D&A"
+    assert prov["from"] == ["operatingIncome", "da"]
+    assert "tag" not in prov, "a computed figure must not claim a filing line"

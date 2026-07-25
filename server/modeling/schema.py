@@ -23,7 +23,16 @@ from dataclasses import dataclass, field
 # Accounting roles a row may claim. The LABEL stays the caller's ("Cash and cash
 # equivalents", "Cash & ST investments", whatever the company calls it); the role is how the
 # engine knows which relationship to enforce on it when linking statements together.
-ROLES = ("cash", "retained_earnings", "net_income", "debt")
+#
+# A role the engine does not read is worse than no role at all: the caller sets it, nothing
+# happens, and the spec implies a link that was never made. `net_income` was exactly that -- the
+# three-statement linker reaches the income statement through the derived `net_income` ROW key,
+# never through a role -- so it is gone.
+#
+# `debt` is still declared but not yet consumed. It is kept deliberately, as the interface the
+# debt schedule will read (roadmap issue #37, Phase 1); until then it is inert, and that is
+# recorded here rather than left for the next reader to discover.
+ROLES = ("cash", "retained_earnings", "debt")
 
 
 @dataclass(frozen=True)

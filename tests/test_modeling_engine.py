@@ -473,3 +473,62 @@ def test_a_genuine_zero_in_a_required_section_is_allowed():
     })
     data, _ = modeling.build(spec)
     assert "First mortgage bonds" in labels(load(data).active)
+
+
+# --- the font convention -----------------------------------------------------------------
+#
+# Blue input / black formula / green cross-sheet link is the standard banking convention, and it
+# is the layer that lets a reviewer tell an assumption from a calculation without clicking into
+# cells. Applied centrally in builder._mark_provenance, so these assertions also guard every
+# template written later.
+
+def _rgb(cell):
+    return cell.font.color.rgb if cell.font.color else None
+
+
+def test_supplied_figures_are_blue_and_formulas_are_black():
+    ws = load(modeling.build(income_spec())[0]).active
+    inputs, formulas = [], []
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value.startswith("="):
+                formulas.append(c)
+            elif isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                inputs.append(c)
+    assert inputs and formulas
+    assert all(_rgb(c) == "000000FF" for c in inputs), "a supplied figure must read as an input"
+    assert all(_rgb(c) == "00000000" for c in formulas), "a calculation must read as a formula"
+
+
+def test_a_cross_sheet_link_is_green_and_a_local_formula_is_not():
+    data, _ = modeling.build({
+        "model_type": "three_statement", "company": "Harbour", "periods": ["FY2024"],
+        "forecast_periods": ["FY2025"],
+        "sections": {
+            "revenue": [{"label": "Freight haulage", "values": [500.0]}],
+            "cost_of_revenue": [{"label": "Coal and fuel oil purchased", "values": [400.0]}],
+            "operating": [{"label": "Cash from customers", "values": [90.0]}],
+            "assets": [{"label": "Treasury float", "values": [115.0], "role": "cash"},
+                       {"label": "Regulatory assets", "values": [200.0]}],
+            "liabilities": [{"label": "First mortgage bonds", "values": [200.0]}],
+            "equity": [{"label": "Accumulated surplus", "values": [115.0],
+                        "role": "retained_earnings"}],
+        },
+        "assumptions": {"tax_rate": 0.25, "revenue_growth": 0.10, "cost_growth": 0.05,
+                        "opening_cash": 25.0},
+    })
+    ws = load(data)["Balance Sheet"]
+    linked = [c for row in ws.iter_rows() for c in row
+              if isinstance(c.value, str) and "'!" in c.value]
+    local = [c for row in ws.iter_rows() for c in row
+             if isinstance(c.value, str) and c.value.startswith("=") and "'!" not in c.value]
+    assert linked, "the balance sheet should take forecast cash from the cash flow statement"
+    assert all(_rgb(c) == "00008000" for c in linked), "a link must read as coming from elsewhere"
+    assert all(_rgb(c) == "00000000" for c in local)
+
+
+def test_labels_are_not_recoloured_as_inputs():
+    """Colouring a row title blue would claim the label itself was typed in as a figure."""
+    ws = load(modeling.build(income_spec())[0]).active
+    label = ws.cell(row_of(ws, "Turbine capacity payments"), 1)
+    assert _rgb(label) != "000000FF"

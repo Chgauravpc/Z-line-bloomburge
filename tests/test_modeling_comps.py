@@ -300,3 +300,35 @@ def test_build_comps_ignores_the_target_repeated_among_peers(seeded):
     session = mc.Session(None)
     out = json.loads(mc._build_comps(session, "AAPL", ["AAPL", "MSFT", "NVDA", "JPM"]))
     assert out["peers"] == ["MSFT", "NVDA", "JPM"]
+
+
+# --- a cell note must describe the whole figure -------------------------------------------
+
+def test_a_summed_figure_names_both_of_its_filing_lines():
+    """Total debt is often long-term plus the current portion. A note naming only the long-term
+    half sends a reader to a number smaller than the cell they are checking."""
+    from server.modeling.templates import _source_note
+    src = {"tag": "LongTermDebtNoncurrent", "form": "10-K", "fy": 2025, "fp": "FY",
+           "accn": "0000320193-25-000079", "basis": "instant",
+           "plus": {"tag": "LongTermDebtCurrent", "form": "10-K", "fy": 2025, "fp": "FY",
+                    "accn": "0000320193-25-000079"},
+           "note": "long-term debt plus the current portion; both lines listed"}
+    note = _source_note("debt", False, src, None)
+    assert "LongTermDebtNoncurrent" in note and "LongTermDebtCurrent" in note
+
+
+def test_a_computed_figure_is_labelled_derived_not_filed():
+    from server.modeling.templates import _source_note
+    note = _source_note("ebitda", False,
+                        {"derived": "operating income + D&A", "from": ["operatingIncome", "da"]},
+                        None)
+    assert note.startswith("Derived:")
+    assert "XBRL" not in note, "a computed figure must not claim a filing tag"
+
+
+def test_a_quarterly_driver_discloses_its_basis():
+    from server.modeling.templates import _source_note
+    note = _source_note("operatingIncome", False,
+                        {"tag": "OperatingIncomeLoss", "form": "10-Q", "fy": 2025, "fp": "Q3",
+                         "accn": "x", "basis": "quarterly"}, None)
+    assert "Period basis: quarterly" in note
