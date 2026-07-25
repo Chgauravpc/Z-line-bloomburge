@@ -758,12 +758,40 @@ def rag_filing_text(doc: dict) -> str:
 
 
 _SEG_REPORT_RE = re.compile(r"disaggregat|segment|geograph", re.I)
+
+# Filers name an R-file "<NOTE TITLE> - <the specific table> (Details)", so the part after the
+# dash is what the table actually contains and the prefix is just the note it lives under.
+# Scoring the whole string reads "Business Segments and Geographic Information - Schedule of
+# Geographical Information" as a segment table because "Segment" appears in the prefix. Scoring
+# the SUBJECT gets it right, and took report selection from 1 correct in 10 filers to 9 in 9.
+_SEG_DETAILS_RE = re.compile(r"\s*\(details?\)\s*$", re.I)
+_SEG_SPLIT_RE = re.compile(r"\s+[-–]\s*")
 _SEG_REJECT_RE = re.compile(
     r"narrative|additional info|long-lived|reconcil|unearned revenue|deferred revenue"
-    r"|identifiable assets|total assets", re.I)
-_SEG_SCORE = ((re.compile(r"disaggregat", re.I), 3),
-              (re.compile(r"revenue|net sales", re.I), 2),
-              (re.compile(r"segment", re.I), 1))
+    r"|identifiable assets|total assets|geograph|goodwill|percent|capital expenditur"
+    r"|depreciation|amorti[sz]ation|timing|equity in|supplemental|footnote|obligation"
+    r"|receivable|portfolio", re.I)
+# "disaggregat" scored HIGHEST here and was the single biggest cause of wrong tables: a revenue
+# disaggregation splits revenue by product or geography, which is not a segment. It is now the
+# last resort rather than the first choice.
+_SEG_SCORE = (
+    (re.compile(r"segment.*(information|results|data|reporting)"
+                r"|(information|results|data|summary).*segment", re.I), 5),
+    (re.compile(r"segment.*(revenue|profit|income|sales|expense)"
+                r"|(revenue|profit|income|sales).*segment", re.I), 4),
+    (re.compile(r"segment", re.I), 3),
+    (re.compile(r"disaggregat", re.I), 1),
+)
+
+
+def _seg_subject(short_name: str) -> str:
+    """The specific table's own name, with the enclosing note title stripped."""
+    s = _SEG_DETAILS_RE.sub("", short_name).strip()
+    parts = _SEG_SPLIT_RE.split(s)
+    tail = parts[-1].strip() if len(parts) > 1 else ""
+    # A very short tail ("Details", "Tables") is a suffix rather than a table name, so fall back
+    # to the whole string instead of scoring a fragment.
+    return tail if len(tail) > 8 else s
 _SCALE_RE = re.compile(r"\$?\s*in\s+(thousand|million|billion)s?", re.I)
 _SCALES = {"thousand": 1e3, "million": 1e6, "billion": 1e9}
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -773,6 +801,20 @@ _NUM_RE = re.compile(r"^\(?\$?\s*-?[\d,]+(?:\.\d+)?\)?$")
 _DATE_RE = re.compile(r"^[A-Z][a-z]{2}\.?\s+\d{1,2},\s+\d{4}$")
 
 _SEG_MAX_ROWS = 24
+
+_SEG_REV_RE = re.compile(r"net sales|net operating revenue|^revenues?\b|^sales\b"
+                         r"|total revenue|revenue for reportable", re.I)
+_SEG_PROFIT_RE = re.compile(r"segment profit|operating profit|operating income|segment income"
+                            r"|segment operating|profit \(loss\)|operating results"
+                            r"|earnings before income tax|income before income tax", re.I)
+# Axis members that are not businesses: consolidation plumbing, and the aggregate rows a reader
+# would double-count if they were valued alongside the segments that make them up. Corporate and
+# "all other" lines are deliberately KEPT -- a negative overhead segment is real, and dropping it
+# overstates the company by exactly the cost it discloses (see the SOTP model, docs section 3h).
+_SEG_AGGREGATE_RE = re.compile(
+    r"^(operating |reportable |business )?segments?( total| information| reporting)?$"
+    r"|^total\b|consolidat|elimination|reconciling item|^continuing operations$"
+    r"|^line items$|^product$|^service$", re.I)
 
 
 _NOT_SEGMENT_RE = re.compile(
@@ -820,9 +862,12 @@ def _segment_report_url(cik: str, accn: str) -> str | None:
         fname = (rep.findtext("HtmlFileName") or "").strip()
         if not fname or (rep.findtext("MenuCategory") or "") != "Details":
             continue
-        if not _SEG_REPORT_RE.search(short) or _SEG_REJECT_RE.search(short):
+        if not _SEG_REPORT_RE.search(short):
             continue
-        score = next((s for pat, s in _SEG_SCORE if pat.search(short)), 0)
+        subject = _seg_subject(short)
+        if _SEG_REJECT_RE.search(subject):
+            continue
+        score = next((s for pat, s in _SEG_SCORE if pat.search(subject)), 0)
         if score > best_score:
             best, best_score = f"{_accn_dir(cik, accn)}/{fname}", score
     return best
@@ -835,7 +880,7 @@ def _parse_segment_table(html: str) -> dict:
         scale = _SCALES[m.group(1).lower()]
 
     periods: list[str] = []
-    rows: list[dict] = []
+    by_segment: dict[str, dict] = {}
     current: str | None = None
 
     for raw in _ROW_RE.findall(html):
@@ -852,45 +897,64 @@ def _parse_segment_table(html: str) -> dict:
         if not has_values:
             label = cells[0]
             if len(cells) == 1 and _is_segment_name(label):
-                current = _segment_label(label)
+                name = _segment_label(label)
+                # An aggregate heading CLEARS the current member rather than becoming one. These
+                # tables stack axis rows -- 3M emits "Operating Segments" then "Business Segment
+                # Information" before the real members -- and letting a heading win meant the
+                # consolidated totals underneath it were filed under that heading's name while
+                # the actual segments, further down, were never reached. Clearing also stops the
+                # totals being misattributed to whichever real segment came before.
+                current = None if _SEG_AGGREGATE_RE.search(name) else name
             continue
-        if current and re.search(r"net sales|revenue|total", cells[0], re.I):
-            vals = [v * scale if v is not None else None for v in values]
-            if any(v for v in vals):
-                rows.append({"segment": current, "values": vals})
-            current = None
+        if not current:
+            continue
+        vals = [v * scale if v is not None else None for v in values]
+        if not any(v is not None for v in vals):
+            continue
+        # Both measures, not just the first revenue-ish row. The old loop cleared `current` as
+        # soon as it matched revenue, so segment profit -- the figure a sum-of-the-parts actually
+        # values on -- was never reachable no matter which table was picked.
+        if _SEG_REV_RE.search(cells[0]):
+            by_segment.setdefault(current, {}).setdefault("values", vals)
+        elif _SEG_PROFIT_RE.search(cells[0]):
+            by_segment.setdefault(current, {}).setdefault("profit", vals)
 
-    deduped, seen = [], set()
-    for r in rows:
-        if r["segment"] not in seen:
-            seen.add(r["segment"])
-            deduped.append(r)
-    return {"periods": periods, "rows": deduped[:_SEG_MAX_ROWS]}
+    rows = [{"segment": name, **measures} for name, measures in by_segment.items()
+            if not _SEG_AGGREGATE_RE.search(name) and measures.get("values")]
+    return {"periods": periods, "rows": rows[:_SEG_MAX_ROWS]}
 
 
 def fetch_segments(ticker: str) -> dict:
-    """Segment rows scraped from a filing's R-file tables.
+    """Segment rows scraped from a filing's R-file tables, with segment profit where disclosed.
 
-    **Treat the output as a hint, not as data.** Measured across ten large filers while building the
-    sum-of-the-parts model (issue #37, Phase 7), this returned clean business segments for exactly
-    one of them:
+    **Treat the output as a hint, not as data**, and read the measurement before relying on it.
 
-      HON  5 real segments (with a "Corporate and All Other" line mixed in)
-      GE   real segments, plus a table header and an eliminations row
-      NEE  a single "Corporate And Eliminations" line -- none of the actual businesses
-      DIS  13 REVENUE CATEGORIES ("Theme park admissions"), not business segments
-      CAT  one row, and it was a table header
-      MMM JNJ XOM KO PG  nothing at all
+    Both structural defects recorded here previously are fixed. Report selection scored the whole
+    ShortName, so "Business Segments and Geographic Information - Schedule of Geographical
+    Information" read as a segment table on the strength of its prefix, and "disaggregat" scored
+    HIGHEST -- favouring revenue-by-product tables, which are not segments. It now scores the
+    SUBJECT (the part after the note title) and demotes disaggregation to a last resort: **the
+    right table is now chosen for 9 of 9 filers that publish one, against 1 of 10 before.** And
+    the parser cleared its current segment on the first revenue-ish row, so segment profit -- the
+    figure a sum-of-the-parts actually values on -- was unreachable; it now collects both.
 
-    Two structural reasons, both in the code above rather than in the filings. `_segment_report_url`
-    scores "disaggregat" highest, which favours revenue-disaggregation tables -- those split revenue
-    by product or geography, not by segment. And `_parse_segment_table` takes the first
-    revenue-ish row after a segment name, so it captures no segment profit at all.
+    What that buys, measured across the same ten filers:
 
-    That is why the SOTP model takes its segments from the user instead of calling this: a model
-    whose entire output is per-segment value cannot be fed a source that is wrong most of the time,
-    because the result would be a wrong valuation wearing the appearance of a sourced one. Fixing
-    the selection and the row parsing is worthwhile, and is its own piece of work.
+      KO   5 segments, all with revenue and profit          usable
+      PG   6 segments, all with revenue and profit          usable
+      DIS  3 segments with profit (was 13 revenue categories) usable
+      HON  1 row -- the real segments sit under a second axis this flat parser cannot follow
+      GE NEE CAT MMM JNJ XOM  nothing
+
+    So 3 of 10 rather than 1 of 10, and -- the part that matters more -- **the seven failures now
+    return nothing instead of something wrong.** No table headers, no eliminations rows, no
+    revenue categories dressed as segments. A caller can trust that a row it receives is a real
+    segment; it cannot trust that it will receive rows at all.
+
+    The SOTP model therefore still takes its segments from the user, each naming its source. Three
+    filers in ten is not a foundation for a model whose entire output is per-segment value. This is
+    now good enough to SUGGEST segments the user confirms -- the pattern comps already uses for
+    peers -- which is the natural next step and is not wired up here.
     """
     cik = _cik(ticker)
     if not cik:

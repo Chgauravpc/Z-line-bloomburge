@@ -266,8 +266,24 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     r_ps = _kv(sheet, "Implied value per share",
                f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
+    # The grid always perturbs the method that DRIVES the bridge, so its centre cell equals the
+    # model's own answer. When both methods are supplied Gordon drives and the exit multiple is a
+    # cross-check, so growth is the axis; when only the exit multiple was given it drives, and the
+    # multiple is. An exit-multiple DCF used to get no sensitivity at all -- correct, in that a
+    # Gordon grid would have contradicted the bridge above it, but it left the reader with a
+    # single point estimate for the assumption most open to argument.
+    last_fcf = f"${col(fcn)}${rows['dcf_fcf']}"
     if has_gordon:
-        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, r_ps, wacc)
+        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
+                     axis_label="terminal growth", axis_base=a("terminal_growth"),
+                     axis_steps=_GROWTH_STEPS, axis_fmt=FMT["pct"],
+                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})")
+    elif has_exit:
+        terminal_ebitda = f"(${col(fcn)}${rows['dcf_ebit']}+${col(fcn)}${rows['dcf_da']})"
+        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
+                     axis_label="exit multiple", axis_base=a("exit_multiple"),
+                     axis_steps=_EXIT_STEPS, axis_fmt=FMT["x"],
+                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}")
 
     _footer(sheet)
     finish(wb)
@@ -291,36 +307,45 @@ def _kv(sheet: Sheet, label: str, formula: str, bold: bool = False,
 
 _WACC_STEPS = (-0.02, -0.01, 0.0, 0.01, 0.02)
 _GROWTH_STEPS = (-0.01, -0.005, 0.0, 0.005, 0.01)
+# Half a turn either side. A multiple is not a rate: an exit assumption argued in the room moves in
+# half and whole turns, and +-2.0x off a 6x would span a different business.
+_EXIT_STEPS = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
 
-def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
-                 a, base_ps_row: int, wacc: str) -> None:
-    """WACC x terminal growth grid. Each cell re-runs the whole valuation at its own pair of
-    inputs as a single formula -- SUMPRODUCT over the FCF row for the explicit period, plus a
-    discounted Gordon terminal value -- so the grid recomputes with the model instead of
-    being a snapshot of it."""
+def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, a, wacc: str, *,
+                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr) -> None:
+    """WACC against a second driver, as a grid of implied value per share.
+
+    Each cell re-runs the WHOLE valuation at its own pair of inputs, as one formula: SUMPRODUCT
+    over the FCF row for the explicit period, plus a discounted terminal value, less net debt,
+    over shares. So the grid recomputes with the model rather than being a snapshot of it.
+
+    `tv_expr(w, x)` supplies the terminal value for a given WACC cell `w` and second-axis cell
+    `x`, which is the only part that differs between the two methods. Deliberately NOT a native
+    Excel what-if Data Table -- see docs/MODELING.md section 3e for why a `TABLE()` cell would be
+    a worse artifact here, and one this suite could not check.
+    """
     sheet.blank(2)
     sheet.ws.cell(sheet.cursor, LABEL_COL,
                   "SENSITIVITY -- implied value per share").font = SECTION_FONT
     sheet.cursor += 1
     sheet.ws.cell(sheet.cursor, LABEL_COL,
-                  "rows: WACC   columns: terminal growth").font = SUB_FONT
+                  f"rows: WACC   columns: {axis_label}").font = SUB_FONT
     sheet.cursor += 1
 
     fcf_rng = f"${col(fc0)}${fcf_row}:${col(fcn)}${fcf_row}"
     yr_rng = f"${col(fc0)}${year_row}:${col(fcn)}${year_row}"
     n = f"${col(fcn)}${year_row}"
-    last_fcf = f"${col(fcn)}${fcf_row}"
 
     head = sheet.cursor
-    sheet.ws.cell(head, LABEL_COL, "WACC \\ g").font = TOTAL_FONT
-    g_cells = []
-    for j, dg in enumerate(_GROWTH_STEPS):
+    sheet.ws.cell(head, LABEL_COL, f"WACC \\ {axis_label}").font = TOTAL_FONT
+    axis_cells = []
+    for j, step in enumerate(axis_steps):
         c = FIRST_DATA_COL + j
-        cell = sheet.ws.cell(head, c, f"={a('terminal_growth')}{dg:+}")
-        cell.number_format = FMT["pct"]
+        cell = sheet.ws.cell(head, c, f"={axis_base}{step:+}")
+        cell.number_format = axis_fmt
         cell.font = TOTAL_FONT
-        g_cells.append(f"{col(c)}${head}")
+        axis_cells.append(f"{col(c)}${head}")
     sheet.cursor += 1
 
     for dw in _WACC_STEPS:
@@ -329,11 +354,11 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
         wcell.number_format = FMT["pct"]
         wcell.font = TOTAL_FONT
         w = f"$A${r}"
-        for j, g in enumerate(g_cells):
+        for j, x in enumerate(axis_cells):
             c = FIRST_DATA_COL + j
             formula = (
                 f"=(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
-                f"+{last_fcf}*(1+{g})/({w}-{g})*(1+{w})^-{n}"
+                f"+{tv_expr(w, x)}*(1+{w})^-{n}"
                 f"-{a('net_debt')})/{a('shares_outstanding')}"
             )
             cell = sheet.ws.cell(r, c, formula)

@@ -255,3 +255,100 @@ def test_staleness_has_a_yardstick_even_when_revenue_tags_do_not_match():
     assert sec_client._latest_end(facts) == "2025-12-31"
     val, _ = sec_client._pick(facts, ("InventoryNet",), instant=True)
     assert val is None, "the 2012 inventory must not be offered as current"
+
+
+# --- segment scraping: report selection and the two-measure parser ---------------------------
+
+def test_the_subject_is_scored_not_the_whole_report_name():
+    """Filers name an R-file "<NOTE> - <table> (Details)". Scoring the whole string read a
+    geography table as a segment table on the strength of its note prefix."""
+    assert sec_client._seg_subject(
+        "Business Segments and Geographic Information - Schedule of Geographical Information "
+        "(Details)") == "Schedule of Geographical Information"
+    assert sec_client._seg_subject("Segment information (Details)") == "Segment information"
+    # A short tail is a suffix, not a table name -- fall back rather than score a fragment.
+    assert sec_client._seg_subject("Segment Information - Detail") == "Segment Information - Detail"
+
+
+def test_a_geography_table_is_rejected_despite_segment_in_its_prefix():
+    subject = sec_client._seg_subject(
+        "Business Segments and Geographic Information - Schedule of Geographical Information "
+        "(Details)")
+    assert sec_client._SEG_REJECT_RE.search(subject)
+
+
+def test_disaggregated_revenue_no_longer_outscores_a_segment_table():
+    """It used to score highest, and was the single biggest cause of the wrong table: a revenue
+    disaggregation splits revenue by product or geography, which is not a segment."""
+    def score(name):
+        s = sec_client._seg_subject(name)
+        if sec_client._SEG_REJECT_RE.search(s):
+            return -1
+        return next((v for pat, v in sec_client._SEG_SCORE if pat.search(s)), 0)
+
+    assert score("SEGMENT FINANCIAL DATA - Schedule of Segment Information (Details)") > \
+        score("Segment information - Disaggregation of revenue (Details)")
+    assert score("OPERATING SEGMENTS - Information about Operating Segments (Details)") > \
+        score("REVENUE RECOGNITION - Schedule of Disaggregated Revenue (Details)")
+
+
+def _seg_html(*rows, scale="$ in Millions"):
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f"<table><tr><td>Segment Results (Details) {scale}</td></tr>{body}</table>"
+
+
+def test_the_parser_collects_segment_profit_not_only_revenue():
+    """It used to clear the current segment on the first revenue-ish row, so profit -- the figure
+    a sum-of-the-parts values on -- could never be reached, whichever table was chosen."""
+    html = _seg_html(
+        ["Beauty"],
+        ["Net sales", "14,964", "14,000"],
+        ["Operating income (loss)", "3,454", "3,200"],
+        ["Grooming"],
+        ["Net sales", "6,662", "6,500"],
+        ["Operating income (loss)", "1,952", "1,900"],
+    )
+    out = sec_client._parse_segment_table(html)
+    by = {r["segment"]: r for r in out["rows"]}
+    assert set(by) == {"Beauty", "Grooming"}
+    assert by["Beauty"]["values"][0] == 14_964e6
+    assert by["Beauty"]["profit"][0] == 3_454e6
+    assert by["Grooming"]["profit"][0] == 1_952e6
+
+
+def test_an_aggregate_heading_clears_the_segment_rather_than_becoming_one():
+    """3M stacks "Operating Segments" then "Business Segment Information" before the real
+    members. Letting a heading win filed the consolidated totals under its name; worse, without
+    clearing, those totals would be misattributed to whichever real segment came before."""
+    html = _seg_html(
+        ["Safety and Industrial"],
+        ["Net sales", "10,000"],
+        ["Operating income (loss)", "2,000"],
+        ["Operating Segments"],
+        ["Business Segment Information"],
+        ["Net sales", "24,948"],
+        ["Operating income (loss)", "4,629"],
+    )
+    out = sec_client._parse_segment_table(html)
+    assert [r["segment"] for r in out["rows"]] == ["Safety and Industrial"]
+    assert out["rows"][0]["values"][0] == 10_000e6, "the consolidated total must not land here"
+
+
+def test_eliminations_and_totals_are_dropped_but_corporate_is_kept():
+    """A negative corporate overhead segment is real and dropping it overstates the company by
+    exactly the cost it discloses -- the same reasoning the SOTP model applies."""
+    html = _seg_html(
+        ["North America"], ["Net sales", "19,579"], ["Operating income (loss)", "5,070"],
+        ["Corporate and All Other"], ["Net sales", "30"], ["Operating income (loss)", "(545)"],
+        ["Consolidation, Eliminations"], ["Net sales", "0"], ["Operating income (loss)", "0"],
+        ["Total"], ["Net sales", "19,609"], ["Operating income (loss)", "4,525"],
+    )
+    names = [r["segment"] for r in sec_client._parse_segment_table(html)["rows"]]
+    assert names == ["North America", "Corporate and All Other"]
+
+
+def test_a_segment_with_no_revenue_row_is_not_emitted():
+    """Half a segment is not a segment: a sum-of-the-parts needs something to apply a multiple
+    to, and a profit-only row would silently value on a metric the caller did not choose."""
+    html = _seg_html(["Ghost Division"], ["Operating income (loss)", "1,000"])
+    assert sec_client._parse_segment_table(html)["rows"] == []

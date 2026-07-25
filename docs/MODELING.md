@@ -140,7 +140,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `balance_sheet` | `assets*`, `liabilities*`, `equity*` | Presents supplied periods and proves they balance; does not forecast on its own (that needs working-capital and financing drivers this type does not ask for) |
 | `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
 | `three_statement` | all of the above | Three linked sheets — see §4 |
-| `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
+| `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 sensitivity grid on WACC × whichever terminal method drives the bridge |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
 | `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
@@ -329,6 +329,30 @@ grid used to perturb the `wacc` assumption cell, which is empty on the derived p
 perturbed a rate the model no longer uses and still produced a table that looked like a sensitivity
 analysis.
 
+#### The sensitivity grid perturbs whichever method drives the bridge
+
+A 5×5 grid of implied value per share: WACC down the rows, and across the columns **terminal
+growth** when Gordon drives the valuation, or the **exit multiple** when that does. Each cell
+re-runs the entire valuation at its own pair of inputs as one formula — `SUMPRODUCT` over the FCF
+row, plus a discounted terminal value, less net debt, over shares — so the grid recomputes with the
+model instead of being a snapshot of it.
+
+Choosing the axis by *what drives the bridge* is what keeps the centre cell equal to the number
+printed above it, and a test asserts exactly that. When both methods are supplied, Gordon drives and
+the exit multiple is a cross-check, so growth stays the axis; a multiple axis would centre on a
+value the model never printed. An exit-multiple-only DCF used to get **no grid at all** — defensible,
+since a growth grid would have contradicted its own bridge, but it left the reader a single point
+estimate for the assumption most open to argument in the room.
+
+**Why not a native Excel two-variable Data Table.** openpyxl can write one (`DataTableFormula`), so
+this is a choice rather than a limitation. A Data Table's interior cells contain `{=TABLE(r,c)}` —
+a directive to Excel's what-if engine, not arithmetic. Two consequences, both disqualifying here:
+the test harness cannot evaluate `TABLE()`, so we would ship a grid no test could check (the same
+veto that rules out iterative circularity in §3b); and a reader clicking a cell would see nothing
+about how the number was reached. The `SUMPRODUCT` grid is the more *native-featured* thing to
+skip and the better artifact to keep — every cell shows its own working, which is what the rest of
+this engine is for.
+
 `get_cost_of_capital(ticker)` reports what the terminal holds — beta from fundamentals, the 10-year
 Treasury as a risk-free rate, market equity and debt, and a cost of debt implied by interest expense
 over total debt (an *average* rate, not a marginal one, and the tool says so). It is **read-only
@@ -415,29 +439,43 @@ the company by exactly the cost they were trying to disclose.
 
 #### Why segments are supplied rather than sourced
 
-`sec_client.fetch_segments` exists, and it is **not good enough to build a valuation on**. Measured
-across ten large filers while building this model:
+`sec_client.fetch_segments` exists, and it is **still not good enough to build a valuation on** —
+though it is a great deal better than it was, and both structural causes recorded here are fixed.
 
-| Filer | Result |
+The original measurement across ten large filers was one clean result in ten and **no segment profit
+anywhere**: HON gave 5 segments mixed with a corporate line, GE real segments plus a table header
+and an eliminations row, NEE a single "Corporate And Eliminations", DIS 13 **revenue categories**
+("Theme park admissions") rather than businesses, CAT one row that was a table header, and MMM,
+JNJ, XOM, KO and PG nothing at all.
+
+Both causes were ours rather than the filings'. Report selection scored the **whole** ShortName, so
+"Business Segments and Geographic Information - Schedule of Geographical Information" read as a
+segment table on the strength of its prefix — and `disaggregat` scored *highest*, favouring
+revenue-by-product tables that are not segments at all. It now scores the **subject** (the part
+after the note title) and demotes disaggregation to a last resort: the right table is chosen for
+**9 of 9** filers that publish one. Separately the parser cleared its current segment on the first
+revenue-ish row, so segment profit was unreachable; it now collects revenue and profit both, and
+treats an aggregate heading as *clearing* the current member rather than becoming one.
+
+| Filer | Now |
 | --- | --- |
-| HON | 5 real segments (with a "Corporate and All Other" line) |
-| GE | real segments, plus a table header and an eliminations row |
-| NEE | a single **"Corporate And Eliminations"** line — none of the actual businesses |
-| DIS | 13 **revenue categories** ("Theme park admissions"), not business segments |
-| CAT | one row, and it was a table header |
-| MMM, JNJ, XOM, KO, PG | nothing at all |
+| KO | 5 segments, all with revenue and profit |
+| PG | 6 segments, all with revenue and profit |
+| DIS | 3 segments with profit — was 13 revenue categories |
+| HON | 1 row; the real segments sit under a second axis this flat parser cannot follow |
+| GE, NEE, CAT, MMM, JNJ, XOM | nothing |
 
-One clean result in ten, and **no segment profit anywhere**. Two structural causes, both ours rather
-than the filings': `_segment_report_url` scores "disaggregat" highest, which favours
-revenue-disaggregation tables — those split revenue by product or geography, not by segment — and
-`_parse_segment_table` takes the first revenue-ish row after a segment name, so it never reaches an
-operating-income line.
+Three in ten rather than one, and — the part that matters more — **the seven failures now return
+nothing instead of something wrong**. No table headers, no eliminations rows, no revenue categories
+dressed as segments. A caller can trust that a row it receives is a real segment; it cannot trust
+that it will receive rows at all.
 
-So SOTP takes its segments from the user, each naming its source, exactly as precedent transactions
-do. Feeding a mostly-wrong source into a model whose entire output is per-segment value would
-produce a wrong valuation wearing the appearance of a sourced one — which is the specific failure
-this engine exists to prevent. Fixing the report selection and the row parsing is worthwhile and is
-its own piece of work, recorded on `fetch_segments` and in issue #37.
+So SOTP still takes its segments from the user, each naming its source, exactly as precedent
+transactions do. Three filers in ten is not a foundation for a model whose entire output is
+per-segment value, and feeding it one anyway would produce a wrong valuation wearing the appearance
+of a sourced one — the specific failure this engine exists to prevent. What has changed is that
+`fetch_segments` is now good enough to **suggest** segments for the user to confirm, which is the
+pattern comps already uses for peers. That is the natural next step and is not wired up.
 
 ### 3i. Debt capacity and covenant headroom
 
