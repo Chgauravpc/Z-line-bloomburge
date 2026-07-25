@@ -39,6 +39,23 @@ openpyxl does not evaluate formulas. That is the guarantee, not a limitation: no
 this process ever computes a number that lands in the file, so there is no path by which a
 figure can appear that the spreadsheet cannot re-derive in front of the user.
 
+### The font convention
+
+Workbooks follow the standard banking convention, stated on each sheet in a footer legend:
+
+| Colour | Meaning |
+| --- | --- |
+| **Blue** | a supplied input — someone typed it, or it was sourced from a filing |
+| **Black** | a formula computed on this sheet |
+| **Green** | a link from another sheet |
+
+This is the layer that makes a model auditable at a glance: a reviewer can tell an assumption from
+a calculation without clicking into cells. It is applied by `builder._mark_provenance`, a pass over
+the finished sheet that reads each cell's own value — numeric literal, local formula, or formula
+containing a `'Sheet'!` reference — rather than a rule each write site has to remember. So it covers
+every existing template and every template added later, and it cannot miss a cell. Text is left
+alone, since colouring a row label blue would assert the label was itself an input.
+
 ## 2. Line items are the user's; only accounting is fixed
 
 There is no chart of accounts anywhere in this package. No `R&D`, no `SG&A`, no `PP&E`.
@@ -165,11 +182,15 @@ from the label, because the user names it whatever their company names it — "C
 equivalents", "Treasury float", "Cash & ST investments".
 
 So a row may carry an optional `role` from `schema.ROLES`
-(`cash`, `retained_earnings`, `net_income`, `debt`). The **label stays the user's**; the role
+(`cash`, `retained_earnings`, `debt`). The **label stays the user's**; the role
 is how the engine knows which relationship to enforce:
 
 - `role="cash"` → forecast columns take `='Cash Flow'!<ending cash>`
 - `role="retained_earnings"` → forecast columns roll forward with `'Income Statement'!<net income>`
+- `role="debt"` → declared but **not yet consumed**; it is the interface the debt schedule will
+  read (issue #37, Phase 1). A `net_income` role also used to be offered and was never read — the
+  linker reaches the income statement through the derived `net_income` row key, not a role — so it
+  was removed rather than left to imply a link that never happened.
 
 The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
@@ -235,12 +256,29 @@ AI console.
   strings drive the layout, that no canonical line item appears alongside them, that
   subtotal ranges grow with the rows given, that derived cells are formulas, and that an
   incomplete spec names what to ask for.
-- `tests/test_modeling_formulas.py` — **evaluates the generated formulas** with a small
-  Excel subset (cell refs, ranges, `SUM`, `SUMPRODUCT`, cross-sheet refs) and compares
+- `tests/test_modeling_formulas.py` — **evaluates the generated formulas** and compares
   against arithmetic computed independently in the test. Without this the engine could emit
   a well-formed workbook full of off-by-one references and every structural test would still
   pass. It also checks the balance check *can* read non-zero when a sheet does not balance —
   a check that cannot fail proves nothing.
+
+  The supported subset is cell refs (absolute or not), ranges, cross-sheet refs, arithmetic, and
+  these worksheet functions: `SUM`, `AVERAGE`, `MEDIAN`, `MIN`, `MAX`, `SUMPRODUCT`, `NPV`, `IRR`,
+  `XIRR`, `PMT`, `IPMT`, `PPMT`, `SLN`, `DDB`, `CHOOSE`, `IF`. Adding one is normally just a
+  module-level `def` in that file: `_expr` ends in `eval()` with no globals dict, so names resolve
+  against the test module, and a range substitutes to an array object. `IF` is the exception — it
+  is expanded textually so only the taken arm is evaluated, because the usual reason to emit `IF`
+  is a divide guard and Python would evaluate both arms.
+
+  **A model that needs Excel's iterative calculation cannot be verified here at all.** The
+  evaluator is a single-pass walk with no fixed point, and a genuine cycle raises
+  `circular reference through …`. That is why the debt schedule charges interest on the *opening*
+  balance — period *n* referencing *n−1* is a chain, not a cycle. Note also that a
+  "circularity switch" cell does not rescue a circular formula: multiplying a circular term by a
+  switch still recurses into it. If a switch-broken circular model were ever shipped, a passing
+  formula test would only prove the *broken-loop* workbook right — Excel's seed value, not its
+  converged answer — and claiming otherwise would be the exact "looks verified but isn't" failure
+  this engine exists to prevent.
 - `tests/test_model_copilot.py` — the tool layer, upload parsing, and the HTTP surface.
 
 ## 10. Not built (deliberately)

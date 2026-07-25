@@ -130,12 +130,25 @@ def _filing_index_url(accn: str | None) -> str | None:
     return f"{_WWW}/Archives/edgar/data/{int(accn[:10])}/{accn.replace('-', '')}/"
 
 
-def _prov(p: dict | None, tag: str) -> dict | None:
-    """Filing provenance for one fact point, so a comps driver traces to its source line."""
+def _prov(p: dict | None, tag: str, *, basis: str | None = None) -> dict | None:
+    """Filing provenance for one fact point, so a comps driver traces to its source line.
+
+    `basis` is `annual`, `quarterly` or `instant` -- see _pick for why a flow driver has to say
+    which. `derived` marks a figure this module computed from other drivers rather than read from a
+    filing; claiming a filing line for it would point an auditor at something that is not there.
+    """
     if not p:
         return None
-    return {"tag": tag, "form": p.get("form"), "fy": p.get("fy"), "fp": p.get("fp"),
-            "end": p.get("end"), "accn": p.get("accn"), "url": _filing_index_url(p.get("accn"))}
+    out = {"tag": tag, "form": p.get("form"), "fy": p.get("fy"), "fp": p.get("fp"),
+           "end": p.get("end"), "accn": p.get("accn"), "url": _filing_index_url(p.get("accn"))}
+    if basis:
+        out["basis"] = basis
+    return out
+
+
+def _derived_prov(inputs: tuple[str, ...], how: str) -> dict:
+    """Provenance for a figure computed here, naming the drivers it came from."""
+    return {"derived": how, "from": list(inputs)}
 
 
 def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> str:
@@ -156,16 +169,29 @@ def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> s
     return tags[0]
 
 
-def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool):
-    """Latest value for the first of `tags` that has data, with its provenance. `instant` picks
-    a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual flow."""
+def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD"):
+    """Latest value for the first of `tags` that has data, with its provenance.
+
+    `instant` picks a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual
+    flow, falling back to the latest flow of any duration when a filer tags no full year.
+
+    That fallback is why the provenance carries a `basis`. A flow driver can silently be a single
+    QUARTER, and pairing a quarterly operating income with an annual revenue understates a margin
+    roughly fourfold -- an error that looks entirely plausible on the page. Consumers can now see
+    which they were handed instead of assuming.
+    """
     for tag in tags:
-        pts = _concept_points(facts, (tag,), "USD")
+        pts = _concept_points(facts, (tag,), unit)
         if not pts:
             continue
-        p = _latest(pts) if instant else (_latest(_annual(pts)) or _latest_flow(pts))
+        if instant:
+            p, basis = _latest(pts), "instant"
+        else:
+            annual = _latest(_annual(pts))
+            p = annual or _latest_flow(pts)
+            basis = "annual" if annual is not None else "quarterly"
         if p is not None and p.get("val") is not None:
-            return p["val"], _prov(p, tag)
+            return p["val"], _prov(p, tag, basis=basis)
     return None, None
 
 
@@ -304,13 +330,18 @@ def fetch_company_facts(ticker: str) -> dict:
     cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True)
     combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
     lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True)
-    cur_debt, _cur_src = _pick(facts, _CURDEBT_TAGS, instant=True)
+    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True)
 
     if combined_debt is not None:
         total_debt, debt_src = combined_debt, combined_src
     elif lt_debt is not None:
         total_debt = lt_debt + (cur_debt or 0)
-        debt_src = lt_debt_src
+        # A sum of two filing lines must trace to both. Naming only the long-term half sent an
+        # auditor to a figure smaller than the one in the workbook, with nothing saying why.
+        debt_src = dict(lt_debt_src or {})
+        if cur_debt is not None and cur_src:
+            debt_src["plus"] = {k: cur_src.get(k) for k in ("tag", "form", "fy", "fp", "accn")}
+            debt_src["note"] = "long-term debt plus the current portion; both lines listed"
     else:
         total_debt, debt_src = None, None
 
@@ -328,17 +359,30 @@ def fetch_company_facts(ticker: str) -> dict:
 
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
+    # Every figure the payload carries gets an entry: read from a filing, or explicitly marked as
+    # computed here. A driver with no entry at all reads as untraceable, which is the state ROE and
+    # ROA denominators were in before -- present in the payload, absent from the audit trail.
     sources = {k: v for k, v in {
-        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev)),
-        "revAnnual": _prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p)),
-        "netIncome": _prov(ni, "NetIncomeLoss"),
-        "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss"),
-        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps)),
-        "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares)),
+        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis="quarterly"),
+        "revAnnual": _prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
+                           basis="annual"),
+        "netIncome": _prov(ni, "NetIncomeLoss", basis="quarterly"),
+        "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss", basis="annual"),
+        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis="quarterly"),
+        "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares), basis="instant"),
+        "assets": _prov(assets, "Assets", basis="instant"),
+        "liabilities": _prov(liab, "Liabilities", basis="instant"),
+        "equity": _prov(equity, "StockholdersEquity", basis="instant"),
         "operatingIncome": op_inc_src,
         "da": da_src,
         "cash": cash_src,
         "totalDebt": debt_src,
+        "ebitda": (_derived_prov(("operatingIncome", "da"), "operating income + D&A")
+                   if ebitda is not None else None),
+        "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
+                    if net_debt is not None else None),
+        "epsTTM": (_derived_prov(("eps",), "latest annual EPS, else the last four quarters summed")
+                   if _eps_ttm(eps_pts) is not None else None),
     }.items() if v}
 
     out = {

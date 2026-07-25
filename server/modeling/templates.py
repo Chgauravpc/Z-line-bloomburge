@@ -22,6 +22,11 @@ DISCLAIMER = ("Figures in the historical columns are as supplied to the model bu
               "Every other cell is a live Excel formula -- change an assumption and the "
               "model recomputes. Nothing here has been valued, audited or verified.")
 
+# Stated on the sheet, not just in the code: the colour convention is only an auditability layer
+# if the reader knows it is there.
+FONT_LEGEND = ("Font convention: blue = supplied input, black = formula, "
+               "green = link from another sheet.")
+
 
 def _new_sheet(wb, model, spec, title=None, first=False):
     ws = wb.active if first else wb.create_sheet()
@@ -40,6 +45,8 @@ def _new_sheet(wb, model, spec, title=None, first=False):
 def _footer(sheet: Sheet) -> None:
     sheet.blank()
     sheet.ws.cell(sheet.cursor, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    sheet.cursor += 1
+    sheet.ws.cell(sheet.cursor, LABEL_COL, FONT_LEGEND).font = SUB_FONT
 
 
 def build_statement(model: schema.ModelType, spec: dict) -> Workbook:
@@ -348,6 +355,21 @@ def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | No
         return f"Market data (yfinance){', as of ' + as_of if as_of else ''}."
     if not src:
         return None
+    if src.get("derived"):
+        return f"Derived: {src['derived']} (from {', '.join(src.get('from') or [])})."
+    note = " · ".join(_prov_parts(src))
+    # A figure summed from two filing lines has to name both, or the note sends a reader to a
+    # number smaller than the cell they are checking.
+    if src.get("plus"):
+        note += f"\nPlus: {' · '.join(_prov_parts(src['plus']))}"
+    if src.get("note"):
+        note += f"\n{src['note']}"
+    if src.get("basis") in ("annual", "quarterly"):
+        note += f"\nPeriod basis: {src['basis']}."
+    return note
+
+
+def _prov_parts(src: dict) -> list[str]:
     parts = [f"Source: {src.get('form') or 'SEC filing'}"]
     if src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
@@ -355,7 +377,7 @@ def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | No
         parts.append(f"XBRL {src['tag']}")
     if src.get("accn"):
         parts.append(f"accession {src['accn']}")
-    return " · ".join(parts)
+    return parts
 
 
 def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
@@ -400,6 +422,7 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
 
     _comps_sources_sheet(wb, [target, *peers])
     ws.cell(ws.max_row + 2, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    ws.cell(ws.max_row + 1, LABEL_COL, FONT_LEGEND).font = SUB_FONT
     finish(wb)
     # Comps runs wider than the default metric columns; widen them to fit the headers.
     for i in range(FIRST_DATA_COL, _PB + 1):

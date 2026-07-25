@@ -295,13 +295,47 @@ def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str])
             cell.border = TOPBOT_BORDER
 
 
+# The standard banking convention for reading a model at a glance: blue is something a person
+# typed, black is arithmetic, green comes from another sheet. It is the auditability layer -- a
+# reviewer can tell an assumption from a calculation without clicking into cells.
+INPUT_COLOR = "0000FF"
+FORMULA_COLOR = "000000"
+LINK_COLOR = "008000"
+
+
+def _mark_provenance(ws) -> None:
+    """Colour every value cell by what it actually is, read off the cell itself.
+
+    Deliberately a pass over the finished sheet rather than a rule applied at each of the ~70
+    write sites: it cannot miss one, it applies to templates written later without their authors
+    having to remember, and it made the convention retroactive across comps and the DCF for free.
+
+    Text is left alone -- labels, headers, notes and the `n/m` markers keep their own styling, and
+    colouring a label blue would say "input" about a row title.
+    """
+    for row in ws.iter_rows():
+        for cell in row:
+            v = cell.value
+            if isinstance(v, str):
+                if not v.startswith("="):
+                    continue
+                color = LINK_COLOR if "'!" in v else FORMULA_COLOR
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                color = INPUT_COLOR
+            else:
+                continue
+            f = cell.font
+            cell.font = Font(name=f.name, size=f.size, bold=f.bold, italic=f.italic, color=color)
+
+
 def finish(wb) -> None:
-    """Column widths, and the flag that makes Excel recalculate on open. Without it a
-    reader can see empty derived cells until they force a recalc, which reads as a broken
-    file rather than as an unevaluated one."""
+    """Column widths, the font convention, and the flag that makes Excel recalculate on open.
+    Without that flag a reader can see empty derived cells until they force a recalc, which reads
+    as a broken file rather than as an unevaluated one."""
     for ws in wb.worksheets:
         ws.column_dimensions["A"].width = 42
         for i in range(FIRST_DATA_COL, FIRST_DATA_COL + 24):
             ws.column_dimensions[col(i)].width = 14
         ws.freeze_panes = "B1"
+        _mark_provenance(ws)
     wb.calculation.fullCalcOnLoad = True

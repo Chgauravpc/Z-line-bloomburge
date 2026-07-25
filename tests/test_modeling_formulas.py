@@ -6,10 +6,23 @@ are RIGHT -- that they reference the cells they meant to and compose into the va
 claim. openpyxl never evaluates anything, so without this the engine could emit a
 well-formed workbook full of off-by-one cell references and every other test would pass.
 
-The evaluator below is a deliberately small Excel subset (cell refs, ranges, SUM,
-SUMPRODUCT, arithmetic) -- enough for what these templates emit, and no more.
+The evaluator below is a deliberately small Excel subset -- cell refs, ranges, arithmetic, and
+the worksheet functions the templates actually emit.
+
+How it stays small: `_expr` ends in `eval()` with no globals dict, so names resolve against THIS
+module's globals. A worksheet function is therefore just a module-level `def` here -- no parser
+branch -- as long as its arguments survive substitution as Python values. That is why a range
+substitutes to a **list literal** rather than to its own sum: `SUM(B5:B9)` and `MIN(B10,C12)` and
+`NPV(rate,B5:B9)` then all fall out of ordinary function calls.
+
+An earlier version summed ranges during substitution and deleted the text `SUM(`, with
+`MEDIAN`/`MIN`/`MAX` handled by a regex anchored to the start of the formula. That quietly got
+three things wrong, all of which a debt schedule would have hit: `MIN(B10,C12)` matched the range
+regex at offset 0 and **ignored its second argument**, `SUM(B5:B9,C3)` evaluated to a Python tuple,
+and `=B5/MEDIAN(C1:C9)` raised `NameError` because the aggregate was not the leading token.
 """
 
+import datetime  # noqa: F401 -- resolved by the eval() in _expr when a date cell is substituted
 import io
 import re
 import statistics
@@ -22,23 +35,254 @@ from server import modeling
 
 CELL = re.compile(r"\$?([A-Z]{1,2})\$?(\d+)")
 RANGE = re.compile(r"\$?([A-Z]{1,2})\$?(\d+):\$?([A-Z]{1,2})\$?(\d+)")
-SUMPRODUCT = re.compile(r"^\(SUMPRODUCT\((.+?),\((.+?)\)\^-(.+?)\)(.*)$")
-AGG = re.compile(r"^(AVERAGE|MEDIAN|MIN|MAX)\((.+?)\)(.*)$", re.DOTALL)
-
-
 CROSS_SHEET = re.compile(r"'([^']+)'!(\$?[A-Z]{1,2}\$?\d+)")
+
+
+# --- worksheet functions, callable straight from an emitted formula ----------------------
+
+class Arr(list):
+    """A substituted range, with element-wise arithmetic.
+
+    Excel evaluates an array expression term by term, which the DCF sensitivity grid depends on:
+    `SUMPRODUCT(fcf_range, (1+wacc)^-year_range)` raises the discount base to each year in turn.
+    A plain list cannot do that, so ranges substitute as `Arr([...])` -- the constructor call is
+    emitted into the expression text and `eval` resolves it from this module.
+
+    Note `__add__` is element-wise, not list concatenation.
+    """
+
+    def _map(self, fn):
+        return Arr(fn(v) for v in self)
+
+    def _zip(self, other, fn):
+        if isinstance(other, list):
+            return Arr(fn(a, b) for a, b in zip(self, other))
+        return Arr(fn(v, other) for v in self)
+
+    def __neg__(self):
+        return self._map(lambda v: -v)
+
+    def __add__(self, o):
+        return self._zip(o, lambda a, b: a + b)
+
+    def __radd__(self, o):
+        return self._zip(o, lambda a, b: b + a)
+
+    def __sub__(self, o):
+        return self._zip(o, lambda a, b: a - b)
+
+    def __rsub__(self, o):
+        return self._zip(o, lambda a, b: b - a)
+
+    def __mul__(self, o):
+        return self._zip(o, lambda a, b: a * b)
+
+    def __rmul__(self, o):
+        return self._zip(o, lambda a, b: b * a)
+
+    def __truediv__(self, o):
+        return self._zip(o, lambda a, b: a / b)
+
+    def __rtruediv__(self, o):
+        return self._zip(o, lambda a, b: b / a)
+
+    def __pow__(self, o):
+        return self._zip(o, lambda a, b: a ** b)
+
+    def __rpow__(self, o):
+        return self._zip(o, lambda a, b: b ** a)
+
+
+# Excel's aggregates ignore blank cells and text. That is not a nicety here: comps writes the
+# literal "n/m" into a multiple a company cannot support and relies on the peer statistics
+# stepping over it, so `_numbers` is what keeps the harness agreeing with the file it checks.
+
+def _numbers(*args):
+    out = []
+    for a in args:
+        for v in (a if isinstance(a, list) else [a]):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out.append(v)
+    return out
+
+
+def SUM(*args):
+    return sum(_numbers(*args))
+
+
+def AVERAGE(*args):
+    return statistics.fmean(_require(_numbers(*args), "AVERAGE"))
+
+
+def MEDIAN(*args):
+    return statistics.median(_require(_numbers(*args), "MEDIAN"))
+
+
+def MIN(*args):
+    return min(_require(_numbers(*args), "MIN"))
+
+
+def MAX(*args):
+    return max(_require(_numbers(*args), "MAX"))
+
+
+def SUMPRODUCT(*args):
+    lists = [a if isinstance(a, list) else [a] for a in args]
+    return sum(_product(vals) for vals in zip(*lists))
+
+
+def _product(vals):
+    out = 1.0
+    for v in vals:
+        out *= v
+    return out
+
+
+def _require(vals, fn):
+    if not vals:
+        raise AssertionError(f"{fn} over no numeric cells -- the range is blank or all text")
+    return vals
+
+
+def CHOOSE(index, *branches):
+    return branches[int(index) - 1]
+
+
+def NPV(rate, *args):
+    # Excel discounts the FIRST value at t=1, not t=0. Getting this wrong would make the harness
+    # disagree with the workbook by one period of discounting.
+    vals = _numbers(*args)
+    return sum(v / (1 + rate) ** (i + 1) for i, v in enumerate(vals))
+
+
+def SLN(cost, salvage, life):
+    return (cost - salvage) / life
+
+
+def DDB(cost, salvage, life, period, factor=2.0):
+    """Double-declining balance, floored so accumulated depreciation never passes salvage."""
+    book, rate = cost, factor / life
+    for _ in range(int(period) - 1):
+        book -= min(book * rate, max(0.0, book - salvage))
+    return min(book * rate, max(0.0, book - salvage))
+
+
+def PMT(rate, nper, pv, fv=0.0):
+    """Excel's sign convention: a loan taken in as positive pv repays as a negative payment."""
+    if rate == 0:
+        return -(pv + fv) / nper
+    f = (1 + rate) ** nper
+    return -(pv * f + fv) * rate / (f - 1)
+
+
+def IPMT(rate, per, nper, pv, fv=0.0):
+    balance = pv
+    payment = PMT(rate, nper, pv, fv)
+    interest = -balance * rate
+    for _ in range(int(per) - 1):
+        balance += payment + interest
+        interest = -balance * rate
+    return interest
+
+
+def PPMT(rate, per, nper, pv, fv=0.0):
+    return PMT(rate, nper, pv, fv) - IPMT(rate, per, nper, pv, fv)
+
+
+def IRR(values, guess=0.1):  # noqa: ARG001 -- Excel takes a guess; bisection does not need it
+    """Bracketed bisection over the sign change.
+
+    Deliberately not Newton: a cash-flow stream with several sign changes admits several roots,
+    and Newton's answer depends on where it starts. Bisection over an explicit bracket is
+    reproducible, which is what a test needs. Compare with a loose tolerance -- Excel's own
+    iteration may settle on a different root of the same polynomial.
+    """
+    vals = _numbers(values)
+
+    def npv_at(r):
+        return sum(v / (1 + r) ** i for i, v in enumerate(vals))
+
+    lo, hi = -0.9999, 10.0
+    f_lo, f_hi = npv_at(lo), npv_at(hi)
+    if f_lo * f_hi > 0:
+        raise AssertionError("IRR: no sign change in [-99.99%, 1000%] -- the stream has no root")
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        f_mid = npv_at(mid)
+        if f_lo * f_mid <= 0:
+            hi, f_hi = mid, f_mid
+        else:
+            lo, f_lo = mid, f_mid
+    return (lo + hi) / 2
+
+
+def XIRR(values, dates, guess=0.1):  # noqa: ARG001
+    """Irregular-date IRR on Excel's fixed 365-day basis.
+
+    `dates` arrive as datetimes because `value()` returns a non-string cell unchanged, so this
+    must consume them itself -- a date must never reach the numeric substitution.
+    """
+    vals = _numbers(values)
+    days = [(d - dates[0]).days / 365.0 for d in dates]
+
+    def npv_at(r):
+        return sum(v / (1 + r) ** t for v, t in zip(vals, days))
+
+    lo, hi = -0.9999, 10.0
+    f_lo, f_hi = npv_at(lo), npv_at(hi)
+    if f_lo * f_hi > 0:
+        raise AssertionError("XIRR: no sign change in [-99.99%, 1000%]")
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        f_mid = npv_at(mid)
+        if f_lo * f_mid <= 0:
+            hi, f_hi = mid, f_mid
+        else:
+            lo, f_lo = mid, f_mid
+    return (lo + hi) / 2
+
+
+def _split_args(expr, start):
+    """Split a call's arguments at top-level commas. Returns (args, index past the ')').
+
+    Needed because a non-greedy regex mis-splits the moment an argument contains its own call or
+    comma -- which IF's arms routinely do.
+    """
+    args, depth, cur, i = [], 0, "", start
+    while i < len(expr):
+        c = expr[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                args.append(cur)
+                return args, i + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(cur)
+            cur = ""
+            i += 1
+            continue
+        cur += c
+        i += 1
+    raise AssertionError(f"unbalanced parentheses from offset {start}: {expr}")
 
 
 class Evaluator:
     """Holds the whole workbook so a cross-sheet reference resolves on the sheet it names,
     which is exactly what the three-statement links depend on being right."""
 
-    def __init__(self, wb, ws):
+    def __init__(self, wb, ws, memo=None):
         self.wb = wb
         self.ws = ws
+        # Shared across the sheets of one workbook. Every reference otherwise re-walks its whole
+        # subtree, which is exponential in chain depth -- fine for a DCF, not for a schedule whose
+        # every period references several prior rows. Safe because cycles are rejected below and
+        # the cells never change while a test runs.
+        self.memo = {} if memo is None else memo
 
     def on(self, name):
-        return Evaluator(self.wb, self.wb[name])
+        return Evaluator(self.wb, self.wb[name], self.memo)
 
     def _cells(self, m):
         c0, r0, c1, r1 = m.group(1), int(m.group(2)), m.group(3), int(m.group(4))
@@ -49,55 +293,69 @@ class Evaluator:
     def value(self, coord, seen=frozenset()):
         key = (self.ws.title, coord)
         if key in seen:
+            # `seen` is the current ancestor chain, so a diamond is fine and only a true cycle
+            # lands here. A model that needs Excel's iterative solve cannot be checked by this
+            # harness at all -- this is a one-pass walk with no fixed point -- so the failure is
+            # deliberately loud rather than a silently wrong number.
             raise AssertionError(f"circular reference through {self.ws.title}!{coord}")
+        if key in self.memo:
+            return self.memo[key]
         raw = self.ws[coord].value
         if not isinstance(raw, str):
-            return raw or 0
-        if not raw.startswith("="):
-            return raw
-        return self._expr(raw[1:], seen | {key})
+            out = raw or 0
+        elif not raw.startswith("="):
+            out = raw
+        else:
+            out = self._expr(raw[1:], seen | {key})
+        self.memo[key] = out
+        return out
+
+    def _in_range(self, coord, seen):
+        """A cell as it appears inside a range.
+
+        Blanks stay `None` rather than becoming 0. `value()` maps an empty cell to 0, which is
+        right for a bare reference but wrong inside an aggregate -- Excel's MEDIAN ignores a blank
+        and would otherwise be dragged toward zero by it. The slot is kept rather than dropped so
+        two ranges in one SUMPRODUCT stay aligned.
+        """
+        if self.ws[coord].value is None:
+            return None
+        return self.value(coord, seen)
+
+    def _if(self, expr, seen):
+        """Expand IF(cond, a, b) by evaluating only the arm that is taken.
+
+        It cannot be an ordinary function like the others: Python evaluates both arguments, and
+        the commonest reason to emit IF is a divide guard -- `IF(B7=0,0,B5/B7)` would raise
+        ZeroDivisionError exactly where Excel short-circuits. So the arms stay as text until one
+        is chosen. Innermost-first, so a nested IF in the discarded arm is never evaluated.
+        """
+        while True:
+            i = expr.find("IF(")
+            if i < 0 or (i > 0 and (expr[i - 1].isalnum() or expr[i - 1] == "_")):
+                # not found, or part of a longer name -- leave it to eval to complain
+                return expr
+            args, j = _split_args(expr, i + 3)
+            if len(args) != 3:
+                raise AssertionError(f"IF needs 3 arguments, got {len(args)}: {expr[i:j]}")
+            cond, a, b = args
+            # Excel's equality and inequality operators are not Python's.
+            cond_py = re.sub(r"(?<![<>=!])=(?!=)", "==", cond).replace("<>", "!=")
+            taken = a if self._expr(cond_py, seen) else b
+            expr = expr[:i] + repr(self._expr(taken, seen)) + expr[j:]
 
     def _expr(self, expr, seen):
-        sp = SUMPRODUCT.match(expr)
-        if sp:
-            a_rng, base, exp_rng, rest = sp.groups()
-            a_cells = self._cells(RANGE.match(a_rng))
-            e_cells = self._cells(RANGE.match(exp_rng))
-            b = self._expr(base, seen)
-            total = sum(self.value(a, seen) * b ** -self.value(e, seen)
-                        for a, e in zip(a_cells, e_cells))
-            return self._expr(f"({total!r}{rest}", seen)
-        agg = AGG.match(expr)
-        if agg:
-            fn, rng, rest = agg.groups()
-            # Excel's AVERAGE/MEDIAN/MIN/MAX ignore blank cells and text. That is not a detail
-            # here: comps writes the literal "n/m" into a multiple a company cannot support, and
-            # relies on the peer statistics stepping over it. An evaluator that fed that text to
-            # statistics.median would raise where Excel quietly excludes the row -- so the
-            # harness would disagree with the file it is meant to be checking.
-            vals = []
-            for x in self._cells(RANGE.match(rng)):
-                raw = self.ws[x].value
-                if raw is None or (isinstance(raw, str) and not raw.startswith("=")):
-                    continue
-                v = self.value(x, seen)
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    vals.append(v)
-            if not vals:
-                raise AssertionError(f"{fn} over {rng} has no numeric cells")
-            result = {"AVERAGE": statistics.fmean, "MEDIAN": statistics.median,
-                      "MIN": min, "MAX": max}[fn](vals)
-            # No leading "(" here, unlike the SUMPRODUCT branch above: that regex consumes the
-            # opening paren of the expression it matches and so has to put one back, whereas
-            # this one consumes only the aggregate's own parentheses. Adding one left an
-            # unclosed "(26.15" for a bare =MEDIAN(...) and eval raised SyntaxError.
-            return self._expr(f"{result!r}{rest}", seen)
         # Cross-sheet refs first: they must not be seen by the plain-cell substitution,
         # which would resolve them against the wrong sheet.
         expr = CROSS_SHEET.sub(
             lambda m: repr(self.on(m.group(1)).value(m.group(2).replace("$", ""), seen)), expr)
-        expr = RANGE.sub(lambda m: repr(sum(self.value(x, seen) for x in self._cells(m))), expr)
-        expr = re.sub(r"SUM\(([^)]*)\)", r"(\1)", expr)
+        if "IF(" in expr:
+            expr = self._if(expr, seen)
+        # A range becomes a list, not its sum, so the worksheet functions above receive what
+        # Excel would pass them -- and a range used bare in arithmetic is a visible TypeError
+        # rather than a silent implicit sum.
+        expr = RANGE.sub(
+            lambda m: f"Arr({[self._in_range(x, seen) for x in self._cells(m)]!r})", expr)
         expr = CELL.sub(lambda m: repr(self.value(m.group(1) + m.group(2), seen)), expr)
         return eval(expr.replace("^", "**"))  # noqa: S307 -- input is our own generated text
 
@@ -278,3 +536,136 @@ def test_three_statement_cash_tie_out_evaluates_to_zero():
     bs = sheet(data, "Balance Sheet")
     tie = "Check: balance-sheet cash - cash-flow ending cash (must be 0)"
     assert bs.at(tie, col=2) == 0.0
+
+
+# --- the evaluator itself ----------------------------------------------------------------
+#
+# The harness is the thing every other formula test trusts, so its own arithmetic is pinned
+# here. Each case below was a real defect: ranges used to substitute to their own sum, which
+# made a second argument invisible, and the aggregates were matched by a regex anchored to the
+# start of the formula. A debt schedule -- `MIN(available cash, outstanding balance)` -- would
+# have been checked against silently wrong numbers.
+
+def scratch(cells):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for coord, val in cells.items():
+        ws[coord] = val
+    return Evaluator(wb, ws)
+
+
+INPUTS = {"B1": 500.0, "B2": 120.0, "B5": 10.0, "B6": 20.0, "B7": 30.0, "C3": 5.0}
+
+
+@pytest.mark.parametrize("formula,expected", [
+    ("=MIN(B1,B2)", 120.0),          # both arguments, not just the first
+    ("=MIN(B1,0)", 0.0),             # a scalar second argument
+    ("=MAX(B5,B6,B7)", 30.0),
+    ("=SUM(B5:B7,C3)", 65.0),        # a range AND a cell in one call
+    ("=B1/MEDIAN(B5:B7)", 25.0),     # an aggregate that is not the leading token
+    ("=SUM(B5:B7)", 60.0),
+    ("=AVERAGE(B5:B7)", 20.0),
+    ("=SUMPRODUCT(B5:B7,B5:B7)", 1400.0),
+])
+def test_evaluator_arithmetic(formula, expected):
+    ev = scratch({**INPUTS, "Z1": formula})
+    assert ev.value("Z1") == pytest.approx(expected)
+
+
+def test_aggregates_skip_text_and_blanks_like_excel():
+    """comps writes "n/m" into ranges the peer statistics run over."""
+    ev = scratch({"B1": 10.0, "B2": "n/m", "B3": None, "B4": 20.0, "Z1": "=MEDIAN(B1:B4)"})
+    assert ev.value("Z1") == pytest.approx(15.0)
+
+
+def test_an_aggregate_over_nothing_numeric_is_an_error_not_a_zero():
+    ev = scratch({"B1": "n/m", "B2": "n/m", "Z1": "=MEDIAN(B1:B2)"})
+    with pytest.raises(AssertionError, match="no numeric cells"):
+        ev.value("Z1")
+
+
+def test_a_circular_reference_fails_loudly():
+    """A model needing Excel's iterative solve cannot be checked here at all -- so say so."""
+    ev = scratch({"B1": "=B2+1", "B2": "=B1+1"})
+    with pytest.raises(AssertionError, match="circular reference"):
+        ev.value("B1")
+
+
+def test_a_diamond_is_not_a_cycle():
+    """Two rows referencing one assumption is ordinary, and must not trip the cycle guard."""
+    ev = scratch({"B1": 5.0, "B2": "=B1*2", "B3": "=B1*3", "B4": "=B2+B3"})
+    assert ev.value("B4") == pytest.approx(25.0)
+
+
+# --- IF: only the taken arm is evaluated -------------------------------------------------
+
+def test_if_short_circuits_a_divide_guard():
+    """The reason IF cannot be an ordinary Python function: both arms would be evaluated, and
+    the untaken one here divides by zero."""
+    ev = scratch({"B5": 10.0, "B7": 0.0, "Z1": "=IF(B7=0,0,B5/B7)"})
+    assert ev.value("Z1") == 0
+
+
+def test_if_takes_the_other_arm_when_the_condition_is_false():
+    ev = scratch({"B5": 10.0, "B7": 4.0, "Z1": "=IF(B7=0,0,B5/B7)"})
+    assert ev.value("Z1") == pytest.approx(2.5)
+
+
+def test_if_handles_excel_inequality_and_nesting():
+    ev = scratch({"B1": 5.0, "Z1": "=IF(B1<>0,IF(B1>3,100,200),300)"})
+    assert ev.value("Z1") == 100
+
+
+def test_if_composes_inside_a_larger_expression():
+    ev = scratch({"B1": 5.0, "B2": 2.0, "Z1": "=B2*IF(B1>3,10,1)+1"})
+    assert ev.value("Z1") == pytest.approx(21.0)
+
+
+# --- financial functions the later models emit -------------------------------------------
+
+def test_npv_discounts_the_first_value_at_one_period():
+    ev = scratch({"B1": 100.0, "B2": 100.0, "Z1": "=NPV(0.1,B1:B2)"})
+    assert ev.value("Z1") == pytest.approx(100 / 1.1 + 100 / 1.21)
+
+
+def test_irr_recovers_a_known_rate():
+    # -1000 now, then 500/500/500: an IRR whose NPV is zero by construction.
+    ev = scratch({"B1": -1000.0, "B2": 500.0, "B3": 500.0, "B4": 500.0, "Z1": "=IRR(B1:B4)"})
+    r = ev.value("Z1")
+    assert sum(v / (1 + r) ** i
+               for i, v in enumerate([-1000.0, 500.0, 500.0, 500.0])) == pytest.approx(0, abs=1e-6)
+
+
+def test_irr_without_a_sign_change_is_an_error():
+    ev = scratch({"B1": 100.0, "B2": 100.0, "Z1": "=IRR(B1:B2)"})
+    with pytest.raises(AssertionError, match="no sign change"):
+        ev.value("Z1")
+
+
+def test_xirr_uses_the_dates_and_a_365_basis():
+    from datetime import datetime
+    ev = scratch({"B1": -1000.0, "B2": 1200.0,
+                  "C1": datetime(2025, 1, 1), "C2": datetime(2026, 1, 1),
+                  "Z1": "=XIRR(B1:B2,C1:C2)"})
+    # One year apart on a 365 basis, so the rate is simply 20% less a leap-day-free rounding.
+    assert ev.value("Z1") == pytest.approx(0.2, abs=1e-3)
+
+
+def test_straight_line_and_declining_balance_depreciation():
+    ev = scratch({"Z1": "=SLN(1000,100,9)", "Z2": "=DDB(1000,100,5,1)"})
+    assert ev.value("Z1") == pytest.approx(100.0)
+    assert ev.value("Z2") == pytest.approx(400.0)          # 1000 * 2/5
+
+
+def test_loan_payment_splits_into_interest_and_principal():
+    ev = scratch({"Z1": "=PMT(0.05,10,1000)", "Z2": "=IPMT(0.05,1,10,1000)",
+                  "Z3": "=PPMT(0.05,1,10,1000)"})
+    pmt, ipmt, ppmt = ev.value("Z1"), ev.value("Z2"), ev.value("Z3")
+    assert pmt < 0                                          # Excel's sign convention
+    assert ipmt == pytest.approx(-50.0)                     # first period: 1000 * 5%
+    assert ppmt == pytest.approx(pmt - ipmt)
+
+
+def test_choose_selects_a_scenario():
+    ev = scratch({"B1": 2.0, "Z1": "=CHOOSE(B1,10,20,30)"})
+    assert ev.value("Z1") == 20
