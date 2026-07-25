@@ -37,14 +37,14 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly four "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly five "
     "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
-    "with a cash sweep, and a ratio analysis. That is all you build.\n\n"
+    "with a cash sweep, a ratio analysis, and a leveraged buyout. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those four models, tell the user to ask the terminal AI Console "
+    "anything outside those five models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -70,6 +70,14 @@ SYSTEM_PROMPT = (
     "ticker. Report which drivers the filing did not provide and what that costs -- a bank reports "
     "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
     "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
+
+    "LBO. build_model with model_type 'lbo' builds a leveraged buyout: sources and uses, an "
+    "operating projection, the debt sweep, the exit, and returns as MOIC and IRR. It needs the "
+    "entry revenue as line items, the holding period in forecast_periods, the debt tranches, and "
+    "the assumptions (entry and exit multiple, EBITDA margin, growth, D&A, capex, NWC, tax, "
+    "transaction fees, minimum cash, sweep share). Do NOT supply the sponsor equity -- it is the "
+    "plug that balances uses against the debt raised, and the workbook computes it. Never state a "
+    "MOIC or an IRR; Excel computes those on open.\n\n"
 
     "DEBT SCHEDULE. build_model with model_type 'debt_schedule' lays out tranched debt with "
     "mandatory amortisation and a cash sweep. Ask for each facility's name, opening balance, rate "
@@ -394,7 +402,7 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule")
+_ADVERTISED = ("dcf", "debt_schedule", "lbo")
 
 
 def _build_ratios(session: Session, ticker) -> str:

@@ -642,13 +642,25 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
     wb = Workbook()
     sheet = _new_sheet(wb, model, spec, first=True)
     write_statement(sheet, model, spec)
+    _write_debt_block(sheet, spec, list(sheet.data_cols()), sheet.rows["cash_available"])
+    _footer(sheet)
+    finish(wb)
+    return wb
 
+
+def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) -> dict:
+    """The tranche schedule and sweep waterfall, shared by the standalone schedule and the LBO.
+
+    Returns the rows a caller may need to reference: `interest`, `mandatory`, `pool`, `swept`,
+    `closing` (all totals) and `after_service` -- cash left once debt service is paid.
+
+    Factored out rather than copied because the two caps below are the whole correctness of a
+    sweep, and a second copy is a second place for them to drift apart.
+    """
     tranches = sorted(spec.get("tranches") or [],
                       key=lambda t: (t.get("priority") if isinstance(t.get("priority"), int)
                                      else 99))
-    cols = list(sheet.data_cols())
     a = sheet.assumption
-    cash_row = sheet.rows["cash_available"]
 
     # --- pass one: reserve every row -----------------------------------------------------
     sheet.blank()
@@ -686,6 +698,7 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     r_swept = sheet.label_row("Total debt repaid (amortisation and sweep)", TOTAL_FONT)
     r_close = sheet.label_row("Total closing debt", TOTAL_FONT)
+    r_after = sheet.label_row("Cash retained after debt service")
     r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
 
     # --- pass two: write the terms, then the formulas -------------------------------------
@@ -750,13 +763,15 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
              f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
         _put(sheet, r_close, c,
              "=" + "+".join(f"{cl}{rows['closing']}" for _t, rows in blocks))
+        # What the business keeps once debt service is done. With a full sweep this is the minimum
+        # cash balance; with a partial sweep the unswept remainder accumulates here.
+        _put(sheet, r_after, c, f"={cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c,
              "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
 
-    _footer(sheet)
-    finish(wb)
-    return wb
+    return {"interest": r_interest, "mandatory": r_mandatory, "pool": r_pool, "swept": r_swept,
+            "closing": r_close, "after_service": r_after, "check": r_check}
 
 
 # --- ratios -----------------------------------------------------------------------------
@@ -947,6 +962,166 @@ def _guarded(body: str, denominator: str | None) -> str:
     return f'=IF({denominator}=0,"n/m",{body})'
 
 
+# --- LBO --------------------------------------------------------------------------------
+
+# The operating projection. A valuation METHOD, like the DCF's bridge -- not a chart of accounts --
+# so the rows are fixed while the revenue they build on is still the caller's own.
+_LBO_PROJECTION = (
+    ("revenue", "Revenue"),
+    ("ebitda", "EBITDA"),
+    ("da", "Less: D&A"),
+    ("ebit", "EBIT"),
+    ("interest", "Less: interest on opening debt"),
+    ("pretax", "Pre-tax income"),
+    ("tax", "Less: cash taxes"),
+    ("capex", "Less: capital expenditure"),
+    ("nwc", "Less: increase in net working capital"),
+    ("cfads", "Cash available for debt service"),
+)
+
+
+def build_lbo(model: schema.ModelType, spec: dict) -> Workbook:
+    """Sources and uses, an operating projection, the debt sweep, and the exit.
+
+    Two things are deliberately NOT inputs, because letting a caller supply them would let the
+    model assert something it has not shown:
+
+      * **Sponsor equity is the plug** -- total uses less the debt raised. A typed equity cheque
+        permits a sources-and-uses that does not balance, which is the first thing this block is
+        supposed to prove.
+      * **Returns are computed by Excel**, not here. MOIC is a formula over the exit equity and the
+        entry cheque; IRR is `=IRR()` over the equity cash flow row.
+
+    The whole model stays acyclic for the reason the debt schedule does: interest is charged on
+    OPENING balances, so cash flow depends on the period before it rather than on itself. That is
+    what lets every figure be reproduced instead of converged to.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    write_statement(sheet, model, spec)
+    ws = sheet.ws
+    a = sheet.assumption
+    b = col(FIRST_DATA_COL)
+
+    entry_col = FIRST_DATA_COL + sheet.n_hist - 1     # the column the entry revenue sits in
+    hold = list(range(sheet.first_forecast_col, sheet.first_forecast_col + len(sheet.forecast)))
+    rev_total = sheet.rows["revenue"]
+
+    # --- sources and uses ----------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "SOURCES AND USES").font = SECTION_FONT
+    sheet.cursor += 1
+    r_entry_ebitda = _kv(sheet, "Entry EBITDA (entry revenue x margin)",
+                         f"={col(entry_col)}{rev_total}*{a('ebitda_margin')}")
+    r_price = _kv(sheet, "Purchase price / entry enterprise value",
+                  f"={b}{r_entry_ebitda}*{a('entry_multiple')}", bold=True)
+    r_fees = _kv(sheet, "Plus: transaction fees",
+                 f"={b}{r_price}*{a('transaction_fee_pct')}")
+    r_uses = _kv(sheet, "Total uses", f"={b}{r_price}+{b}{r_fees}", bold=True)
+
+    tranches = sorted(spec.get("tranches") or [],
+                      key=lambda t: (t.get("priority") if isinstance(t.get("priority"), int)
+                                     else 99))
+    src_rows = []
+    for t in tranches:
+        r = sheet.label_row(f"  {t.get('label')}")
+        ws.cell(r, FIRST_DATA_COL, t.get("opening")).number_format = MONEY
+        src_rows.append(r)
+    r_debt = _kv(sheet, "Total debt raised",
+                 "=" + "+".join(f"{b}{r}" for r in src_rows) if src_rows else "=0", bold=True)
+    # The plug. Everything the debt does not fund, the sponsor writes a cheque for.
+    r_equity = _kv(sheet, "Sponsor equity (the plug: total uses less debt raised)",
+                   f"={b}{r_uses}-{b}{r_debt}", bold=True)
+    _kv(sheet, "Check: sources less uses (must be 0)",
+                     f"={b}{r_debt}+{b}{r_equity}-{b}{r_uses}")
+
+    # --- operating projection ------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "OPERATING PROJECTION").font = SECTION_FONT
+    sheet.cursor += 1
+    proj: dict[str, int] = {}
+    for key, label in _LBO_PROJECTION:
+        proj[key] = sheet.label_row(label, TOTAL_FONT if key in ("ebitda", "cfads") else None)
+
+    # --- debt schedule, sharing the standalone model's block -----------------------------
+    debt = _write_debt_block(sheet, spec, hold, proj["cfads"])
+
+    # --- projection formulas (written now that the interest rows exist) ------------------
+    for i, c in enumerate(hold):
+        cl, prev = col(c), col(c - 1)
+        base = f"{prev}{rev_total}" if i == 0 else f"{prev}{proj['revenue']}"
+        _put(sheet, proj["revenue"], c, f"={base}*(1+{a('revenue_growth')})")
+        _put(sheet, proj["ebitda"], c, f"={cl}{proj['revenue']}*{a('ebitda_margin')}")
+        _put(sheet, proj["da"], c, f"=-{cl}{proj['revenue']}*{a('da_pct_revenue')}")
+        _put(sheet, proj["ebit"], c, f"={cl}{proj['ebitda']}+{cl}{proj['da']}")
+        _put(sheet, proj["interest"], c, f"=-{cl}{debt['interest']}")
+        _put(sheet, proj["pretax"], c, f"={cl}{proj['ebit']}+{cl}{proj['interest']}")
+        # Floored at zero: a loss year pays no cash tax, and a negative tax line would hand the
+        # sponsor a refund the model has no basis for.
+        _put(sheet, proj["tax"], c, f"=-MAX(0,{cl}{proj['pretax']})*{a('tax_rate')}")
+        _put(sheet, proj["capex"], c, f"=-{cl}{proj['revenue']}*{a('capex_pct_revenue')}")
+        _put(sheet, proj["nwc"], c,
+             f"=-({cl}{proj['revenue']}-{base})*{a('nwc_pct_revenue')}")
+        # Cash available for debt service is pre-interest: the sweep waterfall deducts interest
+        # itself, and deducting it here as well would charge it twice.
+        _put(sheet, proj["cfads"], c,
+             f"={cl}{proj['ebitda']}+{cl}{proj['tax']}+{cl}{proj['capex']}+{cl}{proj['nwc']}")
+
+    # --- exit and returns ----------------------------------------------------------------
+    last = hold[-1]
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "EXIT AND RETURNS").font = SECTION_FONT
+    sheet.cursor += 1
+    r_exit_ebitda = _kv(sheet, "Exit-year EBITDA", f"={col(last)}{proj['ebitda']}")
+    r_exit_ev = _kv(sheet, "Exit enterprise value (exit multiple x exit EBITDA)",
+                    f"={b}{r_exit_ebitda}*{a('exit_multiple')}", bold=True)
+    r_exit_debt = _kv(sheet, "Less: debt outstanding at exit", f"=-{col(last)}{debt['closing']}")
+    r_exit_cash = _kv(sheet, "Plus: cash retained", f"={col(last)}{debt['after_service']}")
+    r_exit_eq = _kv(sheet, "Equity value at exit",
+                    f"={b}{r_exit_ev}+{b}{r_exit_debt}+{b}{r_exit_cash}", bold=True)
+    _kv(sheet, "MOIC (multiple on invested capital)",
+                 f"={b}{r_exit_eq}/{b}{r_equity}", bold=True, fmt=FMT["x"])
+
+    # The equity cash flow: the cheque at entry, then nothing until the exit proceeds. Laid out
+    # across the columns so IRR reads a range, and so a reader can see the shape of the investment.
+    sheet.blank()
+    r_ecf = sheet.label_row("Sponsor equity cash flow", TOTAL_FONT)
+    _put(sheet, r_ecf, entry_col, f"=-{b}{r_equity}")
+    for c in hold[:-1]:
+        _put(sheet, r_ecf, c, "=0")
+    _put(sheet, r_ecf, last, f"={b}{r_exit_eq}")
+    _kv(sheet, "IRR over the equity cash flow",
+                f"=IRR({col(entry_col)}{r_ecf}:{col(last)}{r_ecf})", bold=True,
+                fmt=FMT["pct"])
+
+    # Where the return came from. A single IRR hides whether the sponsor earned it by growing the
+    # business, paying down debt, or simply selling at a higher multiple than it paid -- and those
+    # are not equally repeatable, so an investment committee wants them separated.
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "VALUE CREATION").font = SECTION_FONT
+    sheet.cursor += 1
+    r_vc_growth = _kv(sheet, "  from EBITDA growth (at the entry multiple)",
+                      f"=({b}{r_exit_ebitda}-{b}{r_entry_ebitda})*{a('entry_multiple')}")
+    r_vc_mult = _kv(sheet, "  from multiple expansion (on exit EBITDA)",
+                    f"={b}{r_exit_ebitda}*({a('exit_multiple')}-{a('entry_multiple')})")
+    r_vc_debt = _kv(sheet, "  from debt paydown and retained cash",
+                    f"=({b}{r_debt}-{col(last)}{debt['closing']})"
+                    f"+{col(last)}{debt['after_service']}")
+    # Fees are equity the sponsor put in and never gets back, so the bridge does not reconcile
+    # without them -- and a value-creation bridge that does not add up is worse than none, because
+    # it invites the reader to trust an attribution that is quietly missing a piece.
+    r_vc_fees = _kv(sheet, "  less: transaction fees paid at entry", f"=-{b}{r_fees}")
+    r_vc_total = _kv(sheet, "Total value created", "="
+                     + "+".join(f"{b}{r}" for r in (r_vc_growth, r_vc_mult, r_vc_debt, r_vc_fees)),
+                     bold=True)
+    _kv(sheet, "Check: value created less (exit equity - sponsor equity) (must be 0)",
+        f"={b}{r_vc_total}-({b}{r_exit_eq}-{b}{r_equity})")
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -956,4 +1131,5 @@ BUILDERS = {
     "comps": build_comps,
     "debt_schedule": build_debt_schedule,
     "ratios": build_ratios,
+    "lbo": build_lbo,
 }

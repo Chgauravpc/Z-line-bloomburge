@@ -337,8 +337,12 @@ def test_non_numeric_values_are_rejected():
 
 
 def test_unknown_model_type():
-    with pytest.raises(modeling.SpecIncomplete):
-        modeling.build({"model_type": "lbo", "periods": ["FY2025"]})
+    # This used to use "lbo" as its example of an unknown type. The LBO now exists, so the test
+    # was repointed rather than deleted -- an unknown model_type still has to be refused, and a
+    # name nobody will ever implement keeps saying so.
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build({"model_type": "haruspicy", "periods": ["FY2025"]})
+    assert any("unknown model_type" in p for p in exc.value.problems)
 
 
 def test_unknown_role_is_rejected():

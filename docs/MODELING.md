@@ -130,6 +130,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
 | `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
+| `lbo` | `revenue*` | Sources and uses, projection, debt sweep, exit, MOIC and IRR — see §3d |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -253,6 +254,36 @@ Verified live: Apple's cash conversion cycle comes out at **−57 days** (it col
 suppliers), Coca-Cola's gross margin at 62% with 94 days of inventory, and JPMorgan's ROE at 16%
 with every bank-incompatible ratio absent.
 
+### 3d. Leveraged buyout
+
+`periods` holds the entry year and `forecast_periods` the holding period (at least two — an IRR over
+one year is just the one-year return, and a sweep needs somewhere to deleverage into). The sheet runs
+sources and uses → operating projection → the debt block from §3b → exit → returns.
+
+**Sponsor equity is a plug, not an input**: total uses less the debt raised. A caller who could type
+it could produce a sources-and-uses that does not balance, which is the first thing the block exists
+to prove — and the sheet carries a `sources − uses = 0` check to show it.
+
+Three modelling choices that a reader will otherwise have to reverse-engineer:
+
+- **Cash available for debt service is stated pre-interest.** The sweep waterfall deducts interest
+  itself; deducting it in CFADS as well would charge it twice and understate every repayment.
+- **Cash taxes are floored at zero.** Leverage heavy enough to push pre-tax income negative must not
+  produce a negative tax line — that would hand the sponsor a refund the model has no basis for.
+- **Interest is on opening balances**, as in §3b, which is what keeps the whole model a chain rather
+  than a circular solve.
+
+**Returns come with a value-creation bridge**, because a single IRR hides whether the sponsor earned
+it by growing the business, paying down debt, or simply selling at a higher multiple than it paid —
+and those are not equally repeatable. The bridge is EBITDA growth at the entry multiple, plus
+multiple expansion on exit EBITDA, plus debt paydown and retained cash, **less transaction fees**,
+and it carries a check row proving it equals exit equity less the entry cheque. The fee line is there
+because the first version of this model omitted it and was out by exactly the fee: a bridge that does
+not add up invites the reader to trust an attribution quietly missing a piece.
+
+Verified on a worked deal — 250 of entry EBITDA at 10× with 2,050 of debt, five years at 7% growth —
+which produces a **3.3× MOIC and a 27% IRR**, and MOIC reconciles against IRR as `(1+r)^n`.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -369,11 +400,11 @@ AI console.
 
 ## 10. Not built (deliberately)
 
-**LBO and M&A.** Both are follow-ons on the same engine and the same `build_model` contract:
-`templates.build_lbo` (sources and uses, debt schedule with cash sweep, returns/IRR) and
-`templates.build_ma` (purchase price, financing mix, EPS accretion/dilution). They are not
-here because the four Phase-1 types cover the statements-plus-valuation workflow and each of
-the two needs its own set of required inputs worth getting right separately.
+**M&A.** `templates.build_ma` — purchase price, financing mix, EPS accretion/dilution — is a
+follow-on on the same engine and the same `build_model` contract. It reuses §3b's debt block for
+acquisition financing, and it is tracked as a phase of issue #37 rather than started here.
+
+*(The LBO used to be listed here. It exists now — see §3d.)*
 
 **Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
 model type does not collect. Forecast a balance sheet through `three_statement`, where the

@@ -280,9 +280,44 @@ RATIOS = ModelType(
           "are genuinely unavailable rather than zero."),
 )
 
+# Leveraged buyout. Returns come from three places -- debt paydown, EBITDA growth and any change
+# in the exit multiple -- and the model has to show all three rather than a single IRR.
+#
+# The sponsor equity is a PLUG, not an input: total uses less the debt raised. Letting a caller type
+# it would allow a sources-and-uses that does not balance, which is the one thing this block exists
+# to prove.
+LBO = ModelType(
+    key="lbo",
+    title="Leveraged Buyout",
+    sheet="LBO",
+    sections=(
+        Section("revenue", "Entry revenue", "Total entry revenue", required=True),
+    ),
+    forecast_sections=False,
+    assumptions=(
+        Assumption("entry_multiple", "Entry multiple (x EBITDA)", "x"),
+        Assumption("exit_multiple", "Exit multiple (x EBITDA)", "x"),
+        Assumption("ebitda_margin", "EBITDA margin", "pct"),
+        Assumption("revenue_growth", "Revenue growth", "pct"),
+        Assumption("da_pct_revenue", "D&A as % of revenue", "pct"),
+        Assumption("capex_pct_revenue", "Capex as % of revenue", "pct"),
+        Assumption("nwc_pct_revenue", "Change in NWC as % of revenue", "pct"),
+        Assumption("tax_rate", "Effective tax rate", "pct"),
+        Assumption("transaction_fee_pct", "Transaction fees (% of purchase price)", "pct"),
+        Assumption("minimum_cash", "Minimum cash balance retained", "money"),
+        Assumption("sweep_pct", "Share of excess cash swept", "pct"),
+    ),
+    # Like the DCF: `periods` holds the entry year and `forecast_periods` the holding period, and
+    # the caller's revenue rows do not extend into the projection because the model projects them.
+    note=("Sources and uses, an operating projection, the debt sweep, and the exit. Sponsor equity "
+          "is the plug that balances uses against the debt raised, and returns are reported as MOIC "
+          "and IRR over the equity cash flows. Interest is charged on opening balances, so the "
+          "whole model is a chain of formulas rather than a circular solve."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE, RATIOS)
+                       DEBT_SCHEDULE, RATIOS, LBO)
 }
 
 # Every figure a ratio row may draw on. Values arrive as one list per driver, aligned to `periods`.
@@ -539,7 +574,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
-    tranche_problems = _validate_tranches(spec) if model.key == "debt_schedule" else []
+    tranche_problems = (_validate_tranches(spec)
+                        if model.key in ("debt_schedule", "lbo") else [])
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
@@ -624,6 +660,14 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         if not (has_gordon or has_exit):
             problems.append("a terminal value method: either assumption 'terminal_growth' "
                             "(Gordon growth) or 'exit_multiple' (EV/EBITDA), or both")
+
+    if model.key == "lbo":
+        if not forecast:
+            problems.append("forecast_periods (the holding period, e.g. "
+                            "['FY2027','FY2028','FY2029','FY2030','FY2031'])")
+        elif len(forecast) < 2:
+            problems.append("at least two holding periods -- an IRR over a single year is just "
+                            "the one-year return, and a sweep needs somewhere to deleverage into")
 
     if len(forecast) > 10:
         problems.append(f"at most 10 forecast periods (got {len(forecast)})")
