@@ -54,13 +54,14 @@ jobs:
           # for CI to build on a runtime nobody can develop against.
           node-version: "22"
           cache: npm
-          cache-dependency-path: zentinel-ai/package.json
+          cache-dependency-path: zentinel-ai/package-lock.json
 
-      # No package-lock.json is committed (bun.lock is the lockfile), so `npm ci` has
-      # nothing to read. Installing unlocked means CI can break on an upstream release --
-      # that is a real gap, and the fix is to commit a lockfile, not to skip the check.
+      # `npm ci` against a committed package-lock.json, so the install is reproducible and an
+      # upstream release cannot turn CI red on its own. That gap was real and it fired: with an
+      # unlocked `npm install`, @hookform/resolvers floated to 5.4.2, which tightened its
+      # optional valibot peer range, and dependency resolution failed on a backend-only PR.
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Typecheck
         run: npx tsc --noEmit
