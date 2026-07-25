@@ -152,6 +152,105 @@ def _get_uploaded_inputs(session: Session) -> str:
                  "they are."),
     })
 
+def _get_peer_candidates(ticker: str) -> str:
+    """Same-sector names ranked by market-cap proximity, for the user to edit.
+
+    Market cap comes from the fundamentals cache (`mc`, in billions) -- the quotes cache holds
+    price/change/volume only, so reading a market cap from it yields None for every name and
+    the ranking silently degrades to dict order.
+    """
+    t = (ticker or "").upper().strip()
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    if not meta:
+        return f"'{t}' is not in the covered universe -- ask the user for peer tickers directly"
+    _, sector = meta
+    funds = cache.get("fundamentals") or {}
+    target_mc = (funds.get(t) or {}).get("mc")
+    candidates = [
+        {"ticker": tk, "name": n, "marketCapB": (funds.get(tk) or {}).get("mc")}
+        for tk, (n, s) in _UNIVERSE_BY_TICKER.items()
+        if s == sector and tk != t and (funds.get(tk) or {}).get("mc") is not None
+    ]
+    if target_mc:
+        candidates.sort(key=lambda c: abs(c["marketCapB"] - target_mc))
+    else:
+        candidates.sort(key=lambda c: -c["marketCapB"])
+    return json.dumps({
+        "target": {"ticker": t, "name": meta[0], "sector": sector, "marketCapB": target_mc},
+        "candidates": candidates[:MAX_PEER_SUGGESTIONS],
+        "note": ("Show these and let the user add or drop names, then call build_comps with the "
+                 "final list. Pass tickers only -- build_comps sources every figure itself."),
+    })
+
+
+def _comps_figures(ticker: str) -> dict:
+    """Every comps driver for one ticker, in USD millions, with its filing provenance.
+
+    Units are reconciled here because the two sources disagree: `fundamentals.mc` is in
+    billions and SEC facts are absolute USD. Revenue and net income come from the ANNUAL
+    fields -- the headline `rev`/`netIncome` are the latest quarter, and a quarterly revenue
+    against an annual EBITDA would overstate EV/Revenue roughly fourfold.
+    """
+    t = ticker.upper().strip()
+    facts = ((cache.get("sec:facts") or {}).get(t)
+             or sec_client.memoized("sec:facts", t, sec_client.fetch_company_facts) or {})
+    funds = (cache.get("fundamentals") or {}).get(t) or {}
+    quotes = (cache.get("quotes") or {}).get(t) or {}
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    src = facts.get("sources") or {}
+
+    def mm(x):
+        return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+    mc_b = funds.get("mc")
+    return {
+        "ticker": t,
+        "name": meta[0] if meta else t,
+        "price": quotes.get("p"),
+        "shares": mm(facts.get("shares")),
+        "mktCap": round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None,
+        "cash": mm(facts.get("cash")),
+        "debt": mm(facts.get("totalDebt")),
+        "revenue": mm(facts.get("revAnnual")),
+        "operatingIncome": mm(facts.get("operatingIncome")),
+        "da": mm(facts.get("da")),
+        "netIncome": mm(facts.get("netIncomeAnnual")),
+        # Total equity, not per share: every absolute figure in the spec is USD millions, so
+        # P/B is market cap over total book value and the row stays internally consistent.
+        "bookValue": mm(facts.get("equity")),
+        "eps": facts.get("epsTTM") or facts.get("eps"),
+        "asOf": facts.get("asOf"),
+        "sources": {k: v for k, v in {
+            "revenue": src.get("revAnnual") or src.get("rev"),
+            "operatingIncome": src.get("operatingIncome"),
+            "da": src.get("da"),
+            "cash": src.get("cash"),
+            "debt": src.get("totalDebt"),
+            "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
+        }.items() if v},
+    }
+
+
+def _get_comps_financials(tickers: list[str]) -> str:
+    """Read-only: the figures a comps table would use, so they can be discussed before building.
+
+    This is for showing the user, NOT for feeding back into a build -- build_comps re-reads
+    every figure server-side from the same caches. Nothing a model retypes from here can reach
+    a cell.
+    """
+    if isinstance(tickers, str):
+        tickers = tickers.replace(",", " ").split()
+    rows = [_comps_figures(t) for t in (tickers or [])]
+    for r in rows:
+        r.pop("sources", None)
+    return json.dumps({
+        "units": "USD millions (price per share; shares in millions)",
+        "companies": rows,
+        "note": ("A null field means the terminal does not hold that figure -- it will show as "
+                 "n/m in the workbook. Do not fill it in, and do not pass these numbers to "
+                 "build_comps; it sources them itself."),
+    })
+
 
 def _build_model(session: Session, spec) -> str:
     if isinstance(spec, str):
@@ -190,97 +289,43 @@ def _build_model(session: Session, spec) -> str:
     })
 
 
-_COMPS_DRIVERS = ("mktCap", "revenue", "operatingIncome", "da", "cash", "debt", "netIncome")
-
-
-def _suggest_peers(ticker: str) -> str:
-    """Same-sector names ranked by market-cap proximity, for the user to confirm/edit."""
-    t = (ticker or "").upper().strip()
-    meta = _UNIVERSE_BY_TICKER.get(t)
-    if not meta:
-        return (f"'{t}' is not in the terminal's universe -- ask the user for the peer tickers "
-                "directly, then call build_comps.")
-    sector = meta[1]
-    funds = cache.get("fundamentals") or {}
-    tmc = (funds.get(t) or {}).get("mc")
-    peers = []
-    for _r, sym, name, s in UNIVERSE:
-        if s != sector or sym == t:
-            continue
-        mc = (funds.get(sym) or {}).get("mc")
-        if mc is None:
-            continue
-        peers.append((sym, name, mc))
-    peers.sort(key=(lambda p: abs(p[2] - tmc)) if tmc is not None else (lambda p: -p[2]))
-    return str({
-        "target": {"ticker": t, "name": meta[0], "sector": sector, "marketCapB": tmc},
-        "suggestedPeers": [{"ticker": s, "name": n, "marketCapB": mc} for s, n, mc in peers[:8]],
-        "note": ("Same-sector names ranked by market-cap proximity. Show these to the user and "
-                 "let them add or drop names before building. Then call build_comps with the "
-                 "final target and ticker list."),
-    })
-
-
-def _comps_record(sym: str, facts: dict, mc_b, *, is_target: bool) -> dict:
-    """One company row for the comps spec. SEC figures are absolute USD -> millions; market cap
-    is billions -> millions; shares -> millions. Sources carry through for traceability."""
-    meta = _UNIVERSE_BY_TICKER.get(sym)
-    src = facts.get("sources") or {}
-
-    def mm(x):
-        return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-
-    return {
-        "ticker": sym,
-        "name": meta[0] if meta else sym,
-        "isTarget": is_target,
-        "mktCap": round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None,
-        "cash": mm(facts.get("cash")),
-        "debt": mm(facts.get("totalDebt")),
-        "revenue": mm(facts.get("revAnnual")),
-        "operatingIncome": mm(facts.get("operatingIncome")),
-        "da": mm(facts.get("da")),
-        "netIncome": mm(facts.get("netIncomeAnnual")),
-        "shares": mm(facts.get("shares")),
-        "asOf": facts.get("asOf"),
-        "sources": {k: v for k, v in {
-            "cash": src.get("cash"),
-            "debt": src.get("totalDebt"),
-            "revenue": src.get("revAnnual") or src.get("rev"),
-            "operatingIncome": src.get("operatingIncome"),
-            "da": src.get("da"),
-            "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
-        }.items() if v},
-    }
+_COMPS_DRIVERS = ("mktCap", "revenue", "operatingIncome", "da", "cash", "debt", "netIncome",
+                  "bookValue")
+MAX_PEER_SUGGESTIONS = 8
 
 
 def _build_comps(session: Session, target, tickers) -> str:
+    """Assemble and build a comps workbook from tickers alone.
+
+    The model passes only ticker symbols. Every figure is read here, server-side, from the same
+    caches _get_comps_financials reports, so there is no path by which a number the model typed
+    reaches a cell -- the same guarantee build_model gets from having no field for a derived
+    value.
+    """
     t = (target or "").upper().strip()
     if not t:
         return "error: a target ticker is required"
     if isinstance(tickers, str):
         tickers = tickers.replace(",", " ").split()
-    syms = [t] + [x.upper().strip() for x in (tickers or []) if x and x.strip().upper() != t]
-    syms = list(dict.fromkeys(syms))  # de-dupe, keep order, target first
-    if len(syms) < 2:
-        return ("error: comps needs the target plus at least one peer -- call suggest_peers "
-                "first, or ask the user for peers.")
+    peers = list(dict.fromkeys(
+        x.upper().strip() for x in (tickers or []) if x and x.strip().upper() != t))
+    if not (schema.MIN_COMPS_PEERS <= len(peers) <= schema.MAX_COMPS_PEERS):
+        return (f"error: comps needs between {schema.MIN_COMPS_PEERS} and "
+                f"{schema.MAX_COMPS_PEERS} peers (got {len(peers)}) -- call "
+                f"get_peer_candidates, or ask the user which peers they want.")
 
-    funds = cache.get("fundamentals") or {}
-    facts_all = cache.get("sec:facts") or {}
-    companies = []
-    for sym in syms:
-        facts = (facts_all.get(sym)
-                 or sec_client.memoized("sec:facts", sym, sec_client.fetch_company_facts) or {})
-        mc_b = (funds.get(sym) or {}).get("mc")
-        companies.append(_comps_record(sym, facts, mc_b, is_target=(sym == t)))
-
-    spec = {"model_type": "comps", "target": t,
-            "units": "USD millions (shares in millions)", "companies": companies}
+    spec = {
+        "model_type": "comps",
+        "company": t,
+        "units": "USD millions (price per share; shares in millions)",
+        "target": _comps_figures(t),
+        "peers": [_comps_figures(p) for p in peers],
+    }
     try:
-        data, _summary = modeling.build(spec)
+        data, summary = modeling.build(spec)
     except modeling.SpecIncomplete as exc:
-        return "cannot build comps yet: " + "; ".join(exc.problems)
+        return ("MISSING INPUTS -- do not build yet, and do not supply these yourself. The "
+                "terminal does not hold: " + "; ".join(exc.problems))
     except Exception as exc:
         log.warning("comps build failed: %s", exc, exc_info=True)
         return f"error building the comps workbook: {exc}"
@@ -290,21 +335,25 @@ def _build_comps(session: Session, target, tickers) -> str:
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
 
-    missing = {c["ticker"]: [k for k in _COMPS_DRIVERS
-                             if not isinstance(c.get(k), (int, float))]
-               for c in companies}
-    missing = {k: v for k, v in missing.items() if v}
-    log.info("built comps for %s (%d peers, %d bytes)", t, len(companies) - 1, len(data))
-    return str({
+    missing = {}
+    for c in [spec["target"], *spec["peers"]]:
+        gaps = [k for k in _COMPS_DRIVERS if not isinstance(c.get(k), (int, float))]
+        if gaps:
+            missing[c["ticker"]] = gaps
+    log.info("built comps for %s (%d peers, %d bytes)", t, len(peers), len(data))
+    return json.dumps({
         "status": "comps workbook built and ready to download",
         "target": t,
-        "peers": [c["ticker"] for c in companies if not c["isTarget"]],
-        "multiples": ["EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E"],
+        "peers": peers,
+        "multiples": ["EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"],
+        "peerStatistics": "median, mean, min and max over the peer rows only",
         "driversMissingShownAsNM": missing,
+        "summary": summary,
         "note": ("Every multiple is a live Excel formula; the Sources sheet and per-cell notes "
                  "trace each figure to its filing. Tell the user which drivers are n/m and why "
-                 "-- e.g. banks do not report EBITDA components cleanly, so their EV/EBITDA and "
-                 "EV/EBIT show n/m. Never state a computed multiple value yourself."),
+                 "-- e.g. banks do not report EBITDA's components cleanly, so their EV/EBITDA "
+                 "and EV/EBIT show n/m. Never state a computed multiple yourself; the workbook "
+                 "computes them on open."),
     })
 
 
@@ -353,6 +402,40 @@ TOOL_SCHEMAS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+        {
+        "type": "function",
+        "function": {
+            "name": "get_peer_candidates",
+            "description": (
+                "Suggest peer companies for a comps model -- same GICS sector, ranked by "
+                "market-cap proximity to the target. Call this when the user wants a comps "
+                "model but hasn't named peers themselves."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ticker": {"type": "string"}},
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_comps_financials",
+            "description": (
+                "Fetch price, shares, EPS, revenue and book value per share for a list of "
+                "tickers, for use as comps model inputs. A null field means that figure is "
+                "genuinely unavailable -- do not substitute a guess."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tickers": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["tickers"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -388,33 +471,15 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
-            "name": "suggest_peers",
-            "description": (
-                "Suggest a comparable-company peer set for a ticker: same GICS sector, ranked "
-                "by market-cap proximity. Call this first when the user wants comps but has not "
-                "named peers. Show the suggestions and let them add or drop names before you "
-                "call build_comps."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "ticker": {"type": "string", "description": "The target ticker, e.g. AAPL"},
-                },
-                "required": ["ticker"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
             "name": "build_comps",
             "description": (
-                "Build a comparable-company analysis (IB comps) workbook: EV/Revenue, "
-                "EV/EBITDA, EV/EBIT and P/E across the peer set, with median and mean, and an "
-                "implied valuation for the target. You supply ONLY the target and the ticker "
-                "list -- the engine pulls every figure from SEC filings and market data itself "
-                "and writes every multiple as a live Excel formula. Do NOT pass any numbers or "
-                "multiples. A driver a company does not report shows as n/m."
+                "Build a trading-comparables workbook: EV/Revenue, EV/EBITDA, EV/EBIT, P/E, "
+                "P/S and P/B across the peer set, with median/mean/min/max over the PEER rows "
+                "only, and an implied valuation for the target. You supply ONLY the target "
+                "ticker and the peer ticker list -- the engine sources every figure from SEC "
+                "filings and market data itself and writes every multiple as a live Excel "
+                "formula. Do NOT pass any numbers or multiples, including figures you saw from "
+                "get_comps_financials. A metric a company does not report shows as n/m."
             ),
             "parameters": {
                 "type": "object",
@@ -423,7 +488,8 @@ TOOL_SCHEMAS = [
                     "tickers": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Peer tickers (the target is added automatically).",
+                        "description": ("Peer tickers, 3 to 8 of them. The target is added "
+                                        "automatically and must not be repeated here."),
                     },
                 },
                 "required": ["target", "tickers"],
@@ -437,9 +503,11 @@ def _tools(session: Session) -> dict:
     return {
         "get_sec_financials": _get_sec_financials,
         "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
+        "get_peer_candidates": _get_peer_candidates,
+        "get_comps_financials": lambda tickers=None, **_: _get_comps_financials(tickers),
         "build_model": lambda spec=None, **_: _build_model(session, spec),
-        "suggest_peers": lambda ticker=None, **_: _suggest_peers(ticker),
-        "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target, tickers),
+        "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,
+                                                                           tickers),
     }
 
 

@@ -116,6 +116,8 @@ def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
     assert "no SEC financial data" in out
     assert "do not supply your own" in out
 
+# The comps tools (get_peer_candidates, get_comps_financials, build_comps) are covered in
+# tests/test_modeling_comps.py, alongside the engine they feed.
 
 # --- uploads ----------------------------------------------------------------------------
 
