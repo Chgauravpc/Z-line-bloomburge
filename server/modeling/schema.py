@@ -311,7 +311,7 @@ def _validate_company(row: dict, label: str) -> list[str]:
     if not isinstance(row, dict) or not str(row.get("ticker", "")).strip():
         return [f"a ticker for {label}"]
     if not isinstance(row.get("price"), (int, float)) or isinstance(row.get("price"), bool):
-        problems.append(f"a numeric price for {label} ({row.get("ticker")})")
+        problems.append(f"a numeric price for {label} ({row.get('ticker')})")
     for f in _COMPS_FIELDS[1:]:
         v = row.get(f)
         if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
