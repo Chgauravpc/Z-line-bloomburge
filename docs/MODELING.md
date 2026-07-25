@@ -3,11 +3,16 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**v1 scope is locked to two outputs: an IB comparable-company analysis (comps) and a DCF
-valuation.** General market/finance questions are out of scope here and are redirected to the
-terminal AI console (⌘/Ctrl-J), which has the live-data tools. The statement builders
-(income statement, balance sheet, cash flow, three-statement) remain in the engine and its
-tests but are **not advertised to the agent** — see §3.
+**The agent builds five things:** an IB comparable-company analysis (comps), a DCF valuation, a
+tranched debt schedule with a cash sweep, a ratio analysis, and a leveraged buyout. General
+market/finance questions are out of scope here and are redirected to the terminal AI console
+(⌘/Ctrl-J), which has the live-data tools.
+
+The advertised list is widened one entry at a time as each model type is finished and tested
+(`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
+offer a model the moment it existed in the engine. The statement builders (income statement, balance
+sheet, cash flow, three-statement) remain in the engine and its tests but are **not advertised**;
+they are on the roadmap in issue #37.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -283,6 +288,41 @@ not add up invites the reader to trust an attribution quietly missing a piece.
 
 Verified on a worked deal — 250 of entry EBITDA at 10× with 2,050 of debt, five years at 7% growth —
 which produces a **3.3× MOIC and a 27% IRR**, and MOIC reconciles against IRR as `(1+r)^n`.
+
+### 3e. The discount rate: supplied, or derived
+
+A DCF takes **either** a `wacc` assumption **or** the six components to build one
+(`risk_free_rate`, `equity_risk_premium`, `beta`, `cost_of_debt`, `market_equity`, `market_debt`).
+All six or none — a partial set would discount at a rate assembled from some inputs and some
+defaults, which is worse than asking for the rest.
+
+When the components arrive, the sheet gains a **cost-of-capital block** that shows its working:
+
+```
+Cost of equity (CAPM: risk-free + beta x equity risk premium)
+After-tax cost of debt (cost of debt x (1 - tax rate))
+Total capital (equity + debt at market value)
+  equity weight        debt weight
+WACC (weighted average cost of capital)
+Check: weights sum to 1 (must be 0)
+```
+
+The reason to write it out rather than take a number: WACC is the most contested input in a DCF and
+the one most often simply asserted. A reader who can see the risk-free rate, the beta and the
+weights can disagree with a *step* instead of distrusting the answer.
+
+**One rate, one cell.** Whether WACC was supplied or derived, the discount factors, the Gordon
+terminal value and the sensitivity grid all reference the same place. That mattered concretely: the
+grid used to perturb the `wacc` assumption cell, which is empty on the derived path — it would have
+perturbed a rate the model no longer uses and still produced a table that looked like a sensitivity
+analysis.
+
+`get_cost_of_capital(ticker)` reports what the terminal holds — beta from fundamentals, the 10-year
+Treasury as a risk-free rate, market equity and debt, and a cost of debt implied by interest expense
+over total debt (an *average* rate, not a marginal one, and the tool says so). It is **read-only
+reference**, unlike comps and ratios which assemble themselves: a DCF's assumptions are the user's
+call, and the **equity risk premium is a house view the terminal cannot know**, so it is not offered
+and has to be asked for.
 
 ## 4. Statements are linked by role, not by label
 

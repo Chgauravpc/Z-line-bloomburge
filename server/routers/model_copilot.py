@@ -71,6 +71,15 @@ SYSTEM_PROMPT = (
     "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
     "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
 
+    "THE DISCOUNT RATE. A DCF takes either a WACC directly, or the components to build one. Prefer "
+    "the build: call get_cost_of_capital(ticker) for the beta, risk-free rate and capital weights "
+    "the terminal holds, show them to the user, ask for the equity risk premium (a house view, not "
+    "something the terminal can know), and let them confirm or override each. Then pass "
+    "risk_free_rate, equity_risk_premium, beta, cost_of_debt, market_equity and market_debt, and "
+    "the workbook derives WACC and shows the working -- so the most contested number in the model "
+    "can be argued with step by step instead of taken on faith. Send all six or none; a partial set "
+    "is refused.\n\n"
+
     "LBO. build_model with model_type 'lbo' builds a leveraged buyout: sources and uses, an "
     "operating projection, the debt sweep, the exit, and returns as MOIC and IRR. It needs the "
     "entry revenue as line items, the holding period in forecast_periods, the debt tranches, and "
@@ -484,6 +493,50 @@ def _build_ratios(session: Session, ticker) -> str:
     })
 
 
+def _get_cost_of_capital(ticker: str) -> str:
+    """What the terminal holds for a WACC build: beta, the risk-free rate, and the capital weights.
+
+    Read-only, and deliberately so. Unlike comps and ratios, a DCF's assumptions are the user's
+    call -- an equity risk premium is a house view, not a filing -- so this reports what is on hand
+    and leaves the choice with them. Every figure carries where it came from, because "beta 1.1"
+    with no source is exactly the kind of number that gets waved through.
+    """
+    t = (ticker or "").upper().strip()
+    funds = (cache.get("fundamentals") or {}).get(t) or {}
+    facts = (cache.get("sec:facts") or {}).get(t) or {}
+    meta = _UNIVERSE_BY_TICKER.get(t)
+
+    mc_b = funds.get("mc")
+    debt = facts.get("totalDebt")
+    interest = facts.get("interestExpense")
+    # Implied cost of debt: what the company actually pays over what it owes. A crude average
+    # rather than a marginal rate -- it is last year's interest on this year's balance -- but it is
+    # grounded in the filing, which a typed 6% is not.
+    implied_cod = (round(interest / debt, 4)
+                   if isinstance(interest, (int, float)) and isinstance(debt, (int, float))
+                   and debt else None)
+    rf = cache.get("yield:10Y")
+    return json.dumps({
+        "ticker": t,
+        "company": meta[0] if meta else t,
+        "riskFreeRate": (round(rf / 100, 5) if isinstance(rf, (int, float)) else None),
+        "riskFreeSource": "10-year Treasury yield from the terminal's curve, as a decimal",
+        "beta": funds.get("beta"),
+        "betaSource": "yfinance fundamentals",
+        "marketEquity": (round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None),
+        "marketDebt": (round(debt / 1e6, 1) if isinstance(debt, (int, float)) else None),
+        "impliedCostOfDebt": implied_cod,
+        "impliedCostOfDebtSource": ("interest expense / total debt from SEC filings -- an average "
+                                    "rate on last year's interest, not a marginal one"),
+        "units": "USD millions for equity and debt; rates as decimals",
+        "note": ("The equity risk premium is a house view and is NOT here -- ask the user for it. "
+                 "Show these figures and let them confirm or override each before you build; they "
+                 "are the terminal's best available, not the user's own assumptions. Then pass "
+                 "risk_free_rate, equity_risk_premium, beta, cost_of_debt, market_equity and "
+                 "market_debt to build_model and the workbook derives WACC and shows the working."),
+    })
+
+
 def _spec_doc() -> str:
     lines = []
     for key in _ADVERTISED:
@@ -601,6 +654,27 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "get_cost_of_capital",
+            "description": (
+                "Look up what the terminal holds for a WACC build: beta, the 10-year Treasury yield "
+                "as a risk-free rate, market value of equity and debt, and a cost of debt implied "
+                "by interest expense over total debt. Read-only reference -- show these to the user "
+                "and let them confirm or override each, then pass them to build_model as DCF "
+                "assumptions so the workbook derives WACC and shows its working. The equity risk "
+                "premium is a house view and is not available here; ask the user for it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "The company's ticker, e.g. AAPL"},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_ratios",
             "description": (
                 "Build a ratio-analysis workbook for one company from its filings: margins, ROE, "
@@ -661,6 +735,7 @@ def _tools(session: Session) -> dict:
         "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,
                                                                            tickers),
         "build_ratios": lambda ticker=None, **_: _build_ratios(session, ticker),
+        "get_cost_of_capital": lambda ticker=None, **_: _get_cost_of_capital(ticker),
     }
 
 
