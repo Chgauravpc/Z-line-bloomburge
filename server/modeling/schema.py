@@ -384,10 +384,40 @@ MERGER = ModelType(
           "the synergies that would make the deal EPS-neutral."),
 )
 
+# Sum of the parts: value each business separately and add them up. The case for it is that a
+# conglomerate's segments deserve different multiples -- a regulated utility and a merchant
+# renewables arm are not the same asset and the market does not price them as one.
+#
+# Segment figures are SUPPLIED, not sourced, and that is a deliberate call rather than a gap left
+# for later. The terminal's segment scraper reads a filing's R-file tables, and measured across ten
+# large filers it returned clean segments for one: NextEra came back as a single "Corporate And
+# Eliminations" line, Disney as revenue categories (theme park admissions, merchandise licensing)
+# rather than business segments, Caterpillar as a table header, and five returned nothing at all.
+# It also captures no segment profit. Feeding that into a model whose entire output is per-segment
+# value would produce a wrong valuation wearing the appearance of a sourced one -- so the segments
+# come from the user, each with the source they name.
+SOTP = ModelType(
+    key="sotp",
+    title="Sum of the Parts",
+    sheet="SOTP",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("net_debt", "Net debt", "money"),
+        Assumption("shares_outstanding", "Shares outstanding", "num"),
+        Assumption("conglomerate_discount", "Conglomerate discount", "pct", optional=True),
+    ),
+    note=("Each business valued on its own metric and multiple, then summed. SEGMENT FIGURES ARE AS "
+          "SUPPLIED -- the terminal cannot reliably read segment financials out of filings, so each "
+          "segment names where its figures came from. A negative corporate or overhead segment is "
+          "ordinary and is carried through as a deduction rather than dropped."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER)
+                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP)
 }
+
+MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
 
 # The two parties' standalone figures. Both sides need earnings and a share count, or there is no
 # EPS to compare.
@@ -550,6 +580,50 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
                     problems.append(f"'{t}' appears twice (target and/or peers) -- "
                                     f"each company once")
                 tickers.append(t)
+    return model, problems
+
+
+def _validate_sotp(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each segment needs a name, a metric value, a multiple, and a source.
+
+    A negative value is allowed and not a mistake: a corporate or overhead segment with negative
+    EBITDA is ordinary in a sum-of-the-parts, and refusing it would push the user into dropping the
+    line entirely -- which would overstate the total by exactly the cost they were trying to show.
+    A negative MULTIPLE is refused, because that is not a thing.
+    """
+    model = MODEL_TYPES["sotp"]
+    problems: list[str] = []
+    segments = spec.get("segments")
+    if not isinstance(segments, list) or not segments:
+        return model, ["segments (a list of {name, metric, value, multiple, source})"]
+    if not (MIN_SEGMENTS <= len(segments) <= MAX_SEGMENTS):
+        problems.append(f"between {MIN_SEGMENTS} and {MAX_SEGMENTS} segments (got "
+                        f"{len(segments)}) -- one part is not a sum of parts")
+    seen: set[str] = set()
+    for i, s in enumerate(segments):
+        if not isinstance(s, dict):
+            problems.append(f"segment {i} must be an object")
+            continue
+        name = str(s.get("name") or "").strip()
+        if not name:
+            problems.append(f"a name for segment {i}")
+        elif name in seen:
+            problems.append(f"'{name}' appears twice -- each segment once")
+        else:
+            seen.add(name)
+        who = name or f"segment {i}"
+        for key in ("value", "multiple"):
+            v = s.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                problems.append(f"'{key}' for {who}")
+        mult = s.get("multiple")
+        if isinstance(mult, (int, float)) and not isinstance(mult, bool) and mult < 0:
+            problems.append(f"a non-negative multiple for {who}")
+        if not str(s.get("source") or "").strip():
+            problems.append(
+                f"a source for {who} -- where the segment figures came from (a 10-K segment "
+                f"footnote, the user's own model, an analyst note). The terminal cannot read "
+                f"segment financials out of filings reliably, so they must not be invented")
     return model, problems
 
 
@@ -742,6 +816,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         return _validate_precedents(spec)
     if model.key == "merger":
         return _validate_merger(spec)
+    if model.key == "sotp":
+        return _validate_sotp(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.

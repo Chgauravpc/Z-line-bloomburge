@@ -15,7 +15,8 @@ from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
-    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER, TOTAL_FONT,
+    ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
+    TOTAL_FONT,
 )
 
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
@@ -1446,6 +1447,132 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- sum of the parts ---------------------------------------------------------------------
+
+_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT, _SOTP_SRC = range(1, 8)
+_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Enterprise value",
+                 "% of total", "Source"]
+
+
+def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
+    """Each business valued on its own metric and multiple, then summed.
+
+    Two things this gets right that a naive version does not:
+
+    A **negative segment is carried, not dropped.** Corporate overhead with negative EBITDA is
+    ordinary in a sum-of-the-parts, and it reduces the total. Dropping it -- or refusing it in
+    validation and pushing the user to omit the line -- would overstate the company by exactly the
+    cost they were trying to disclose.
+
+    The **share of total is computed against the sum**, so a reader can see which business is
+    actually carrying the valuation. A sum-of-the-parts where one segment is 80% of the value is a
+    different argument from one where four segments each contribute a quarter, and the table should
+    make that visible rather than leaving it to be worked out.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    segments = spec.get("segments") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _SOTP_NAME, f"{company} -- {model.title}").font = TITLE_FONT
+    if units:
+        ws.cell(2, _SOTP_NAME, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, _SOTP_NAME, model.note).font = SUB_FONT
+
+    # The assumptions sit above the table so the per-share bridge can reference them absolutely.
+    sheet_rows = {}
+    r = 5
+    ws.cell(r, _SOTP_NAME, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _SOTP_NAME).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    r += 1
+    assumptions = spec.get("assumptions") or {}
+    for key, label, fmt in (("net_debt", "Net debt", MONEY),
+                            ("shares_outstanding", "Shares outstanding", FMT["num"]),
+                            ("conglomerate_discount", "Conglomerate discount", FMT["pct"])):
+        if _is_num(assumptions.get(key)):
+            ws.cell(r, _SOTP_NAME, label)
+            cell = ws.cell(r, 2, assumptions[key])
+            cell.number_format = fmt
+            cell.fill = ASSUM_FILL
+            sheet_rows[key] = r
+            r += 1
+
+    head = r + 1
+    for i, h in enumerate(_SOTP_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(
+            horizontal="left" if i in (_SOTP_NAME, _SOTP_METRIC, _SOTP_SRC) else "right")
+
+    first = head + 1
+    for i, s in enumerate(segments):
+        rr = first + i
+        ws.cell(rr, _SOTP_NAME, str(s.get("name") or ""))
+        ws.cell(rr, _SOTP_METRIC, str(s.get("metric") or "EBITDA"))
+        ws.cell(rr, _SOTP_VALUE, s.get("value")).number_format = MONEY
+        ws.cell(rr, _SOTP_MULT, s.get("multiple")).number_format = FMT["x"]
+        ws.cell(rr, _SOTP_EV,
+                f"={col(_SOTP_VALUE)}{rr}*{col(_SOTP_MULT)}{rr}").number_format = MONEY
+        ws.cell(rr, _SOTP_SRC, str(s.get("source") or ""))
+    last = first + len(segments) - 1
+
+    r = last + 1
+    ws.cell(r, _SOTP_NAME, "Total enterprise value").font = TOTAL_FONT
+    total_ev = r
+    cell = ws.cell(r, _SOTP_EV, f"=SUM({col(_SOTP_EV)}{first}:{col(_SOTP_EV)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    # Written after the total exists, since each share is measured against it.
+    for i in range(len(segments)):
+        rr = first + i
+        pct = ws.cell(rr, _SOTP_PCT,
+                      f"={col(_SOTP_EV)}{rr}/{col(_SOTP_EV)}{total_ev}")
+        pct.number_format = FMT["pct"]
+
+    b = col(2)
+    r += 2
+    ws.cell(r, _SOTP_NAME, "TO EQUITY").font = SECTION_FONT
+    r += 1
+    prior = f"{col(_SOTP_EV)}{total_ev}"
+    if "conglomerate_discount" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount")
+        ws.cell(r, 2, f"=-{prior}*{b}{sheet_rows['conglomerate_discount']}"
+                ).number_format = MONEY
+        disc_row = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Enterprise value after discount").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={prior}+{b}{disc_row}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        prior = f"{b}{r}"
+        r += 1
+
+    eq_row = None
+    if "net_debt" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: net debt -> equity value").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={prior}-{b}{sheet_rows['net_debt']}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        eq_row = r
+        r += 1
+    if eq_row and "shares_outstanding" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Implied value per share").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={b}{eq_row}/{b}{sheet_rows['shares_outstanding']}")
+        cell.number_format, cell.font = "#,##0.00", TOTAL_FONT
+        r += 1
+
+    ws.cell(r + 1, _SOTP_NAME,
+            "Segment figures above are AS SUPPLIED. The terminal cannot read segment financials "
+            "out of filings reliably, so each segment states its source.").font = SUB_FONT
+    ws.cell(r + 2, _SOTP_NAME, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _SOTP_NAME, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    for i, width in ((_SOTP_NAME, 34), (_SOTP_METRIC, 14), (_SOTP_SRC, 34)):
+        ws.column_dimensions[col(i)].width = width
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -1458,4 +1585,5 @@ BUILDERS = {
     "lbo": build_lbo,
     "precedents": build_precedents,
     "merger": build_merger,
+    "sotp": build_sotp,
 }

@@ -811,6 +811,29 @@ def _parse_segment_table(html: str) -> dict:
 
 
 def fetch_segments(ticker: str) -> dict:
+    """Segment rows scraped from a filing's R-file tables.
+
+    **Treat the output as a hint, not as data.** Measured across ten large filers while building the
+    sum-of-the-parts model (issue #37, Phase 7), this returned clean business segments for exactly
+    one of them:
+
+      HON  5 real segments (with a "Corporate and All Other" line mixed in)
+      GE   real segments, plus a table header and an eliminations row
+      NEE  a single "Corporate And Eliminations" line -- none of the actual businesses
+      DIS  13 REVENUE CATEGORIES ("Theme park admissions"), not business segments
+      CAT  one row, and it was a table header
+      MMM JNJ XOM KO PG  nothing at all
+
+    Two structural reasons, both in the code above rather than in the filings. `_segment_report_url`
+    scores "disaggregat" highest, which favours revenue-disaggregation tables -- those split revenue
+    by product or geography, not by segment. And `_parse_segment_table` takes the first
+    revenue-ish row after a segment name, so it captures no segment profit at all.
+
+    That is why the SOTP model takes its segments from the user instead of calling this: a model
+    whose entire output is per-segment value cannot be fed a source that is wrong most of the time,
+    because the result would be a wrong valuation wearing the appearance of a sourced one. Fixing
+    the selection and the row parsing is worthwhile, and is its own piece of work.
+    """
     cik = _cik(ticker)
     if not cik:
         return {}

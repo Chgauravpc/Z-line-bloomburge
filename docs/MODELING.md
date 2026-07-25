@@ -3,9 +3,9 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds seven things:** an IB comparable-company analysis (comps), a DCF valuation, a
+**The agent builds eight things:** an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
-precedent-transactions analysis, and a merger model. General market/finance questions are out of scope here and are
+precedent-transactions analysis, a merger model, and a sum-of-the-parts. General market/finance questions are out of scope here and are
 redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list is widened one entry at a time as each model type is finished and tested
@@ -138,6 +138,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `lbo` | `revenue*` | Sources and uses, projection, debt sweep, exit, MOIC and IRR — see §3d |
 | `precedents` | — (transaction list) | Multiples paid in past deals, plus the control premium — see §3f |
 | `merger` | — (two parties) | Pro-forma EPS, accretion/dilution and breakeven synergies — see §3g |
+| `sotp` | — (segment list) | Each business valued on its own multiple, then summed — see §3h |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -390,6 +391,44 @@ requirement means the deal works without synergies at all.
 That breakeven is also the model's own strongest test: feeding it back in as the synergies input must
 land pro-forma EPS exactly on standalone EPS. The identity runs through the mix, the new shares, both
 interest lines and tax, so an error anywhere in the chain breaks it.
+
+### 3h. Sum of the parts
+
+Each business valued on its own metric and multiple, then summed, less a conglomerate discount if
+one applies, less net debt, to a value per share. Segments also show their **share of total**, so a
+reader can see which business is carrying the valuation — a SOTP where one segment is 80% of the
+value is a different argument from four equal quarters.
+
+**A negative segment is carried, not dropped.** Corporate overhead with negative EBITDA is ordinary
+here, and it reduces the total. Validation deliberately accepts a negative *value* while refusing a
+negative *multiple*: refusing the value would push the user into deleting the line, which overstates
+the company by exactly the cost they were trying to disclose.
+
+#### Why segments are supplied rather than sourced
+
+`sec_client.fetch_segments` exists, and it is **not good enough to build a valuation on**. Measured
+across ten large filers while building this model:
+
+| Filer | Result |
+| --- | --- |
+| HON | 5 real segments (with a "Corporate and All Other" line) |
+| GE | real segments, plus a table header and an eliminations row |
+| NEE | a single **"Corporate And Eliminations"** line — none of the actual businesses |
+| DIS | 13 **revenue categories** ("Theme park admissions"), not business segments |
+| CAT | one row, and it was a table header |
+| MMM, JNJ, XOM, KO, PG | nothing at all |
+
+One clean result in ten, and **no segment profit anywhere**. Two structural causes, both ours rather
+than the filings': `_segment_report_url` scores "disaggregat" highest, which favours
+revenue-disaggregation tables — those split revenue by product or geography, not by segment — and
+`_parse_segment_table` takes the first revenue-ish row after a segment name, so it never reaches an
+operating-income line.
+
+So SOTP takes its segments from the user, each naming its source, exactly as precedent transactions
+do. Feeding a mostly-wrong source into a model whose entire output is per-segment value would
+produce a wrong valuation wearing the appearance of a sourced one — which is the specific failure
+this engine exists to prevent. Fixing the report selection and the row parsing is worthwhile and is
+its own piece of work, recorded on `fetch_segments` and in issue #37.
 
 ## 4. Statements are linked by role, not by label
 
