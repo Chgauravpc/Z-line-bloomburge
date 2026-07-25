@@ -199,15 +199,32 @@ DCF = ModelType(
         Assumption("da_pct_revenue", "D&A as % of revenue", "pct"),
         Assumption("capex_pct_revenue", "Capex as % of revenue", "pct"),
         Assumption("nwc_pct_revenue", "Change in NWC as % of revenue", "pct"),
-        Assumption("wacc", "WACC (discount rate)", "pct"),
+        # WACC is now optional, because it can be BUILT instead of asserted -- supply either this
+        # or the CAPM components below. Kept as an override for the case where a house rate is
+        # mandated and the derivation would be theatre.
+        Assumption("wacc", "WACC (discount rate)", "pct", optional=True),
+        # The build. Cost of equity from CAPM, cost of debt after tax, weighted by market values.
+        Assumption("risk_free_rate", "Risk-free rate", "pct", optional=True),
+        Assumption("equity_risk_premium", "Equity risk premium", "pct", optional=True),
+        Assumption("beta", "Beta", "num", optional=True),
+        Assumption("cost_of_debt", "Cost of debt (pre-tax)", "pct", optional=True),
+        Assumption("market_equity", "Market value of equity", "money", optional=True),
+        Assumption("market_debt", "Market value of debt", "money", optional=True),
         Assumption("terminal_growth", "Terminal growth rate", "pct", optional=True),
         Assumption("exit_multiple", "Exit EV/EBITDA multiple", "x", optional=True),
         Assumption("net_debt", "Net debt", "money"),
         Assumption("shares_outstanding", "Shares outstanding", "num"),
     ),
     note=("The free-cash-flow bridge below is valuation method, not a chart of accounts: "
-          "NOPAT + D&A - capex - change in NWC. Revenue lines are yours."),
+          "NOPAT + D&A - capex - change in NWC. Revenue lines are yours. Supply a WACC directly, "
+          "or supply the CAPM components and the workbook derives it -- and then shows the "
+          "derivation, so the most contested number in the model can be argued with."),
 )
+
+# Everything the cost-of-capital build needs. All or nothing: a partial set would leave the
+# workbook quietly discounting at a rate assembled from some inputs and some defaults.
+WACC_COMPONENTS = ("risk_free_rate", "equity_risk_premium", "beta", "cost_of_debt",
+                   "market_equity", "market_debt")
 
 THREE_STATEMENT = ModelType(
     key="three_statement",
@@ -265,10 +282,68 @@ DEBT_SCHEDULE = ModelType(
           "this way every cell is a formula over the period before it."),
 )
 
+# Ratio analysis. Like comps, the figures are assembled server-side from filings rather than typed
+# by the copilot, and every ratio is a formula over them -- including the intermediate steps, so
+# ROIC shows its effective tax rate and invested capital as rows rather than burying them in one
+# expression nobody can check.
+RATIOS = ModelType(
+    key="ratios",
+    title="Ratio Analysis",
+    sheet="Ratios",
+    supports_forecast=False,
+    note=("Profitability, liquidity, leverage and efficiency ratios as live formulas over as-filed "
+          "figures. A ratio whose inputs the filing does not provide reads n/m -- banks report no "
+          "cost of revenue and no classified balance sheet, so their margins and liquidity ratios "
+          "are genuinely unavailable rather than zero."),
+)
+
+# Leveraged buyout. Returns come from three places -- debt paydown, EBITDA growth and any change
+# in the exit multiple -- and the model has to show all three rather than a single IRR.
+#
+# The sponsor equity is a PLUG, not an input: total uses less the debt raised. Letting a caller type
+# it would allow a sources-and-uses that does not balance, which is the one thing this block exists
+# to prove.
+LBO = ModelType(
+    key="lbo",
+    title="Leveraged Buyout",
+    sheet="LBO",
+    sections=(
+        Section("revenue", "Entry revenue", "Total entry revenue", required=True),
+    ),
+    forecast_sections=False,
+    assumptions=(
+        Assumption("entry_multiple", "Entry multiple (x EBITDA)", "x"),
+        Assumption("exit_multiple", "Exit multiple (x EBITDA)", "x"),
+        Assumption("ebitda_margin", "EBITDA margin", "pct"),
+        Assumption("revenue_growth", "Revenue growth", "pct"),
+        Assumption("da_pct_revenue", "D&A as % of revenue", "pct"),
+        Assumption("capex_pct_revenue", "Capex as % of revenue", "pct"),
+        Assumption("nwc_pct_revenue", "Change in NWC as % of revenue", "pct"),
+        Assumption("tax_rate", "Effective tax rate", "pct"),
+        Assumption("transaction_fee_pct", "Transaction fees (% of purchase price)", "pct"),
+        Assumption("minimum_cash", "Minimum cash balance retained", "money"),
+        Assumption("sweep_pct", "Share of excess cash swept", "pct"),
+    ),
+    # Like the DCF: `periods` holds the entry year and `forecast_periods` the holding period, and
+    # the caller's revenue rows do not extend into the projection because the model projects them.
+    note=("Sources and uses, an operating projection, the debt sweep, and the exit. Sponsor equity "
+          "is the plug that balances uses against the debt raised, and returns are reported as MOIC "
+          "and IRR over the equity cash flows. Interest is charged on opening balances, so the "
+          "whole model is a chain of formulas rather than a circular solve."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE)
+                       DEBT_SCHEDULE, RATIOS, LBO)
 }
+
+# Every figure a ratio row may draw on. Values arrive as one list per driver, aligned to `periods`.
+RATIO_DRIVERS = (
+    "revenue", "cogs", "grossProfit", "ebitda", "operatingIncome", "netIncome",
+    "interestExpense", "taxExpense", "pretaxIncome",
+    "assets", "currentAssets", "inventory", "receivables", "payables", "currentLiabilities",
+    "equity", "totalDebt", "cash",
+)
 
 # What a tranche record may carry. `amortisation` is the fraction of the ORIGINAL principal repaid
 # each period (a term loan's 1%/yr), not a fraction of the current balance.
@@ -418,6 +493,42 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_ratios(spec: dict) -> tuple[ModelType, list[str]]:
+    """Periods, and at least one driver, with one value per period.
+
+    Individual drivers are optional on purpose: which ones a filing provides varies by industry,
+    and a ratio without its inputs is reported n/m rather than refused. What is NOT optional is
+    that a driver supplied at all has a value for every period -- a short list would silently
+    shift figures into the wrong column.
+    """
+    model = MODEL_TYPES["ratios"]
+    problems: list[str] = []
+    periods = spec.get("periods")
+    if not isinstance(periods, list) or not periods:
+        problems.append("periods (the column headings, e.g. ['FY2024','FY2025'])")
+        periods = []
+    drivers = spec.get("drivers")
+    if not isinstance(drivers, dict) or not drivers:
+        problems.append(f"drivers (an object of figure to one value per period; any of "
+                        f"{', '.join(RATIO_DRIVERS)})")
+        return model, problems
+    unknown = [k for k in drivers if k not in RATIO_DRIVERS]
+    if unknown:
+        problems.append(f"unknown driver(s) {', '.join(sorted(unknown))} -- valid drivers are "
+                        f"{', '.join(RATIO_DRIVERS)}")
+    for key, vals in drivers.items():
+        if key in unknown:
+            continue
+        if not isinstance(vals, list):
+            problems.append(f"driver '{key}' must be a list with one value per period")
+        elif periods and len(vals) != len(periods):
+            problems.append(f"driver '{key}' has {len(vals)} values for {len(periods)} periods")
+        elif any(v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool))
+                 for v in vals):
+            problems.append(f"driver '{key}' must hold numbers (or null where a filing is silent)")
+    return model, problems
+
+
 def _validate_tranches(spec: dict) -> list[str]:
     """Each tranche needs a label, an opening balance and a rate; the rest have defaults.
 
@@ -475,10 +586,13 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
     if model.key == "comps":
         return _validate_comps(spec)
+    if model.key == "ratios":
+        return _validate_ratios(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
-    tranche_problems = _validate_tranches(spec) if model.key == "debt_schedule" else []
+    tranche_problems = (_validate_tranches(spec)
+                        if model.key in ("debt_schedule", "lbo") else [])
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
@@ -558,11 +672,34 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         if not forecast:
             problems.append("forecast_periods (the years to project, e.g. "
                             "['FY2026','FY2027','FY2028','FY2029','FY2030'])")
+        # A discount rate, one way or the other. Asking for both would be redundant; accepting
+        # neither would silently discount at nothing.
+        has_wacc = isinstance(assumptions.get("wacc"), (int, float))
+        supplied = [k for k in WACC_COMPONENTS
+                    if isinstance(assumptions.get(k), (int, float))
+                    and not isinstance(assumptions.get(k), bool)]
+        if not has_wacc and not supplied:
+            problems.append("a discount rate: either assumption 'wacc' directly, or the "
+                            f"components to build it ({', '.join(WACC_COMPONENTS)})")
+        elif not has_wacc and len(supplied) < len(WACC_COMPONENTS):
+            missing = [k for k in WACC_COMPONENTS if k not in supplied]
+            problems.append("the rest of the cost-of-capital build -- "
+                            f"{', '.join(missing)} (or supply 'wacc' directly instead). A partial "
+                            "set would discount at a rate assembled from some inputs and some "
+                            "guesses")
         has_gordon = isinstance(assumptions.get("terminal_growth"), (int, float))
         has_exit = isinstance(assumptions.get("exit_multiple"), (int, float))
         if not (has_gordon or has_exit):
             problems.append("a terminal value method: either assumption 'terminal_growth' "
                             "(Gordon growth) or 'exit_multiple' (EV/EBITDA), or both")
+
+    if model.key == "lbo":
+        if not forecast:
+            problems.append("forecast_periods (the holding period, e.g. "
+                            "['FY2027','FY2028','FY2029','FY2030','FY2031'])")
+        elif len(forecast) < 2:
+            problems.append("at least two holding periods -- an IRR over a single year is just "
+                            "the one-year return, and a sweep needs somewhere to deleverage into")
 
     if len(forecast) > 10:
         problems.append(f"at most 10 forecast periods (got {len(forecast)})")

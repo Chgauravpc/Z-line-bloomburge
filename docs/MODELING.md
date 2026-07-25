@@ -3,11 +3,16 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**v1 scope is locked to two outputs: an IB comparable-company analysis (comps) and a DCF
-valuation.** General market/finance questions are out of scope here and are redirected to the
-terminal AI console (⌘/Ctrl-J), which has the live-data tools. The statement builders
-(income statement, balance sheet, cash flow, three-statement) remain in the engine and its
-tests but are **not advertised to the agent** — see §3.
+**The agent builds five things:** an IB comparable-company analysis (comps), a DCF valuation, a
+tranched debt schedule with a cash sweep, a ratio analysis, and a leveraged buyout. General
+market/finance questions are out of scope here and are redirected to the terminal AI console
+(⌘/Ctrl-J), which has the live-data tools.
+
+The advertised list is widened one entry at a time as each model type is finished and tested
+(`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
+offer a model the moment it existed in the engine. The statement builders (income statement, balance
+sheet, cash flow, three-statement) remain in the engine and its tests but are **not advertised**;
+they are on the roadmap in issue #37.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -129,6 +134,8 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
+| `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
+| `lbo` | `revenue*` | Sources and uses, projection, debt sweep, exit, MOIC and IRR — see §3d |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -214,6 +221,109 @@ detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore a
 for filers like Caterpillar and NextEra that tag nothing else; the provenance records which concept
 was used.
 
+### 3c. Ratio analysis
+
+`build_ratios(ticker)` assembles the drivers server-side from `sec:facts` — the copilot passes a
+ticker and nothing else — and every ratio is a formula over them:
+
+| Group | Ratios |
+| --- | --- |
+| Profitability | gross / EBITDA / net margin, ROE, ROA, ROIC |
+| Liquidity | current ratio, quick ratio |
+| Leverage | Debt/EBITDA, Debt/equity, interest coverage |
+| Efficiency | DSO, DIO, DPO, cash conversion cycle |
+| Working capital | net working capital |
+
+Four things worth knowing:
+
+- **Intermediate steps are rows, not hidden sub-expressions.** ROIC is preceded by its effective
+  tax rate, its NOPAT and its invested capital. An ROIC whose tax rate you cannot see is an ROIC
+  you cannot argue with.
+- **A ratio whose drivers the filing does not provide is omitted entirely** — not shown as zero. A
+  bank reports no cost of revenue and no classified balance sheet, so JPM's gross margin, current
+  ratio, DSO, DIO and cash conversion cycle are genuinely uncomputable; a `0.0` there would read as
+  "no margin" rather than "not disclosed".
+- **Every division is guarded** (`=IF(denominator=0,"n/m",…)`), because a zero denominator is
+  ordinary here: a debt-free company reports no interest expense. The guard names the denominator
+  explicitly rather than inferring it from the formula text — DSO ends in `*365`, and a guard
+  parsed from the last division would test `revenue*365` instead of `revenue`.
+- **Gross margin prefers the filed `GrossProfit`** and falls back to `(revenue − cost of revenue)`
+  for filers like Walmart that report the second but not the first. The reported line is the one an
+  auditor checks, so it wins when both exist.
+
+Ratios are annual throughout, and the column is labelled with the period the **annual** figures
+cover — not `facts["asOf"]`, which is the latest *quarter's* end and would have put a quarterly date
+on a column of full-year drivers.
+
+Verified live: Apple's cash conversion cycle comes out at **−57 days** (it collects before it pays
+suppliers), Coca-Cola's gross margin at 62% with 94 days of inventory, and JPMorgan's ROE at 16%
+with every bank-incompatible ratio absent.
+
+### 3d. Leveraged buyout
+
+`periods` holds the entry year and `forecast_periods` the holding period (at least two — an IRR over
+one year is just the one-year return, and a sweep needs somewhere to deleverage into). The sheet runs
+sources and uses → operating projection → the debt block from §3b → exit → returns.
+
+**Sponsor equity is a plug, not an input**: total uses less the debt raised. A caller who could type
+it could produce a sources-and-uses that does not balance, which is the first thing the block exists
+to prove — and the sheet carries a `sources − uses = 0` check to show it.
+
+Three modelling choices that a reader will otherwise have to reverse-engineer:
+
+- **Cash available for debt service is stated pre-interest.** The sweep waterfall deducts interest
+  itself; deducting it in CFADS as well would charge it twice and understate every repayment.
+- **Cash taxes are floored at zero.** Leverage heavy enough to push pre-tax income negative must not
+  produce a negative tax line — that would hand the sponsor a refund the model has no basis for.
+- **Interest is on opening balances**, as in §3b, which is what keeps the whole model a chain rather
+  than a circular solve.
+
+**Returns come with a value-creation bridge**, because a single IRR hides whether the sponsor earned
+it by growing the business, paying down debt, or simply selling at a higher multiple than it paid —
+and those are not equally repeatable. The bridge is EBITDA growth at the entry multiple, plus
+multiple expansion on exit EBITDA, plus debt paydown and retained cash, **less transaction fees**,
+and it carries a check row proving it equals exit equity less the entry cheque. The fee line is there
+because the first version of this model omitted it and was out by exactly the fee: a bridge that does
+not add up invites the reader to trust an attribution quietly missing a piece.
+
+Verified on a worked deal — 250 of entry EBITDA at 10× with 2,050 of debt, five years at 7% growth —
+which produces a **3.3× MOIC and a 27% IRR**, and MOIC reconciles against IRR as `(1+r)^n`.
+
+### 3e. The discount rate: supplied, or derived
+
+A DCF takes **either** a `wacc` assumption **or** the six components to build one
+(`risk_free_rate`, `equity_risk_premium`, `beta`, `cost_of_debt`, `market_equity`, `market_debt`).
+All six or none — a partial set would discount at a rate assembled from some inputs and some
+defaults, which is worse than asking for the rest.
+
+When the components arrive, the sheet gains a **cost-of-capital block** that shows its working:
+
+```
+Cost of equity (CAPM: risk-free + beta x equity risk premium)
+After-tax cost of debt (cost of debt x (1 - tax rate))
+Total capital (equity + debt at market value)
+  equity weight        debt weight
+WACC (weighted average cost of capital)
+Check: weights sum to 1 (must be 0)
+```
+
+The reason to write it out rather than take a number: WACC is the most contested input in a DCF and
+the one most often simply asserted. A reader who can see the risk-free rate, the beta and the
+weights can disagree with a *step* instead of distrusting the answer.
+
+**One rate, one cell.** Whether WACC was supplied or derived, the discount factors, the Gordon
+terminal value and the sensitivity grid all reference the same place. That mattered concretely: the
+grid used to perturb the `wacc` assumption cell, which is empty on the derived path — it would have
+perturbed a rate the model no longer uses and still produced a table that looked like a sensitivity
+analysis.
+
+`get_cost_of_capital(ticker)` reports what the terminal holds — beta from fundamentals, the 10-year
+Treasury as a risk-free rate, market equity and debt, and a cost of debt implied by interest expense
+over total debt (an *average* rate, not a marginal one, and the tool says so). It is **read-only
+reference**, unlike comps and ratios which assemble themselves: a DCF's assumptions are the user's
+call, and the **equity risk premium is a house view the terminal cannot know**, so it is not offered
+and has to be asked for.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -241,9 +351,17 @@ Three sources, in the order the copilot should reach for them:
 
 1. **`get_sec_financials(ticker)`** — as-filed headline totals from the terminal's own
    `sec:facts` cache: revenue, net income, EPS, assets, liabilities, equity, shares, and a
-   quarterly revenue trend. There is **no cost or expense breakdown in SEC company facts**,
-   so this is a seed and never a complete statement. The tool says so in its own result, to
-   stop the model deriving missing lines from it.
+   quarterly revenue trend. This is a **seed, not a complete statement** — it carries no
+   line-item detail, so the tool says so in its own result to stop the model deriving missing
+   lines from it.
+
+   This used to read "there is no cost or expense breakdown in SEC company facts", which
+   overstated the limit: `CostOfRevenue`, `IncomeTaxExpenseBenefit`, `AssetsCurrent`,
+   `InventoryNet` and the rest are all in the `companyfacts` JSON this module already downloads
+   whole — they simply were not pulled. The ratio layer (§3c) now pulls them. What is genuinely
+   unavailable is *dimensional* detail: anything reported on an axis (per-tranche debt terms,
+   per-segment operating income) is flattened out of `companyfacts` and has to come from the
+   filing's own tables instead.
 2. **`get_uploaded_inputs()`** — an `.xlsx` or `.csv` the user dragged in. Expected shape is
    a label column then one column per period, first row a header. Accounting formats parse
    (`1,200.5`, `(45.0)` → −45.0, `$`/`€`/`£`, trailing `%` → decimal); anything that does
@@ -322,11 +440,11 @@ AI console.
 
 ## 10. Not built (deliberately)
 
-**LBO and M&A.** Both are follow-ons on the same engine and the same `build_model` contract:
-`templates.build_lbo` (sources and uses, debt schedule with cash sweep, returns/IRR) and
-`templates.build_ma` (purchase price, financing mix, EPS accretion/dilution). They are not
-here because the four Phase-1 types cover the statements-plus-valuation workflow and each of
-the two needs its own set of required inputs worth getting right separately.
+**M&A.** `templates.build_ma` — purchase price, financing mix, EPS accretion/dilution — is a
+follow-on on the same engine and the same `build_model` contract. It reuses §3b's debt block for
+acquisition financing, and it is tracked as a phase of issue #37 rather than started here.
+
+*(The LBO used to be listed here. It exists now — see §3d.)*
 
 **Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
 model type does not collect. Forecast a balance sheet through `three_statement`, where the

@@ -134,6 +134,28 @@ _DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
 _INTEREST_TAGS = ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperatingNet",
                   "InterestIncomeExpenseNet", "InterestPaidNet")
 
+# Ratio drivers. Every one of these is already inside the companyfacts JSON this module downloads
+# whole -- they were simply never pulled -- so a ratio layer costs no extra request.
+_COGS_TAGS = ("CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold", "CostOfServices",
+              "CostOfSales")
+_GROSS_PROFIT_TAGS = ("GrossProfit",)
+_TAX_TAGS = ("IncomeTaxExpenseBenefit",)
+# Pre-tax income, so ROIC's NOPAT uses an EFFECTIVE tax rate the filing supports rather than a
+# statutory rate someone typed. The first tag is the mouthful US GAAP actually uses.
+_PRETAX_TAGS = ("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+                "IncomeLossFromContinuingOperationsBeforeIncomeTaxesForeign")
+_CUR_ASSETS_TAGS = ("AssetsCurrent",)
+_CUR_LIAB_TAGS = ("LiabilitiesCurrent",)
+_INVENTORY_TAGS = ("InventoryNet", "InventoryFinishedGoodsNetOfReserves")
+_AR_TAGS = ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent",
+            "AccountsNotesAndLoansReceivableNetCurrent")
+_AP_TAGS = ("AccountsPayableCurrent", "AccountsPayableTradeCurrent",
+            "AccountsPayableAndAccruedLiabilitiesCurrent")
+_PPE_TAGS = ("PropertyPlantAndEquipmentNet",)
+_CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment",
+               "PaymentsToAcquireProductiveAssets")
+
 # The maturity ladder: how much principal falls due in each of the next five years, and beyond.
 # These are NOT dimensional -- unlike per-tranche debt detail, which lives on a DebtInstrumentAxis
 # and is therefore absent from companyfacts entirely -- so they read through the ordinary _pick
@@ -373,6 +395,20 @@ def fetch_company_facts(ticker: str) -> dict:
         total_debt, debt_src = None, None
 
     interest, interest_src = _pick(facts, _INTEREST_TAGS, instant=False)
+
+    # Ratio drivers. Flows are annual where the filer tags a year (the basis is recorded either
+    # way); balance-sheet items are the latest instant.
+    cogs, cogs_src = _pick(facts, _COGS_TAGS, instant=False)
+    gross_profit, gross_profit_src = _pick(facts, _GROSS_PROFIT_TAGS, instant=False)
+    tax_expense, tax_src = _pick(facts, _TAX_TAGS, instant=False)
+    pretax, pretax_src = _pick(facts, _PRETAX_TAGS, instant=False)
+    cur_assets, cur_assets_src = _pick(facts, _CUR_ASSETS_TAGS, instant=True)
+    cur_liab, cur_liab_src = _pick(facts, _CUR_LIAB_TAGS, instant=True)
+    inventory, inventory_src = _pick(facts, _INVENTORY_TAGS, instant=True)
+    receivables, receivables_src = _pick(facts, _AR_TAGS, instant=True)
+    payables, payables_src = _pick(facts, _AP_TAGS, instant=True)
+    ppe, ppe_src = _pick(facts, _PPE_TAGS, instant=True)
+    capex, capex_src = _pick(facts, _CAPEX_TAGS, instant=False)
     maturities, maturity_src = {}, {}
     for rung, tags in _MATURITY_TAGS.items():
         val, src = _pick(facts, tags, instant=True)
@@ -414,6 +450,17 @@ def fetch_company_facts(ticker: str) -> dict:
         "totalDebt": debt_src,
         "interestExpense": interest_src,
         "debtMaturities": ({"rungs": maturity_src} if maturity_src else None),
+        "cogs": cogs_src,
+        "grossProfit": gross_profit_src,
+        "taxExpense": tax_src,
+        "pretaxIncome": pretax_src,
+        "currentAssets": cur_assets_src,
+        "currentLiabilities": cur_liab_src,
+        "inventory": inventory_src,
+        "receivables": receivables_src,
+        "payables": payables_src,
+        "ppe": ppe_src,
+        "capex": capex_src,
         "ebitda": (_derived_prov(("operatingIncome", "da"), "operating income + D&A")
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
@@ -443,6 +490,17 @@ def fetch_company_facts(ticker: str) -> dict:
         # Empty rather than absent when a filer tags no rung, so a consumer can tell "this filer
         # does not disclose a ladder" from "we never looked".
         "debtMaturities": maturities,
+        "cogs": cogs,
+        "grossProfit": gross_profit,
+        "taxExpense": tax_expense,
+        "pretaxIncome": pretax,
+        "currentAssets": cur_assets,
+        "currentLiabilities": cur_liab,
+        "inventory": inventory,
+        "receivables": receivables,
+        "payables": payables,
+        "ppe": ppe,
+        "capex": capex,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
         "sources": sources,
