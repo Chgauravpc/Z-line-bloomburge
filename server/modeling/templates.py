@@ -1324,6 +1324,128 @@ def _precedent_implied(ws, tm: dict, median_row: int, r: int, target: str) -> in
     return r
 
 
+# --- merger / accretion-dilution --------------------------------------------------------
+
+def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
+    """Pro-forma EPS against the acquirer standalone: is the deal accretive or dilutive?
+
+    The consideration mix is the spine of it. Cash costs foregone interest, new debt costs real
+    interest, and stock costs shares -- three different ways to pay, each diluting something
+    different, which is exactly why a deal can be accretive on one mix and dilutive on another. The
+    sheet proves the mix sums to 1 rather than assuming it.
+
+    It also solves for the synergies that would make the deal EPS-neutral. That number is usually
+    more informative than the accretion itself: "this needs 180m of synergies to break even" is a
+    claim someone can test against the business, where "3.4% accretive" invites agreement.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    ws = sheet.ws
+    a = sheet.assumption
+    b = col(FIRST_DATA_COL)
+    acq = spec.get("acquirer") or {}
+    tgt = spec.get("target") or {}
+
+    def party_block(title: str, party: dict) -> dict:
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, f"{title}: {party.get('name') or ''}").font = SECTION_FONT
+        sheet.cursor += 1
+        rows = {}
+        for key, label, fmt in (("net_income", "  Net income", MONEY),
+                                ("pretax_income", "  Pre-tax income", MONEY),
+                                ("shares", "  Shares outstanding", FMT["num"]),
+                                ("price", "  Share price", "#,##0.00")):
+            if _is_num(party.get(key)):
+                r = sheet.label_row(label)
+                ws.cell(r, FIRST_DATA_COL, party[key]).number_format = fmt
+                rows[key] = r
+        return rows
+
+    ar = party_block("ACQUIRER", acq)
+    tr = party_block("TARGET", tgt)
+
+    # --- the offer ---------------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "THE OFFER").font = SECTION_FONT
+    sheet.cursor += 1
+    r_price = _kv(sheet, "Purchase price for the equity (offer x target shares)",
+                  f"={a('offer_price')}*{b}{tr['shares']}", bold=True)
+    r_prem = None
+    if "price" in tr:
+        r_prem = _kv(sheet, "Premium to the target's share price",
+                     f"={a('offer_price')}/{b}{tr['price']}-1", fmt=FMT["pct"])
+    r_fees = _kv(sheet, "Transaction fees",
+                 f"={b}{r_price}*{a('transaction_fee_pct')}"
+                 if _is_num((spec.get('assumptions') or {}).get('transaction_fee_pct')) else "=0")
+
+    # --- how it is paid for ------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "CONSIDERATION").font = SECTION_FONT
+    sheet.cursor += 1
+    r_cash = _kv(sheet, "  Cash", f"={b}{r_price}*{a('cash_pct')}")
+    r_stock = _kv(sheet, "  Stock", f"={b}{r_price}*{a('stock_pct')}")
+    r_newdebt = _kv(sheet, "  New debt", f"={b}{r_price}*{a('debt_pct')}")
+    _kv(sheet, "Check: consideration less purchase price (must be 0)",
+        f"={b}{r_cash}+{b}{r_stock}+{b}{r_newdebt}-{b}{r_price}")
+    # Stock is issued at the acquirer's own price, so a higher-rated acquirer dilutes itself less
+    # for the same cheque -- the reason stock deals favour the more expensive buyer.
+    r_newsh = _kv(sheet, "New shares issued (stock consideration / acquirer price)",
+                  f"={b}{r_stock}/{b}{ar['price']}", fmt=FMT["num"])
+    r_pfsh = _kv(sheet, "Pro-forma shares outstanding",
+                 f"={b}{ar['shares']}+{b}{r_newsh}", bold=True, fmt=FMT["num"])
+
+    # --- pro-forma earnings ------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
+    sheet.cursor += 1
+    r_combined = _kv(sheet, "Combined pre-tax income",
+                     f"={b}{ar['pretax_income']}+{b}{tr['pretax_income']}")
+    r_syn = _kv(sheet, "Plus: pre-tax synergies", f"={a('synergies')}"
+                if _is_num((spec.get('assumptions') or {}).get('synergies')) else "=0")
+    r_int = _kv(sheet, "Less: interest on new debt",
+                f"=-{b}{r_newdebt}*{a('cost_of_debt')}")
+    # The cost of paying cash. Easy to leave out, and leaving it out makes every cash deal look
+    # better than it is -- the acquirer gives up the return it was earning on that balance.
+    r_foregone = _kv(sheet, "Less: interest foregone on cash used",
+                     f"=-{b}{r_cash}*{a('interest_on_cash')}")
+    r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
+    r_pfpre = _kv(sheet, "Pro-forma pre-tax income",
+                  f"={b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}")
+    r_pfni = _kv(sheet, "Pro-forma net income",
+                 f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
+
+    # --- the answer --------------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "ACCRETION / (DILUTION)").font = SECTION_FONT
+    sheet.cursor += 1
+    r_sa_eps = _kv(sheet, "Acquirer standalone EPS",
+                   f"={b}{ar['net_income']}/{b}{ar['shares']}", fmt="#,##0.00")
+    r_pf_eps = _kv(sheet, "Pro-forma EPS", f"={b}{r_pfni}/{b}{r_pfsh}", bold=True,
+                   fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) per share", f"={b}{r_pf_eps}-{b}{r_sa_eps}",
+        fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) %", f"={b}{r_pf_eps}/{b}{r_sa_eps}-1", bold=True,
+        fmt=FMT["pct"])
+
+    # --- what it would take to break even ----------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "BREAKEVEN").font = SECTION_FONT
+    sheet.cursor += 1
+    # Solve pro-forma EPS = standalone EPS for the synergies. Rearranged so every term on the right
+    # is a cell already on the sheet: required pre-tax income, less what the deal already produces.
+    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality "
+                       "(standalone EPS x pro-forma shares / (1 - tax rate))",
+                f"={b}{r_sa_eps}*{b}{r_pfsh}/(1-{a('tax_rate')})")
+    _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
+        if _is_num((spec.get('assumptions') or {}).get('synergies'))
+        else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+
+    _ = r_prem  # laid out for the reader; nothing downstream needs it
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -1335,4 +1457,5 @@ BUILDERS = {
     "ratios": build_ratios,
     "lbo": build_lbo,
     "precedents": build_precedents,
+    "merger": build_merger,
 }
