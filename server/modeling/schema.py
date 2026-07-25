@@ -199,15 +199,32 @@ DCF = ModelType(
         Assumption("da_pct_revenue", "D&A as % of revenue", "pct"),
         Assumption("capex_pct_revenue", "Capex as % of revenue", "pct"),
         Assumption("nwc_pct_revenue", "Change in NWC as % of revenue", "pct"),
-        Assumption("wacc", "WACC (discount rate)", "pct"),
+        # WACC is now optional, because it can be BUILT instead of asserted -- supply either this
+        # or the CAPM components below. Kept as an override for the case where a house rate is
+        # mandated and the derivation would be theatre.
+        Assumption("wacc", "WACC (discount rate)", "pct", optional=True),
+        # The build. Cost of equity from CAPM, cost of debt after tax, weighted by market values.
+        Assumption("risk_free_rate", "Risk-free rate", "pct", optional=True),
+        Assumption("equity_risk_premium", "Equity risk premium", "pct", optional=True),
+        Assumption("beta", "Beta", "num", optional=True),
+        Assumption("cost_of_debt", "Cost of debt (pre-tax)", "pct", optional=True),
+        Assumption("market_equity", "Market value of equity", "money", optional=True),
+        Assumption("market_debt", "Market value of debt", "money", optional=True),
         Assumption("terminal_growth", "Terminal growth rate", "pct", optional=True),
         Assumption("exit_multiple", "Exit EV/EBITDA multiple", "x", optional=True),
         Assumption("net_debt", "Net debt", "money"),
         Assumption("shares_outstanding", "Shares outstanding", "num"),
     ),
     note=("The free-cash-flow bridge below is valuation method, not a chart of accounts: "
-          "NOPAT + D&A - capex - change in NWC. Revenue lines are yours."),
+          "NOPAT + D&A - capex - change in NWC. Revenue lines are yours. Supply a WACC directly, "
+          "or supply the CAPM components and the workbook derives it -- and then shows the "
+          "derivation, so the most contested number in the model can be argued with."),
 )
+
+# Everything the cost-of-capital build needs. All or nothing: a partial set would leave the
+# workbook quietly discounting at a rate assembled from some inputs and some defaults.
+WACC_COMPONENTS = ("risk_free_rate", "equity_risk_premium", "beta", "cost_of_debt",
+                   "market_equity", "market_debt")
 
 THREE_STATEMENT = ModelType(
     key="three_statement",
@@ -655,6 +672,21 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         if not forecast:
             problems.append("forecast_periods (the years to project, e.g. "
                             "['FY2026','FY2027','FY2028','FY2029','FY2030'])")
+        # A discount rate, one way or the other. Asking for both would be redundant; accepting
+        # neither would silently discount at nothing.
+        has_wacc = isinstance(assumptions.get("wacc"), (int, float))
+        supplied = [k for k in WACC_COMPONENTS
+                    if isinstance(assumptions.get(k), (int, float))
+                    and not isinstance(assumptions.get(k), bool)]
+        if not has_wacc and not supplied:
+            problems.append("a discount rate: either assumption 'wacc' directly, or the "
+                            f"components to build it ({', '.join(WACC_COMPONENTS)})")
+        elif not has_wacc and len(supplied) < len(WACC_COMPONENTS):
+            missing = [k for k in WACC_COMPONENTS if k not in supplied]
+            problems.append("the rest of the cost-of-capital build -- "
+                            f"{', '.join(missing)} (or supply 'wacc' directly instead). A partial "
+                            "set would discount at a rate assembled from some inputs and some "
+                            "guesses")
         has_gordon = isinstance(assumptions.get("terminal_growth"), (int, float))
         has_exit = isinstance(assumptions.get("exit_multiple"), (int, float))
         if not (has_gordon or has_exit):

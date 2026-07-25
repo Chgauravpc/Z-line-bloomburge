@@ -143,6 +143,43 @@ _BRIDGE = [
 ]
 
 
+def _cost_of_capital(sheet: Sheet, spec: dict) -> str | None:
+    """Derive WACC from its components, and return the cell to discount at.
+
+    Returns None when the caller supplied a WACC directly, in which case the assumption cell is
+    used as before.
+
+    The point of writing this out rather than taking a number: WACC is the most contested input in
+    a DCF and the one most often asserted. A reader who can see the risk-free rate, the beta and
+    the weights can disagree with a specific step instead of the answer.
+    """
+    assumptions = spec.get("assumptions") or {}
+    if isinstance(assumptions.get("wacc"), (int, float)):
+        return None
+    if not all(isinstance(assumptions.get(k), (int, float)) for k in schema.WACC_COMPONENTS):
+        return None
+
+    a = sheet.assumption
+    b = col(FIRST_DATA_COL)
+    sheet.blank()
+    sheet.ws.cell(sheet.cursor, LABEL_COL, "COST OF CAPITAL").font = SECTION_FONT
+    sheet.cursor += 1
+    r_coe = _kv(sheet, "Cost of equity (CAPM: risk-free + beta x equity risk premium)",
+                f"={a('risk_free_rate')}+{a('beta')}*{a('equity_risk_premium')}",
+                fmt=FMT["pct"])
+    r_codat = _kv(sheet, "After-tax cost of debt (cost of debt x (1 - tax rate))",
+                  f"={a('cost_of_debt')}*(1-{a('tax_rate')})", fmt=FMT["pct"])
+    r_cap = _kv(sheet, "Total capital (equity + debt at market value)",
+                f"={a('market_equity')}+{a('market_debt')}")
+    r_we = _kv(sheet, "  equity weight", f"={a('market_equity')}/{b}{r_cap}", fmt=FMT["pct"])
+    r_wd = _kv(sheet, "  debt weight", f"={a('market_debt')}/{b}{r_cap}", fmt=FMT["pct"])
+    r_wacc = _kv(sheet, "WACC (weighted average cost of capital)",
+                 f"={b}{r_we}*{b}{r_coe}+{b}{r_wd}*{b}{r_codat}", bold=True, fmt=FMT["pct"])
+    # A visible proof that the weights are a partition, not two numbers that happen to look right.
+    _kv(sheet, "Check: weights sum to 1 (must be 0)", f"={b}{r_we}+{b}{r_wd}-1")
+    return f"${b}${r_wacc}"
+
+
 def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     wb = Workbook()
     sheet = _new_sheet(wb, model, spec, first=True)
@@ -153,6 +190,9 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     fcn = fc0 + len(forecast) - 1
     rev_total = sheet.rows["revenue"]
     a = sheet.assumption
+    # Everything downstream discounts at this, whether it was supplied or derived, so the two paths
+    # cannot drift apart -- including the sensitivity grid, which perturbs it.
+    wacc = _cost_of_capital(sheet, spec) or a("wacc")
 
     sheet.blank()
     sheet.ws.cell(sheet.cursor, LABEL_COL, "FREE CASH FLOW BUILD").font = SECTION_FONT
@@ -189,7 +229,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
         c = fc0 + i
         cl = col(c)
         sheet.ws.cell(r_year, c, i + 1).number_format = "0"
-        _put(sheet, r_df, c, f"=1/(1+{a('wacc')})^{cl}{r_year}", "0.0000")
+        _put(sheet, r_df, c, f"=1/(1+{wacc})^{cl}{r_year}", "0.0000")
         _put(sheet, r_pv, c, f"={cl}{rows['dcf_fcf']}*{cl}{r_df}")
 
     sheet.blank()
@@ -209,7 +249,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     if has_gordon:
         r_tv = _kv(sheet, "Terminal value (Gordon growth)",
                    f"={col(fcn)}{rows['dcf_fcf']}*(1+{a('terminal_growth')})"
-                   f"/({a('wacc')}-{a('terminal_growth')})")
+                   f"/({wacc}-{a('terminal_growth')})")
     if has_exit:
         r_tv_exit = _kv(sheet, "Terminal value (exit multiple x terminal EBITDA)",
                         f"=({col(fcn)}{rows['dcf_ebit']}+{col(fcn)}{rows['dcf_da']})"
@@ -226,7 +266,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
                f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
     if has_gordon:
-        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, r_ps)
+        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, r_ps, wacc)
 
     _footer(sheet)
     finish(wb)
@@ -253,7 +293,7 @@ _GROWTH_STEPS = (-0.01, -0.005, 0.0, 0.005, 0.01)
 
 
 def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
-                 a, base_ps_row: int) -> None:
+                 a, base_ps_row: int, wacc: str) -> None:
     """WACC x terminal growth grid. Each cell re-runs the whole valuation at its own pair of
     inputs as a single formula -- SUMPRODUCT over the FCF row for the explicit period, plus a
     discounted Gordon terminal value -- so the grid recomputes with the model instead of
@@ -284,7 +324,7 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
 
     for dw in _WACC_STEPS:
         r = sheet.cursor
-        wcell = sheet.ws.cell(r, LABEL_COL, f"={a('wacc')}{dw:+}")
+        wcell = sheet.ws.cell(r, LABEL_COL, f"={wacc}{dw:+}")
         wcell.number_format = FMT["pct"]
         wcell.font = TOTAL_FONT
         w = f"$A${r}"

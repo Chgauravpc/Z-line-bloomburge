@@ -34,6 +34,7 @@ const SUGGESTIONS = [
   "Build a debt schedule: a revolver, a term loan and senior notes, with a cash sweep.",
   "Run a ratio analysis for KO — margins, returns, leverage and working capital.",
   "Model an LBO: 10x entry on 250 of EBITDA, five-year hold, and show me the returns.",
+  "Build a DCF for KO and derive the WACC from CAPM rather than assuming one.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
