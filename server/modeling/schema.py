@@ -209,13 +209,22 @@ THREE_STATEMENT = ModelType(
           "role='cash' or role='retained_earnings', forecast columns are driven by formulas "
           "off the cash flow and income statements rather than by supplied figures."),
 )
+# Trading comparables. Unlike the statements this is cross-sectional -- rows are companies,
+# columns are multiples -- so it carries no sections/periods/assumptions and is laid out by its
+# own builder (templates.build_comps) rather than write_statement. Its spec is assembled
+# server-side from SEC facts + the fundamentals cache, never by the copilot, so the same "no
+# invented figures" guarantee holds: the only literals are sourced actuals, and EV, EBITDA,
+# every multiple, the peer statistics and the implied value are Excel formulas.
 COMPS = ModelType(
-    key = "comps", 
-    title = "Trading Comparables", 
-    sheet = "Comps", 
-    supports_forecast = False, 
-    note = "Peer multiples (P/E, P/S, P/B) against your own figures. A missing metric" 
-    "skips that multiple for that company rather than guessing it."
+    key="comps",
+    title="Trading Comparables",
+    sheet="Comps",
+    supports_forecast=False,
+    note=("Peer multiples -- EV/Revenue, EV/EBITDA, EV/EBIT, P/E, P/S, P/B -- against "
+          "as-filed SEC figures and live market data. Every multiple is a live Excel formula, "
+          "peer statistics run over the peer rows only (the target is excluded so it cannot "
+          "pull its own benchmark), and the Sources sheet traces each figure to its filing. A "
+          "metric a company does not report shows as n/m rather than a guessed number."),
 )
 
 MODEL_TYPES: dict[str, ModelType] = {
@@ -304,40 +313,67 @@ def _section_problems(sec: Section, rows: list) -> list[str]:
     return problems
 
 MIN_COMPS_PEERS, MAX_COMPS_PEERS = 3, 8
-_COMPS_FIELDS = ("price", "shares", "eps", "revenue", "bookValue")
+
+# Every per-company figure a comps row may carry. The first group is per-share/share-count
+# data; the rest are absolute figures in the spec's units (USD millions), and the EV drivers
+# are what let the table quote EV/EBITDA and EV/EBIT rather than equity multiples alone.
+_COMPS_FIELDS = ("price", "shares", "eps", "revenue", "bookValue",
+                 "mktCap", "cash", "debt", "operatingIncome", "da", "netIncome")
+
+# A row needs at least one of these to produce any multiple at all; without them it would sit
+# in the table as a label with nothing but n/m beside it.
+_COMPS_MIN_ONE_OF = ("price", "mktCap")
+
 
 def _validate_company(row: dict, label: str) -> list[str]:
+    """A ticker is required; every figure is optional but must be a number if supplied.
+
+    Figures are optional on purpose -- a driver a company does not report renders as n/m in the
+    workbook, which is the honest outcome. Banks, for instance, do not tag EBITDA's components
+    cleanly, so their EV/EBITDA is n/m rather than a guess.
+    """
     problems = []
     if not isinstance(row, dict) or not str(row.get("ticker", "")).strip():
         return [f"a ticker for {label}"]
-    if not isinstance(row.get("price"), (int, float)) or isinstance(row.get("price"), bool):
-        problems.append(f"a numeric price for {label} ({row.get('ticker')})")
-    for f in _COMPS_FIELDS[1:]:
+    for f in _COMPS_FIELDS:
         v = row.get(f)
         if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
             problems.append(f"'{f}' for {row.get('ticker')} must be a number if supplied")
+    if not any(isinstance(row.get(f), (int, float)) and not isinstance(row.get(f), bool)
+               for f in _COMPS_MIN_ONE_OF):
+        problems.append(f"a price or market cap for {label} ({row.get('ticker')}) -- "
+                        f"without one, no multiple can be computed for that row")
     return problems
 
+
 def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
+    """Target plus a bounded peer set, each company once.
+
+    The peer count is bounded because a comps table is a judgement, not a screen: two names is
+    not a peer set and twenty is a sector index, and the median of either misleads.
+    """
     model = MODEL_TYPES["comps"]
     problems: list[str] = []
     target = spec.get("target")
     peers = spec.get("peers")
     if not isinstance(target, dict):
-        problems.append("target company figures (ticker, price, and whichever of shares/eps/revenue/bookValue you have)")
+        problems.append("target company figures (ticker, and whichever of price/market cap/"
+                        "revenue/EBITDA drivers you have)")
     else:
         problems += _validate_company(target, "the target")
-        if not isinstance(peers, list) or not (MIN_COMPS_PEERS <= len <= MAX_COMPS_PEERS):
+        if not isinstance(peers, list) or not (MIN_COMPS_PEERS <= len(peers) <= MAX_COMPS_PEERS):
             problems.append(f"between {MIN_COMPS_PEERS} and {MAX_COMPS_PEERS} peer companies")
         else:
-            tickers = [target.get("ticker")] if isinstance(target, dict) else []
+            tickers = [target.get("ticker")]
             for p in peers:
                 problems += _validate_company(p, "a peer")
                 t = p.get("ticker") if isinstance(p, dict) else None
                 if t and t in tickers:
-                    problems.append(f"'{t}' appears twice (target and/or peers) --each company once")
+                    problems.append(f"'{t}' appears twice (target and/or peers) -- "
+                                    f"each company once")
                 tickers.append(t)
     return model, problems
+
 
 def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     """Check a spec against its model type. Returns (model, problems).
@@ -351,6 +387,11 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
     if model.key == "comps":
         return _validate_comps(spec)
+
+    # Comps is cross-sectional and assembled server-side, so it skips the statement shape
+    # checks below (periods, sections, assumptions) and validates its own peer-record shape.
+    if model.key == "comps":
+        return _validate_comps(spec, model)
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a

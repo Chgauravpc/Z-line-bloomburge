@@ -7,12 +7,16 @@ Its revenue lines still come from the caller.
 """
 
 from openpyxl import Workbook
+from openpyxl.comments import Comment
+from openpyxl.styles import Alignment
 
 from server.modeling import schema
 from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
 )
-from server.modeling.builder import FMT, SECTION_FONT, SUB_FONT, TOTAL_FONT
+from server.modeling.builder import (
+    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER, TOTAL_FONT,
+)
 
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
               "Every other cell is a live Excel formula -- change an assumption and the "
@@ -289,14 +293,300 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
         sheet.cursor += 1
     sheet.blank()
 
+# --- comps ------------------------------------------------------------------------------
+
+# Column geometry. Sourced literals first, then the columns the engine derives. Column 1 is
+# the company label. Market cap is computed from price x shares when both are supplied, so it
+# is listed among the derived columns even though it can also arrive as a figure.
+_PRICE, _SHARES, _MC, _CASH, _DEBT, _NETD, _EV = range(2, 9)
+_REV, _OPI, _DA, _EBITDA, _NI, _BV = range(9, 15)
+_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(15, 21)
+
+# (column, driver key, header, is_market): the literal inputs, each carrying a source note.
+# is_market marks live market data rather than an as-filed figure -- the two get different
+# provenance, and conflating them would overstate what the filing supports.
+_COMPS_INPUTS = [
+    (_PRICE, "price", "Price", True),
+    (_SHARES, "shares", "Shares (mm)", False),
+    (_MC, "mktCap", "Mkt Cap", True),
+    (_CASH, "cash", "Cash", False),
+    (_DEBT, "debt", "Debt", False),
+    (_REV, "revenue", "Revenue", False),
+    (_OPI, "operatingIncome", "Op Inc (EBIT)", False),
+    (_DA, "da", "D&A", False),
+    (_NI, "netIncome", "Net Income", False),
+    (_BV, "bookValue", "Book Value", False),
+]
+_COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt", "Net Debt",
+                  "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
+                  "Book Value",
+                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"]
+
+# The multiples, and the metric each one implies a value from. `metric` is the denominator
+# column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
+# an enterprise value (net debt must come off to reach equity) or already an equity value.
+_MULT_COLS = [
+    (_EVREV, "EV/Rev", _REV, True),
+    (_EVEBITDA, "EV/EBITDA", _EBITDA, True),
+    (_EVEBIT, "EV/EBIT", _OPI, True),
+    (_PE, "P/E", _NI, False),
+    (_PS, "P/S", _REV, False),
+    (_PB, "P/B", _BV, False),
+]
+
+# Peer statistics, per #35's spec: over exactly the peer range, never including the target.
+_COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX"))
+
+
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | None:
+    """The cell comment that makes a driver traceable to its source line."""
+    if is_market:
+        return f"Market data (yfinance){', as of ' + as_of if as_of else ''}."
+    if not src:
+        return None
+    parts = [f"Source: {src.get('form') or 'SEC filing'}"]
+    if src.get("fy"):
+        parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
+    if src.get("tag"):
+        parts.append(f"XBRL {src['tag']}")
+    if src.get("accn"):
+        parts.append(f"accession {src['accn']}")
+    return " · ".join(parts)
+
+
 def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
-    """One row per company (target first, then peers): ticker, price, shares, eps, revenue,
-    bookValue as supplied, then P/E, P/S, P/B as division formulas over that row's own cells
-    (never a hardcoded value). Below the peer rows: AVERAGE/MEDIAN/MIN/MAX per multiple,
-    live formulas over exactly the peer range. Below that: implied value per share = target's
-    own metric x the chosen summary multiple, also a formula.
+    """One row per company -- target first, then peers -- with the sourced figures as the only
+    literals and every multiple a division formula over that row's own cells.
+
+    Below the peer rows: MEDIAN/AVERAGE/MIN/MAX per multiple over **exactly the peer range**.
+    The target is excluded from its own benchmark on purpose: including it drags the median
+    toward the answer you are trying to test, which is how a comps table ends up agreeing with
+    whatever it was pointed at. Below that: implied value per share from each summary multiple
+    times the target's own metric, also formulas.
     """
-    raise NotImplementedError("build_comps: peer table, multiples, summary stats, implied value")
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    target = spec.get("target") or {}
+    peers = spec.get("peers") or []
+    tgt_ticker = str(target.get("ticker") or "").upper()
+    units = spec.get("units") or ""
+
+    ws.cell(1, LABEL_COL, f"{model.title} -- {tgt_ticker}").font = TITLE_FONT
+    if units:
+        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+
+    head_row = 5
+    for i, h in enumerate(_COMPS_HEADERS, start=1):
+        cell = ws.cell(head_row, i, h)
+        cell.font = HEAD_FONT
+        cell.fill = HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i == 1 else "right")
+
+    target_row = head_row + 1
+    _comps_row(ws, target, target_row, is_target=True)
+    peer_first = target_row + 1
+    for i, p in enumerate(peers):
+        _comps_row(ws, p, peer_first + i, is_target=False)
+    peer_last = peer_first + len(peers) - 1
+
+    stat_rows = _comps_stats(ws, peer_first, peer_last)
+    _comps_implied(ws, target, target_row, stat_rows, max(peer_last, target_row))
+
+    _comps_sources_sheet(wb, [target, *peers])
+    ws.cell(ws.max_row + 2, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    finish(wb)
+    # Comps runs wider than the default metric columns; widen them to fit the headers.
+    for i in range(FIRST_DATA_COL, _PB + 1):
+        ws.column_dimensions[col(i)].width = 13
+    return wb
+
+
+def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
+    """One company: its sourced figures as literals, everything else as a formula."""
+    tkr = str(c.get("ticker") or "").upper()
+    name = str(c.get("name") or "")
+    label = ws.cell(row, LABEL_COL, f"{tkr} -- {name}".rstrip(" -"))
+    if is_target:
+        label.font = TOTAL_FONT
+
+    src = c.get("sources") or {}
+    have = {}
+    for ci, key, _h, is_mkt in _COMPS_INPUTS:
+        v = c.get(key)
+        have[key] = _is_num(v)
+        # Market cap is derived from price x shares when both are present, so it is written as
+        # a formula below rather than as the figure the cache happened to hold.
+        if key == "mktCap" and have.get("price") and have.get("shares"):
+            continue
+        if have[key]:
+            cell = ws.cell(row, ci, v)
+            cell.number_format = FMT["num"] if key == "shares" else MONEY
+            note = _source_note(key, is_mkt, src.get(key), c.get("asOf"))
+            if note:
+                cell.comment = Comment(note, "ZLCG")
+
+    if have["price"] and have["shares"]:
+        ws.cell(row, _MC, f"={col(_PRICE)}{row}*{col(_SHARES)}{row}").number_format = MONEY
+        have["mktCap"] = True
+    if have["cash"] and have["debt"]:
+        ws.cell(row, _NETD, f"={col(_DEBT)}{row}-{col(_CASH)}{row}").number_format = MONEY
+    ev_ok = have["mktCap"] and have["cash"] and have["debt"]
+    if ev_ok:
+        ws.cell(row, _EV, f"={col(_MC)}{row}+{col(_NETD)}{row}").number_format = MONEY
+    ebitda_ok = have["operatingIncome"] and have["da"]
+    if ebitda_ok:
+        ws.cell(row, _EBITDA, f"={col(_OPI)}{row}+{col(_DA)}{row}").number_format = MONEY
+
+    def pos(key):
+        """A multiple is only meaningful over a positive denominator -- a loss-making P/E or a
+        negative book value is quoted n/m in practice, not as a negative multiple."""
+        v = c.get(key)
+        return _is_num(v) and v > 0
+
+    ev = f"={col(_EV)}{row}"
+    mc = f"={col(_MC)}{row}"
+    _mult(ws, row, _EVREV, ev_ok and pos("revenue"), f"{ev}/{col(_REV)}{row}")
+    _mult(ws, row, _EVEBITDA, ev_ok and ebitda_ok, f"{ev}/{col(_EBITDA)}{row}")
+    _mult(ws, row, _EVEBIT, ev_ok and pos("operatingIncome"), f"{ev}/{col(_OPI)}{row}")
+    _mult(ws, row, _PE, have["mktCap"] and pos("netIncome"), f"{mc}/{col(_NI)}{row}")
+    _mult(ws, row, _PS, have["mktCap"] and pos("revenue"), f"{mc}/{col(_REV)}{row}")
+    _mult(ws, row, _PB, have["mktCap"] and pos("bookValue"), f"{mc}/{col(_BV)}{row}")
+
+
+def _mult(ws, row: int, ci: int, ok: bool, formula: str) -> None:
+    """A multiple cell: the formula when its inputs exist, else the text n/m. Excel's MEDIAN,
+    AVERAGE, MIN and MAX all skip text, so a company missing a driver drops out of the peer
+    statistics instead of being counted as a zero."""
+    if ok:
+        cell = ws.cell(row, ci, formula)
+        cell.number_format = FMT["x"]
+    else:
+        cell = ws.cell(row, ci, "n/m")
+        cell.alignment = Alignment(horizontal="right")
+
+
+def _comps_stats(ws, peer_first: int, peer_last: int) -> dict[str, int]:
+    """MEDIAN/AVERAGE/MIN/MAX per multiple, over the peer rows only."""
+    rows: dict[str, int] = {}
+    r = peer_last + 2
+    ws.cell(r - 1, LABEL_COL, "PEER STATISTICS (peers only, target excluded)").font = SUB_FONT
+    for i, (label, fn) in enumerate(_COMPS_STATS):
+        rr = r + i
+        ws.cell(rr, LABEL_COL, label).font = TOTAL_FONT
+        rows[fn] = rr
+        for mult_col, _h, _metric, _ev in _MULT_COLS:
+            rng = f"{col(mult_col)}{peer_first}:{col(mult_col)}{peer_last}"
+            cell = ws.cell(rr, mult_col, f"={fn}({rng})")
+            cell.number_format = FMT["x"]
+            cell.font = TOTAL_FONT
+            if i == 0:
+                cell.border = TOP_BORDER
+    return rows
+
+
+def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) -> None:
+    """Implied value per share from each peer multiple applied to the target's own metric.
+
+    EV-based multiples imply an enterprise value, so net debt comes off to reach equity;
+    equity multiples (P/E, P/S, P/B) already imply an equity value and must not have net debt
+    deducted a second time.
+    """
+    median_row = stat_rows.get("MEDIAN")
+    if not median_row:
+        return
+    r = after + len(_COMPS_STATS) + 3
+    ws.cell(r, LABEL_COL, "IMPLIED VALUATION (median peer multiple x target metric)"
+            ).font = SECTION_FONT
+    r += 1
+
+    shares = tgt.get("shares")
+    shares_row = None
+    if _is_num(shares) and shares > 0:
+        ws.cell(r, LABEL_COL, "Target shares (mm)")
+        ws.cell(r, FIRST_DATA_COL, shares).number_format = FMT["num"]
+        shares_row = r
+        r += 1
+
+    b = col(FIRST_DATA_COL)
+    net_debt_ok = _is_num(tgt.get("cash")) and _is_num(tgt.get("debt"))
+    ebitda_ok = _is_num(tgt.get("operatingIncome")) and _is_num(tgt.get("da"))
+    for mult_col, label, metric_col, ev_based in _MULT_COLS:
+        metric_key = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome",
+                      _BV: "bookValue"}.get(metric_col)
+        ok = ebitda_ok if metric_col == _EBITDA else (
+            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+        if not ok or (ev_based and not net_debt_ok):
+            continue
+        top = r
+        ws.cell(top, LABEL_COL, f"{label}: implied {'EV' if ev_based else 'equity value'}")
+        ws.cell(top, FIRST_DATA_COL,
+                f"={col(mult_col)}{median_row}*{col(metric_col)}{target_row}"
+                ).number_format = MONEY
+        eq_row = top
+        if ev_based:
+            eq_row = top + 1
+            ws.cell(eq_row, LABEL_COL, "  less net debt -> implied equity")
+            ws.cell(eq_row, FIRST_DATA_COL,
+                    f"={b}{top}-{col(_NETD)}{target_row}").number_format = MONEY
+        r = eq_row + 1
+        if shares_row:
+            cell = ws.cell(r, LABEL_COL, "  implied value / share")
+            cell.font = TOTAL_FONT
+            vc = ws.cell(r, FIRST_DATA_COL, f"={b}{eq_row}/{b}{shares_row}")
+            vc.number_format = "#,##0.00"
+            vc.font = TOTAL_FONT
+            r += 1
+        r += 1
+
+
+def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
+    ws = wb.create_sheet("Sources")
+    headers = ["Company", "Driver", "Value", "Source / XBRL tag", "Form",
+               "Fiscal period", "Accession", "EDGAR"]
+    for i, h in enumerate(headers, start=1):
+        cell = ws.cell(1, i, h)
+        cell.font = HEAD_FONT
+        cell.fill = HEAD_FILL
+    r = 2
+    for c in companies:
+        tkr = str(c.get("ticker") or "").upper()
+        src = c.get("sources") or {}
+        for _ci, key, header, is_mkt in _COMPS_INPUTS:
+            v = c.get(key)
+            if not _is_num(v):
+                continue
+            if is_mkt:
+                source, form, period, accn, url = "market data (yfinance)", "", \
+                    (f"as of {c.get('asOf')}" if c.get("asOf") else ""), "", ""
+            else:
+                s = src.get(key) or {}
+                source = s.get("tag") or "SEC filing"
+                form = s.get("form") or ""
+                period = f"FY{s.get('fy')}{' ' + s['fp'] if s.get('fp') else ''}" \
+                    if s.get("fy") else ""
+                accn = s.get("accn") or ""
+                url = s.get("url") or ""
+            ws.cell(r, 1, tkr)
+            ws.cell(r, 2, header)
+            ws.cell(r, 3, v).number_format = MONEY
+            ws.cell(r, 4, source)
+            ws.cell(r, 5, form)
+            ws.cell(r, 6, period)
+            ws.cell(r, 7, accn)
+            if url:
+                link = ws.cell(r, 8, "filing")
+                link.hyperlink = url
+                link.style = "Hyperlink"
+            r += 1
+    ws.column_dimensions["A"].width = 12
+    for cidx in "BCDEFG":
+        ws.column_dimensions[cidx].width = 20
 
 
 BUILDERS = {

@@ -70,10 +70,28 @@ class Evaluator:
         agg = AGG.match(expr)
         if agg:
             fn, rng, rest = agg.groups()
-            vals = [self.value(x, seen) for x in self._cells(RANGE.match(rng))]
+            # Excel's AVERAGE/MEDIAN/MIN/MAX ignore blank cells and text. That is not a detail
+            # here: comps writes the literal "n/m" into a multiple a company cannot support, and
+            # relies on the peer statistics stepping over it. An evaluator that fed that text to
+            # statistics.median would raise where Excel quietly excludes the row -- so the
+            # harness would disagree with the file it is meant to be checking.
+            vals = []
+            for x in self._cells(RANGE.match(rng)):
+                raw = self.ws[x].value
+                if raw is None or (isinstance(raw, str) and not raw.startswith("=")):
+                    continue
+                v = self.value(x, seen)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    vals.append(v)
+            if not vals:
+                raise AssertionError(f"{fn} over {rng} has no numeric cells")
             result = {"AVERAGE": statistics.fmean, "MEDIAN": statistics.median,
                       "MIN": min, "MAX": max}[fn](vals)
-            return self._expr(f"({result!r}{rest}", seen)
+            # No leading "(" here, unlike the SUMPRODUCT branch above: that regex consumes the
+            # opening paren of the expression it matches and so has to put one back, whereas
+            # this one consumes only the aggregate's own parentheses. Adding one left an
+            # unclosed "(26.15" for a bare =MEDIAN(...) and eval raised SyntaxError.
+            return self._expr(f"{result!r}{rest}", seen)
         # Cross-sheet refs first: they must not be seen by the plain-cell substitution,
         # which would resolve them against the wrong sheet.
         expr = CROSS_SHEET.sub(

@@ -109,7 +109,11 @@ _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstandi
 _OPINC_TAGS = ("OperatingIncomeLoss",)
 _DA_TAGS = ("DepreciationDepletionAndAmortization", "DepreciationAmortizationAndAccretionNet",
             "DepreciationAndAmortization", "DepreciationAmortizationAndOther",
-            "DepreciationDepletionAndAmortizationExcludingNuclearFuel")
+            "DepreciationDepletionAndAmortizationExcludingNuclearFuel",
+            # Last resort: filers that report only a depreciation line and split amortization
+            # out (Microsoft, Alphabet). This understates D&A slightly, but the provenance note
+            # records that the tag used was 'Depreciation' so the approximation is visible.
+            "Depreciation")
 _CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue",
               "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
 _LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
