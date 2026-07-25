@@ -37,15 +37,15 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly six "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly eight "
     "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
-    "with a cash sweep, a ratio analysis, a leveraged buyout, and a precedent-transactions "
-    "analysis. That is all you build.\n\n"
+    "with a cash sweep, a ratio analysis, a leveraged buyout, a precedent-transactions analysis, "
+    "a merger model, and a sum-of-the-parts. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those six models, tell the user to ask the terminal AI Console "
+    "anything outside those eight models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -71,6 +71,24 @@ SYSTEM_PROMPT = (
     "ticker. Report which drivers the filing did not provide and what that costs -- a bank reports "
     "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
     "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
+
+    "MERGER. build_model with model_type 'merger' answers whether a deal is accretive or dilutive to "
+    "the acquirer's EPS. Ask for both sides' net income, pre-tax income, share count and share "
+    "price, the offer price per target share, and how the deal is funded -- the cash, stock and debt "
+    "shares must sum to 1. Cash costs foregone interest, debt costs interest and stock costs shares, "
+    "so a deal can be accretive on one mix and dilutive on another; if the user has not said how it "
+    "is funded, ask rather than assuming all cash. Report the breakeven synergies alongside the "
+    "accretion: 'this needs 180m of synergies to break even' is a claim they can test, where '3.4% "
+    "accretive' invites agreement. Never state the accretion yourself.\n\n"
+
+    "SUM OF THE PARTS. build_model with model_type 'sotp' values each business on its own metric "
+    "and multiple and adds them up. Ask for the segments, what each is worth a multiple OF, and "
+    "where the segment figures came from. Do NOT try to source segment financials: the terminal's "
+    "segment reader is unreliable -- measured across ten large filers it returned clean segments "
+    "for one, gave NextEra as a single 'Corporate And Eliminations' line and Disney as revenue "
+    "categories rather than businesses -- so a `source` is required per segment and the build is "
+    "refused without one. A negative corporate or overhead segment is ordinary; carry it, do not "
+    "drop it, or the total overstates the company by the cost being disclosed.\n\n"
 
     "PRECEDENT TRANSACTIONS. build_model with model_type 'precedents' builds a table of multiples "
     "paid in past deals. Read this twice, because it is the one model whose inputs you must not "
@@ -424,7 +442,7 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents")
+_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp")
 
 
 def _build_ratios(session: Session, ticker) -> str:
@@ -563,6 +581,16 @@ def _spec_doc() -> str:
                  "cannot be prepaid, such as senior notes.")
     lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
                  "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
+    lines.append("- merger takes `acquirer` and `target` objects {name, net_income, pretax_income, "
+                 "shares, price} plus assumptions {offer_price, cash_pct, stock_pct, debt_pct, "
+                 "cost_of_debt, interest_on_cash, tax_rate, synergies?, transaction_fee_pct?}. The "
+                 "three consideration shares MUST sum to 1. Do not supply pro-forma EPS or the "
+                 "accretion; both are derived.")
+    lines.append("- sotp takes `segments`: 2 to 12 of {name, metric, value, multiple, source}, "
+                 "plus assumptions {net_debt, shares_outstanding, conglomerate_discount?}. A "
+                 "negative segment (corporate overhead) is normal and is carried as a deduction. "
+                 "`source` is REQUIRED per segment: the terminal cannot read segment financials "
+                 "out of filings reliably, so they are the user's.")
     lines.append("- precedents takes `transactions`: 3 to 15 of {acquirer, target, source, ev, "
                  "date?, revenue?, ebitda?, ebit?, offer_price?, unaffected_price?}, plus optional "
                  "`target_metrics` {revenue, ebitda, ebit, net_debt, shares, unaffected_price} for "

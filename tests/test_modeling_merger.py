@@ -1,0 +1,276 @@
+"""The merger model, whose output is accretion or dilution.
+
+The arithmetic is checked by evaluating the emitted formulas against figures worked by hand, but the
+test that actually proves the model is the **breakeven round-trip**: feed the synergies the sheet says
+are needed for EPS neutrality back in as an input, and pro-forma EPS must land exactly on the
+acquirer's standalone EPS. That closes the loop through the whole model -- consideration mix, new
+shares, interest, foregone interest, tax -- and an error anywhere in it would break the identity.
+
+Also pinned: the three ways of paying are not interchangeable. Cash costs foregone interest, debt
+costs interest, stock costs shares, and a deal accretive on one mix can be dilutive on another.
+"""
+
+import io
+
+import openpyxl
+import pytest
+
+from server import modeling
+from server.modeling import schema
+from tests.test_modeling_formulas import sheet as evaluator
+
+ACQUIRER = {"name": "BigCo", "net_income": 800.0, "pretax_income": 1000.0,
+            "shares": 400.0, "price": 60.0}
+TARGET = {"name": "SmallCo", "net_income": 160.0, "pretax_income": 200.0,
+          "shares": 100.0, "price": 30.0}
+ASSUMPTIONS = {"offer_price": 40.0, "cash_pct": 0.4, "stock_pct": 0.5, "debt_pct": 0.1,
+               "cost_of_debt": 0.06, "interest_on_cash": 0.03, "tax_rate": 0.20,
+               "synergies": 50.0, "transaction_fee_pct": 0.01}
+
+# Worked by hand once, reused below.
+PRICE = ASSUMPTIONS["offer_price"] * TARGET["shares"]        # 4000
+FEES = PRICE * ASSUMPTIONS["transaction_fee_pct"]            # 40
+CASH = PRICE * ASSUMPTIONS["cash_pct"]                       # 1600
+STOCK = PRICE * ASSUMPTIONS["stock_pct"]                     # 2000
+NEW_DEBT = PRICE * ASSUMPTIONS["debt_pct"]                   # 400
+NEW_SHARES = STOCK / ACQUIRER["price"]                       # 33.33
+PF_SHARES = ACQUIRER["shares"] + NEW_SHARES                  # 433.33
+PF_PRETAX = (ACQUIRER["pretax_income"] + TARGET["pretax_income"] + ASSUMPTIONS["synergies"]
+             - NEW_DEBT * ASSUMPTIONS["cost_of_debt"]
+             - CASH * ASSUMPTIONS["interest_on_cash"] - FEES)   # 1138
+PF_NI = PF_PRETAX * (1 - ASSUMPTIONS["tax_rate"])            # 910.4
+SA_EPS = ACQUIRER["net_income"] / ACQUIRER["shares"]         # 2.00
+PF_EPS = PF_NI / PF_SHARES                                   # 2.1009
+
+L_PRICE = "Purchase price for the equity (offer x target shares)"
+L_PREM = "Premium to the target's share price"
+L_CHECK = "Check: consideration less purchase price (must be 0)"
+L_NEWSH = "New shares issued (stock consideration / acquirer price)"
+L_PFSH = "Pro-forma shares outstanding"
+L_PFPRE = "Pro-forma pre-tax income"
+L_PFNI = "Pro-forma net income"
+L_SA_EPS = "Acquirer standalone EPS"
+L_PF_EPS = "Pro-forma EPS"
+L_ACC_PCT = "Accretion / (dilution) %"
+L_BREAKEVEN = "Synergies required to break even"
+
+
+def spec(**over):
+    s = {"model_type": "merger", "company": "BigCo / SmallCo", "units": "USD millions",
+         "acquirer": dict(ACQUIRER), "target": dict(TARGET), "assumptions": dict(ASSUMPTIONS)}
+    s["assumptions"].update(over.pop("assumptions", {}))
+    s.update(over)
+    return s
+
+
+def build(**over):
+    data, summary = modeling.build(spec(**over))
+    return openpyxl.load_workbook(io.BytesIO(data)).active, data, summary
+
+
+def labels(ws):
+    return [c.value for c in ws["A"] if isinstance(c.value, str)]
+
+
+# --- the arithmetic ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("label,expected", [
+    (L_PRICE, PRICE),
+    (L_PREM, ASSUMPTIONS["offer_price"] / TARGET["price"] - 1),
+    ("Transaction fees", FEES),
+    ("  Cash", CASH),
+    ("  Stock", STOCK),
+    ("  New debt", NEW_DEBT),
+    (L_NEWSH, NEW_SHARES),
+    (L_PFSH, PF_SHARES),
+    ("Combined pre-tax income", ACQUIRER["pretax_income"] + TARGET["pretax_income"]),
+    (L_PFPRE, PF_PRETAX),
+    (L_PFNI, PF_NI),
+    (L_SA_EPS, SA_EPS),
+    (L_PF_EPS, PF_EPS),
+    ("Accretion / (dilution) per share", PF_EPS - SA_EPS),
+    (L_ACC_PCT, PF_EPS / SA_EPS - 1),
+])
+def test_each_figure_computes_what_it_should(label, expected):
+    _ws, data, _s = build()
+    assert evaluator(data).at(label) == pytest.approx(expected)
+
+
+def test_the_consideration_adds_up_to_the_purchase_price():
+    _ws, data, _s = build()
+    assert evaluator(data).at(L_CHECK) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_every_derived_figure_is_a_formula():
+    ws, _d, _s = build()
+    for label in (L_PRICE, L_NEWSH, L_PFSH, L_PFPRE, L_PFNI, L_SA_EPS, L_PF_EPS, L_ACC_PCT,
+                  L_BREAKEVEN):
+        row = next(c.row for c in ws["A"] if c.value == label)
+        v = ws.cell(row, 2).value
+        assert isinstance(v, str) and v.startswith("="), f"{label} = {v!r}"
+
+
+def test_the_supplied_figures_are_the_only_literals():
+    ws, _d, _s = build()
+    allowed = set(ACQUIRER.values()) | set(TARGET.values()) | set(ASSUMPTIONS.values())
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                assert c.value in allowed, f"unexplained literal {c.value} at {c.coordinate}"
+
+
+# --- the breakeven round-trip -----------------------------------------------------------
+
+def test_the_breakeven_synergies_actually_break_even():
+    """The strongest check available here. Take the synergies the sheet says are needed for EPS
+    neutrality, feed them back in as the input, and pro-forma EPS must land exactly on standalone
+    EPS. That closes the loop through the consideration mix, the new shares, both interest lines and
+    tax -- an error anywhere in the chain breaks the identity."""
+    _ws, data, _s = build()
+    needed = evaluator(data).at(L_BREAKEVEN)
+
+    _ws2, data2, _s2 = build(assumptions={"synergies": needed})
+    ev = evaluator(data2)
+    assert ev.at(L_PF_EPS) == pytest.approx(ev.at(L_SA_EPS), rel=1e-9)
+    assert ev.at(L_ACC_PCT) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_breakeven_is_negative_when_the_deal_is_already_accretive():
+    """Read plainly: this deal does not need synergies to work, and the sheet should say so rather
+    than reporting a positive requirement that is already met."""
+    _ws, data, _s = build()
+    ev = evaluator(data)
+    assert ev.at(L_ACC_PCT) > 0
+    assert ev.at(L_BREAKEVEN) < 0
+
+
+def test_breakeven_is_positive_when_the_deal_needs_help():
+    """An expensive offer funded with cheap-looking stock: dilutive until synergies arrive."""
+    _ws, data, _s = build(assumptions={"offer_price": 90.0, "synergies": 0.0})
+    ev = evaluator(data)
+    assert ev.at(L_ACC_PCT) < 0, "the setup should be dilutive"
+    assert ev.at(L_BREAKEVEN) > 0
+
+
+def test_the_breakeven_round_trip_holds_for_the_dilutive_case_too():
+    _ws, data, _s = build(assumptions={"offer_price": 90.0, "synergies": 0.0})
+    needed = evaluator(data).at(L_BREAKEVEN)
+    _ws2, data2, _s2 = build(assumptions={"offer_price": 90.0, "synergies": needed})
+    ev = evaluator(data2)
+    assert ev.at(L_PF_EPS) == pytest.approx(ev.at(L_SA_EPS), rel=1e-9)
+
+
+# --- the mix is not interchangeable -----------------------------------------------------
+
+def test_an_all_cash_deal_issues_no_shares():
+    _ws, data, _s = build(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0})
+    ev = evaluator(data)
+    assert ev.at(L_NEWSH) == pytest.approx(0.0)
+    assert ev.at(L_PFSH) == pytest.approx(ACQUIRER["shares"])
+
+
+def test_an_all_cash_deal_still_costs_the_foregone_interest():
+    """Leaving this out makes every cash deal look better than it is: the acquirer gives up the
+    return it was earning on the balance it spent."""
+    _ws, data, _s = build(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0,
+                                       "synergies": 0.0, "transaction_fee_pct": 0.0})
+    ev = evaluator(data)
+    expected = (ACQUIRER["pretax_income"] + TARGET["pretax_income"]
+                - PRICE * ASSUMPTIONS["interest_on_cash"])
+    assert ev.at(L_PFPRE) == pytest.approx(expected)
+
+
+def test_an_all_stock_deal_costs_shares_and_no_interest():
+    _ws, data, _s = build(assumptions={"cash_pct": 0.0, "stock_pct": 1.0, "debt_pct": 0.0,
+                                       "synergies": 0.0, "transaction_fee_pct": 0.0})
+    ev = evaluator(data)
+    assert ev.at(L_NEWSH) == pytest.approx(PRICE / ACQUIRER["price"])
+    # No cash spent and no debt raised, so pre-tax income is simply the two companies combined.
+    assert ev.at(L_PFPRE) == pytest.approx(ACQUIRER["pretax_income"] + TARGET["pretax_income"])
+
+
+def test_the_same_deal_can_be_accretive_on_one_mix_and_dilutive_on_another():
+    """The reason the mix is the spine of the model rather than a detail."""
+    _ws, cash_funded, _s = build(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0,
+                                              "synergies": 0.0})
+    _ws2, stock_funded, _s2 = build(assumptions={"cash_pct": 0.0, "stock_pct": 1.0,
+                                                 "debt_pct": 0.0, "synergies": 0.0})
+    cash_acc = evaluator(cash_funded).at(L_ACC_PCT)
+    stock_acc = evaluator(stock_funded).at(L_ACC_PCT)
+    assert cash_acc != pytest.approx(stock_acc), "the funding mix has to change the answer"
+
+
+def test_a_cheaper_acquirer_share_price_dilutes_more_for_the_same_cheque():
+    """Stock is issued at the acquirer's own price, which is why stock deals favour the
+    higher-rated buyer."""
+    _ws, expensive, _s = build()
+    _ws2, cheap, _s2 = build(acquirer=dict(ACQUIRER, price=30.0))
+    assert evaluator(cheap).at(L_PFSH) > evaluator(expensive).at(L_PFSH)
+    assert evaluator(cheap).at(L_ACC_PCT) < evaluator(expensive).at(L_ACC_PCT)
+
+
+def test_synergies_move_the_answer_the_right_way():
+    _ws, without, _s = build(assumptions={"synergies": 0.0})
+    _ws2, with_syn, _s2 = build(assumptions={"synergies": 200.0})
+    assert evaluator(with_syn).at(L_ACC_PCT) > evaluator(without).at(L_ACC_PCT)
+
+
+# --- optional inputs --------------------------------------------------------------------
+
+def test_no_synergies_and_no_fees_still_builds():
+    s = spec()
+    del s["assumptions"]["synergies"]
+    del s["assumptions"]["transaction_fee_pct"]
+    data, _summary = modeling.build(s)
+    ev = evaluator(data)
+    assert ev.at(L_PFPRE) == pytest.approx(
+        ACQUIRER["pretax_income"] + TARGET["pretax_income"]
+        - NEW_DEBT * ASSUMPTIONS["cost_of_debt"] - CASH * ASSUMPTIONS["interest_on_cash"])
+
+
+def test_the_premium_line_is_omitted_without_a_target_price():
+    ws, _d, _s = build(target={k: v for k, v in TARGET.items() if k != "price"})
+    assert L_PREM not in labels(ws)
+
+
+# --- validation -------------------------------------------------------------------------
+
+def test_a_mix_that_does_not_sum_to_one_is_refused():
+    """A mix summing to 0.9 funds nine tenths of the price and still produces a confident EPS."""
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(spec(assumptions={"cash_pct": 0.4, "stock_pct": 0.4, "debt_pct": 0.1}))
+    problems = " ".join(exc.value.problems)
+    assert "sums to 1" in problems
+    assert "underfunded" in problems, "the refusal should say what goes wrong, not just that it does"
+
+
+def test_a_mix_summing_to_one_by_a_different_split_is_accepted():
+    _m, problems = schema.validate(spec(assumptions={"cash_pct": 0.25, "stock_pct": 0.25,
+                                                     "debt_pct": 0.5}))
+    assert problems == []
+
+
+def test_a_negative_share_of_the_mix_is_refused():
+    _m, problems = schema.validate(spec(assumptions={"cash_pct": 1.2, "stock_pct": -0.2,
+                                                     "debt_pct": 0.0}))
+    assert any("cannot be negative" in p for p in problems)
+
+
+def test_a_missing_party_is_asked_for():
+    s = spec()
+    del s["target"]
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(s)
+    assert any("target" in p for p in exc.value.problems)
+
+
+def test_a_party_without_earnings_is_refused():
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(spec(target={k: v for k, v in TARGET.items() if k != "net_income"}))
+    assert any("net_income" in p and "no EPS to compare" in p for p in exc.value.problems)
+
+
+def test_the_acquirer_needs_a_share_price_to_issue_stock_at():
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(spec(acquirer={k: v for k, v in ACQUIRER.items() if k != "price"}))
+    assert any("acquirer's share price" in p for p in exc.value.problems)

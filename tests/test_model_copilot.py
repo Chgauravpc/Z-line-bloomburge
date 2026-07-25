@@ -376,3 +376,38 @@ def test_the_prompt_forbids_supplying_transactions_from_memory():
     assert "THE TERMINAL HAS NO DEAL DATA" in p
     assert "Do NOT list deals from memory" in p
     assert "invented history" in p
+
+
+def test_merger_is_advertised_with_its_mix_constraint():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "merger" in desc
+    assert "MUST sum to 1" in desc
+    assert "both are derived" in desc, "the model must not supply pro-forma EPS or the accretion"
+
+
+def test_the_prompt_makes_the_copilot_ask_how_a_deal_is_funded():
+    """A deal can be accretive on one mix and dilutive on another, so assuming all cash is not a
+    harmless default."""
+    p = model_copilot.SYSTEM_PROMPT
+    assert "accretive on one mix and dilutive on another" in p
+    assert "ask rather than assuming all cash" in p
+    assert "breakeven synergies" in p
+
+
+def test_sotp_is_advertised_with_its_sourcing_and_negative_segment_rules():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "sotp" in desc
+    assert "REQUIRED per segment" in desc
+    assert "negative segment" in desc
+
+
+def test_the_prompt_records_why_segments_are_not_auto_sourced():
+    """The measurement behind the decision, where the copilot will see it: without the reason, a
+    future change could quietly wire the unreliable scraper back in."""
+    p = model_copilot.SYSTEM_PROMPT
+    assert "segment reader is unreliable" in p
+    assert "Corporate And Eliminations" in p

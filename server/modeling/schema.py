@@ -354,10 +354,74 @@ PRECEDENTS = ModelType(
           "over the deals given; a metric a deal does not disclose reads n/m."),
 )
 
+# Merger model, whose output is accretion/dilution: does the deal raise or lower the acquirer's EPS?
+#
+# The consideration mix is the spine. Cash costs foregone interest, debt costs real interest, and
+# stock costs shares -- three different ways to pay, each diluting a different thing, and the whole
+# point of the model is that they are not interchangeable. The mix must sum to 1, and there is a
+# check row on the sheet proving it: a mix summing to 0.9 would quietly fund only nine tenths of the
+# purchase price and still produce a confident EPS number.
+MERGER = ModelType(
+    key="merger",
+    title="Merger Model",
+    sheet="Merger",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("offer_price", "Offer price per target share", "money"),
+        Assumption("cash_pct", "Consideration funded with cash", "pct"),
+        Assumption("stock_pct", "Consideration funded with stock", "pct"),
+        Assumption("debt_pct", "Consideration funded with new debt", "pct"),
+        Assumption("cost_of_debt", "Interest rate on new debt", "pct"),
+        Assumption("interest_on_cash", "Interest foregone on cash used", "pct"),
+        Assumption("tax_rate", "Effective tax rate", "pct"),
+        Assumption("synergies", "Pre-tax annual synergies", "money", optional=True),
+        Assumption("transaction_fee_pct", "Transaction fees (% of purchase price)", "pct",
+                   optional=True),
+    ),
+    note=("Pro-forma EPS against the acquirer standalone, so the answer is accretion or dilution "
+          "rather than a bare number. Cash costs foregone interest, new debt costs interest, and "
+          "stock costs shares -- the three are not interchangeable, and the sheet also solves for "
+          "the synergies that would make the deal EPS-neutral."),
+)
+
+# Sum of the parts: value each business separately and add them up. The case for it is that a
+# conglomerate's segments deserve different multiples -- a regulated utility and a merchant
+# renewables arm are not the same asset and the market does not price them as one.
+#
+# Segment figures are SUPPLIED, not sourced, and that is a deliberate call rather than a gap left
+# for later. The terminal's segment scraper reads a filing's R-file tables, and measured across ten
+# large filers it returned clean segments for one: NextEra came back as a single "Corporate And
+# Eliminations" line, Disney as revenue categories (theme park admissions, merchandise licensing)
+# rather than business segments, Caterpillar as a table header, and five returned nothing at all.
+# It also captures no segment profit. Feeding that into a model whose entire output is per-segment
+# value would produce a wrong valuation wearing the appearance of a sourced one -- so the segments
+# come from the user, each with the source they name.
+SOTP = ModelType(
+    key="sotp",
+    title="Sum of the Parts",
+    sheet="SOTP",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("net_debt", "Net debt", "money"),
+        Assumption("shares_outstanding", "Shares outstanding", "num"),
+        Assumption("conglomerate_discount", "Conglomerate discount", "pct", optional=True),
+    ),
+    note=("Each business valued on its own metric and multiple, then summed. SEGMENT FIGURES ARE AS "
+          "SUPPLIED -- the terminal cannot reliably read segment financials out of filings, so each "
+          "segment names where its figures came from. A negative corporate or overhead segment is "
+          "ordinary and is carried through as a deduction rather than dropped."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS)
+                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP)
 }
+
+MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
+
+# The two parties' standalone figures. Both sides need earnings and a share count, or there is no
+# EPS to compare.
+MERGER_PARTY_FIELDS = ("name", "net_income", "shares", "price", "pretax_income")
 
 # A precedent set is a judgement like a peer set: two deals is not a data set, and twenty stops
 # being comparable to anything.
@@ -519,6 +583,94 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_sotp(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each segment needs a name, a metric value, a multiple, and a source.
+
+    A negative value is allowed and not a mistake: a corporate or overhead segment with negative
+    EBITDA is ordinary in a sum-of-the-parts, and refusing it would push the user into dropping the
+    line entirely -- which would overstate the total by exactly the cost they were trying to show.
+    A negative MULTIPLE is refused, because that is not a thing.
+    """
+    model = MODEL_TYPES["sotp"]
+    problems: list[str] = []
+    segments = spec.get("segments")
+    if not isinstance(segments, list) or not segments:
+        return model, ["segments (a list of {name, metric, value, multiple, source})"]
+    if not (MIN_SEGMENTS <= len(segments) <= MAX_SEGMENTS):
+        problems.append(f"between {MIN_SEGMENTS} and {MAX_SEGMENTS} segments (got "
+                        f"{len(segments)}) -- one part is not a sum of parts")
+    seen: set[str] = set()
+    for i, s in enumerate(segments):
+        if not isinstance(s, dict):
+            problems.append(f"segment {i} must be an object")
+            continue
+        name = str(s.get("name") or "").strip()
+        if not name:
+            problems.append(f"a name for segment {i}")
+        elif name in seen:
+            problems.append(f"'{name}' appears twice -- each segment once")
+        else:
+            seen.add(name)
+        who = name or f"segment {i}"
+        for key in ("value", "multiple"):
+            v = s.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                problems.append(f"'{key}' for {who}")
+        mult = s.get("multiple")
+        if isinstance(mult, (int, float)) and not isinstance(mult, bool) and mult < 0:
+            problems.append(f"a non-negative multiple for {who}")
+        if not str(s.get("source") or "").strip():
+            problems.append(
+                f"a source for {who} -- where the segment figures came from (a 10-K segment "
+                f"footnote, the user's own model, an analyst note). The terminal cannot read "
+                f"segment financials out of filings reliably, so they must not be invented")
+    return model, problems
+
+
+def _validate_merger(spec: dict) -> tuple[ModelType, list[str]]:
+    """Both parties' earnings and share counts, and a consideration mix that sums to 1.
+
+    The mix check is the one worth being strict about. A mix summing to 0.9 funds nine tenths of the
+    purchase price and still produces a confident EPS figure, with nothing on the face of the model
+    to say the deal was underfunded. Refusing it is cheaper than a check row nobody reads.
+    """
+    model = MODEL_TYPES["merger"]
+    problems: list[str] = []
+    for side in ("acquirer", "target"):
+        party = spec.get(side)
+        if not isinstance(party, dict):
+            problems.append(f"{side} (its name, net income, shares, price and pre-tax income)")
+            continue
+        if not str(party.get("name") or "").strip():
+            problems.append(f"a name for the {side}")
+        for key in ("net_income", "shares", "pretax_income"):
+            v = party.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                problems.append(f"'{key}' for the {side} -- without it there is no EPS to compare")
+        if not isinstance(party.get("shares"), (int, float)) or not party.get("shares"):
+            continue
+    # The acquirer's share price is what stock consideration is issued at; the target's is only
+    # context. So it is required on one side and not the other.
+    acq = spec.get("acquirer")
+    if isinstance(acq, dict) and not isinstance(acq.get("price"), (int, float)):
+        problems.append("the acquirer's share price -- stock consideration is issued at it")
+
+    assumptions = spec.get("assumptions") or {}
+    mix = [assumptions.get(k) for k in ("cash_pct", "stock_pct", "debt_pct")]
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in mix):
+        total = sum(mix)
+        if abs(total - 1.0) > 1e-9:
+            problems.append(
+                f"a consideration mix that sums to 1 -- cash {mix[0]}, stock {mix[1]} and debt "
+                f"{mix[2]} sum to {round(total, 6)}. A mix that does not add up funds part of the "
+                f"purchase price and still produces an EPS figure, with nothing on the model to "
+                f"say the deal was underfunded")
+        for key, v in zip(("cash_pct", "stock_pct", "debt_pct"), mix):
+            if v < 0:
+                problems.append(f"'{key}' cannot be negative")
+    return model, problems
+
+
 def _validate_precedents(spec: dict) -> tuple[ModelType, list[str]]:
     """Each deal needs the two parties, an enterprise value, and -- non-negotiably -- a source.
 
@@ -662,6 +814,10 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         return _validate_ratios(spec)
     if model.key == "precedents":
         return _validate_precedents(spec)
+    if model.key == "merger":
+        return _validate_merger(spec)
+    if model.key == "sotp":
+        return _validate_sotp(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.

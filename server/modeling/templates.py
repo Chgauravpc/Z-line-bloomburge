@@ -15,7 +15,8 @@ from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
-    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER, TOTAL_FONT,
+    ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
+    TOTAL_FONT,
 )
 
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
@@ -1324,6 +1325,254 @@ def _precedent_implied(ws, tm: dict, median_row: int, r: int, target: str) -> in
     return r
 
 
+# --- merger / accretion-dilution --------------------------------------------------------
+
+def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
+    """Pro-forma EPS against the acquirer standalone: is the deal accretive or dilutive?
+
+    The consideration mix is the spine of it. Cash costs foregone interest, new debt costs real
+    interest, and stock costs shares -- three different ways to pay, each diluting something
+    different, which is exactly why a deal can be accretive on one mix and dilutive on another. The
+    sheet proves the mix sums to 1 rather than assuming it.
+
+    It also solves for the synergies that would make the deal EPS-neutral. That number is usually
+    more informative than the accretion itself: "this needs 180m of synergies to break even" is a
+    claim someone can test against the business, where "3.4% accretive" invites agreement.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    ws = sheet.ws
+    a = sheet.assumption
+    b = col(FIRST_DATA_COL)
+    acq = spec.get("acquirer") or {}
+    tgt = spec.get("target") or {}
+
+    def party_block(title: str, party: dict) -> dict:
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, f"{title}: {party.get('name') or ''}").font = SECTION_FONT
+        sheet.cursor += 1
+        rows = {}
+        for key, label, fmt in (("net_income", "  Net income", MONEY),
+                                ("pretax_income", "  Pre-tax income", MONEY),
+                                ("shares", "  Shares outstanding", FMT["num"]),
+                                ("price", "  Share price", "#,##0.00")):
+            if _is_num(party.get(key)):
+                r = sheet.label_row(label)
+                ws.cell(r, FIRST_DATA_COL, party[key]).number_format = fmt
+                rows[key] = r
+        return rows
+
+    ar = party_block("ACQUIRER", acq)
+    tr = party_block("TARGET", tgt)
+
+    # --- the offer ---------------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "THE OFFER").font = SECTION_FONT
+    sheet.cursor += 1
+    r_price = _kv(sheet, "Purchase price for the equity (offer x target shares)",
+                  f"={a('offer_price')}*{b}{tr['shares']}", bold=True)
+    r_prem = None
+    if "price" in tr:
+        r_prem = _kv(sheet, "Premium to the target's share price",
+                     f"={a('offer_price')}/{b}{tr['price']}-1", fmt=FMT["pct"])
+    r_fees = _kv(sheet, "Transaction fees",
+                 f"={b}{r_price}*{a('transaction_fee_pct')}"
+                 if _is_num((spec.get('assumptions') or {}).get('transaction_fee_pct')) else "=0")
+
+    # --- how it is paid for ------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "CONSIDERATION").font = SECTION_FONT
+    sheet.cursor += 1
+    r_cash = _kv(sheet, "  Cash", f"={b}{r_price}*{a('cash_pct')}")
+    r_stock = _kv(sheet, "  Stock", f"={b}{r_price}*{a('stock_pct')}")
+    r_newdebt = _kv(sheet, "  New debt", f"={b}{r_price}*{a('debt_pct')}")
+    _kv(sheet, "Check: consideration less purchase price (must be 0)",
+        f"={b}{r_cash}+{b}{r_stock}+{b}{r_newdebt}-{b}{r_price}")
+    # Stock is issued at the acquirer's own price, so a higher-rated acquirer dilutes itself less
+    # for the same cheque -- the reason stock deals favour the more expensive buyer.
+    r_newsh = _kv(sheet, "New shares issued (stock consideration / acquirer price)",
+                  f"={b}{r_stock}/{b}{ar['price']}", fmt=FMT["num"])
+    r_pfsh = _kv(sheet, "Pro-forma shares outstanding",
+                 f"={b}{ar['shares']}+{b}{r_newsh}", bold=True, fmt=FMT["num"])
+
+    # --- pro-forma earnings ------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
+    sheet.cursor += 1
+    r_combined = _kv(sheet, "Combined pre-tax income",
+                     f"={b}{ar['pretax_income']}+{b}{tr['pretax_income']}")
+    r_syn = _kv(sheet, "Plus: pre-tax synergies", f"={a('synergies')}"
+                if _is_num((spec.get('assumptions') or {}).get('synergies')) else "=0")
+    r_int = _kv(sheet, "Less: interest on new debt",
+                f"=-{b}{r_newdebt}*{a('cost_of_debt')}")
+    # The cost of paying cash. Easy to leave out, and leaving it out makes every cash deal look
+    # better than it is -- the acquirer gives up the return it was earning on that balance.
+    r_foregone = _kv(sheet, "Less: interest foregone on cash used",
+                     f"=-{b}{r_cash}*{a('interest_on_cash')}")
+    r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
+    r_pfpre = _kv(sheet, "Pro-forma pre-tax income",
+                  f"={b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}")
+    r_pfni = _kv(sheet, "Pro-forma net income",
+                 f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
+
+    # --- the answer --------------------------------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "ACCRETION / (DILUTION)").font = SECTION_FONT
+    sheet.cursor += 1
+    r_sa_eps = _kv(sheet, "Acquirer standalone EPS",
+                   f"={b}{ar['net_income']}/{b}{ar['shares']}", fmt="#,##0.00")
+    r_pf_eps = _kv(sheet, "Pro-forma EPS", f"={b}{r_pfni}/{b}{r_pfsh}", bold=True,
+                   fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) per share", f"={b}{r_pf_eps}-{b}{r_sa_eps}",
+        fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) %", f"={b}{r_pf_eps}/{b}{r_sa_eps}-1", bold=True,
+        fmt=FMT["pct"])
+
+    # --- what it would take to break even ----------------------------------------------
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "BREAKEVEN").font = SECTION_FONT
+    sheet.cursor += 1
+    # Solve pro-forma EPS = standalone EPS for the synergies. Rearranged so every term on the right
+    # is a cell already on the sheet: required pre-tax income, less what the deal already produces.
+    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality "
+                       "(standalone EPS x pro-forma shares / (1 - tax rate))",
+                f"={b}{r_sa_eps}*{b}{r_pfsh}/(1-{a('tax_rate')})")
+    _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
+        if _is_num((spec.get('assumptions') or {}).get('synergies'))
+        else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+
+    _ = r_prem  # laid out for the reader; nothing downstream needs it
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
+# --- sum of the parts ---------------------------------------------------------------------
+
+_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT, _SOTP_SRC = range(1, 8)
+_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Enterprise value",
+                 "% of total", "Source"]
+
+
+def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
+    """Each business valued on its own metric and multiple, then summed.
+
+    Two things this gets right that a naive version does not:
+
+    A **negative segment is carried, not dropped.** Corporate overhead with negative EBITDA is
+    ordinary in a sum-of-the-parts, and it reduces the total. Dropping it -- or refusing it in
+    validation and pushing the user to omit the line -- would overstate the company by exactly the
+    cost they were trying to disclose.
+
+    The **share of total is computed against the sum**, so a reader can see which business is
+    actually carrying the valuation. A sum-of-the-parts where one segment is 80% of the value is a
+    different argument from one where four segments each contribute a quarter, and the table should
+    make that visible rather than leaving it to be worked out.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    segments = spec.get("segments") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _SOTP_NAME, f"{company} -- {model.title}").font = TITLE_FONT
+    if units:
+        ws.cell(2, _SOTP_NAME, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, _SOTP_NAME, model.note).font = SUB_FONT
+
+    # The assumptions sit above the table so the per-share bridge can reference them absolutely.
+    sheet_rows = {}
+    r = 5
+    ws.cell(r, _SOTP_NAME, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _SOTP_NAME).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    r += 1
+    assumptions = spec.get("assumptions") or {}
+    for key, label, fmt in (("net_debt", "Net debt", MONEY),
+                            ("shares_outstanding", "Shares outstanding", FMT["num"]),
+                            ("conglomerate_discount", "Conglomerate discount", FMT["pct"])):
+        if _is_num(assumptions.get(key)):
+            ws.cell(r, _SOTP_NAME, label)
+            cell = ws.cell(r, 2, assumptions[key])
+            cell.number_format = fmt
+            cell.fill = ASSUM_FILL
+            sheet_rows[key] = r
+            r += 1
+
+    head = r + 1
+    for i, h in enumerate(_SOTP_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(
+            horizontal="left" if i in (_SOTP_NAME, _SOTP_METRIC, _SOTP_SRC) else "right")
+
+    first = head + 1
+    for i, s in enumerate(segments):
+        rr = first + i
+        ws.cell(rr, _SOTP_NAME, str(s.get("name") or ""))
+        ws.cell(rr, _SOTP_METRIC, str(s.get("metric") or "EBITDA"))
+        ws.cell(rr, _SOTP_VALUE, s.get("value")).number_format = MONEY
+        ws.cell(rr, _SOTP_MULT, s.get("multiple")).number_format = FMT["x"]
+        ws.cell(rr, _SOTP_EV,
+                f"={col(_SOTP_VALUE)}{rr}*{col(_SOTP_MULT)}{rr}").number_format = MONEY
+        ws.cell(rr, _SOTP_SRC, str(s.get("source") or ""))
+    last = first + len(segments) - 1
+
+    r = last + 1
+    ws.cell(r, _SOTP_NAME, "Total enterprise value").font = TOTAL_FONT
+    total_ev = r
+    cell = ws.cell(r, _SOTP_EV, f"=SUM({col(_SOTP_EV)}{first}:{col(_SOTP_EV)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    # Written after the total exists, since each share is measured against it.
+    for i in range(len(segments)):
+        rr = first + i
+        pct = ws.cell(rr, _SOTP_PCT,
+                      f"={col(_SOTP_EV)}{rr}/{col(_SOTP_EV)}{total_ev}")
+        pct.number_format = FMT["pct"]
+
+    b = col(2)
+    r += 2
+    ws.cell(r, _SOTP_NAME, "TO EQUITY").font = SECTION_FONT
+    r += 1
+    prior = f"{col(_SOTP_EV)}{total_ev}"
+    if "conglomerate_discount" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount")
+        ws.cell(r, 2, f"=-{prior}*{b}{sheet_rows['conglomerate_discount']}"
+                ).number_format = MONEY
+        disc_row = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Enterprise value after discount").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={prior}+{b}{disc_row}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        prior = f"{b}{r}"
+        r += 1
+
+    eq_row = None
+    if "net_debt" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: net debt -> equity value").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={prior}-{b}{sheet_rows['net_debt']}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        eq_row = r
+        r += 1
+    if eq_row and "shares_outstanding" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Implied value per share").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={b}{eq_row}/{b}{sheet_rows['shares_outstanding']}")
+        cell.number_format, cell.font = "#,##0.00", TOTAL_FONT
+        r += 1
+
+    ws.cell(r + 1, _SOTP_NAME,
+            "Segment figures above are AS SUPPLIED. The terminal cannot read segment financials "
+            "out of filings reliably, so each segment states its source.").font = SUB_FONT
+    ws.cell(r + 2, _SOTP_NAME, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _SOTP_NAME, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    for i, width in ((_SOTP_NAME, 34), (_SOTP_METRIC, 14), (_SOTP_SRC, 34)):
+        ws.column_dimensions[col(i)].width = width
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -1335,4 +1584,6 @@ BUILDERS = {
     "ratios": build_ratios,
     "lbo": build_lbo,
     "precedents": build_precedents,
+    "merger": build_merger,
+    "sotp": build_sotp,
 }

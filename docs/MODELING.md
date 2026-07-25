@@ -3,9 +3,9 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds six things:** an IB comparable-company analysis (comps), a DCF valuation, a
-tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, and a
-precedent-transactions analysis. General market/finance questions are out of scope here and are
+**The agent builds eight things:** an IB comparable-company analysis (comps), a DCF valuation, a
+tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
+precedent-transactions analysis, a merger model, and a sum-of-the-parts. General market/finance questions are out of scope here and are
 redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list is widened one entry at a time as each model type is finished and tested
@@ -137,6 +137,8 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
 | `lbo` | `revenue*` | Sources and uses, projection, debt sweep, exit, MOIC and IRR — see §3d |
 | `precedents` | — (transaction list) | Multiples paid in past deals, plus the control premium — see §3f |
+| `merger` | — (two parties) | Pro-forma EPS, accretion/dilution and breakeven synergies — see §3g |
+| `sotp` | — (segment list) | Each business valued on its own multiple, then summed — see §3h |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -361,6 +363,73 @@ A deal that discloses less shows `n/m` on the metrics it cannot support and keep
 target has no share prices, so it has no premium, but its revenue and EBITDA multiples still count —
 and the statistics step over the `n/m` cells rather than treating them as zero.
 
+### 3g. Merger model (accretion / dilution)
+
+Pro-forma EPS against the acquirer standalone, so the answer is *accretion or dilution* rather than a
+bare number. Both sides supply net income, pre-tax income, shares and price; the deal supplies an
+offer price and a funding mix.
+
+**The consideration mix is the spine, not a detail.** Cash costs foregone interest, new debt costs
+real interest, and stock costs shares — three different ways to pay, each diluting something
+different, which is exactly why the same deal can be accretive funded one way and dilutive funded
+another. The three shares must sum to 1 and the build is refused otherwise: a mix summing to 0.9
+funds nine tenths of the purchase price and still produces a confident EPS figure, with nothing on
+the face of the model to say the deal was underfunded.
+
+Two lines that are easy to leave out and change the answer when you do:
+
+- **Interest foregone on cash used.** Omit it and every cash deal looks better than it is — the
+  acquirer gives up the return it was earning on the balance it spent.
+- **Stock issued at the acquirer's own price.** A higher-rated buyer dilutes itself less for the same
+  cheque, which is the mechanical reason stock deals favour the expensive acquirer.
+
+The sheet also **solves for the synergies that would make the deal EPS-neutral**, and that number is
+usually more useful than the accretion itself: *"this needs 180m of synergies to break even"* is a
+claim someone can test against the business, where *"3.4% accretive"* invites agreement. A negative
+requirement means the deal works without synergies at all.
+
+That breakeven is also the model's own strongest test: feeding it back in as the synergies input must
+land pro-forma EPS exactly on standalone EPS. The identity runs through the mix, the new shares, both
+interest lines and tax, so an error anywhere in the chain breaks it.
+
+### 3h. Sum of the parts
+
+Each business valued on its own metric and multiple, then summed, less a conglomerate discount if
+one applies, less net debt, to a value per share. Segments also show their **share of total**, so a
+reader can see which business is carrying the valuation — a SOTP where one segment is 80% of the
+value is a different argument from four equal quarters.
+
+**A negative segment is carried, not dropped.** Corporate overhead with negative EBITDA is ordinary
+here, and it reduces the total. Validation deliberately accepts a negative *value* while refusing a
+negative *multiple*: refusing the value would push the user into deleting the line, which overstates
+the company by exactly the cost they were trying to disclose.
+
+#### Why segments are supplied rather than sourced
+
+`sec_client.fetch_segments` exists, and it is **not good enough to build a valuation on**. Measured
+across ten large filers while building this model:
+
+| Filer | Result |
+| --- | --- |
+| HON | 5 real segments (with a "Corporate and All Other" line) |
+| GE | real segments, plus a table header and an eliminations row |
+| NEE | a single **"Corporate And Eliminations"** line — none of the actual businesses |
+| DIS | 13 **revenue categories** ("Theme park admissions"), not business segments |
+| CAT | one row, and it was a table header |
+| MMM, JNJ, XOM, KO, PG | nothing at all |
+
+One clean result in ten, and **no segment profit anywhere**. Two structural causes, both ours rather
+than the filings': `_segment_report_url` scores "disaggregat" highest, which favours
+revenue-disaggregation tables — those split revenue by product or geography, not by segment — and
+`_parse_segment_table` takes the first revenue-ish row after a segment name, so it never reaches an
+operating-income line.
+
+So SOTP takes its segments from the user, each naming its source, exactly as precedent transactions
+do. Feeding a mostly-wrong source into a model whose entire output is per-segment value would
+produce a wrong valuation wearing the appearance of a sourced one — which is the specific failure
+this engine exists to prevent. Fixing the report selection and the row parsing is worthwhile and is
+its own piece of work, recorded on `fetch_segments` and in issue #37.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -477,11 +546,10 @@ AI console.
 
 ## 10. Not built (deliberately)
 
-**M&A.** `templates.build_ma` — purchase price, financing mix, EPS accretion/dilution — is a
-follow-on on the same engine and the same `build_model` contract. It reuses §3b's debt block for
-acquisition financing, and it is tracked as a phase of issue #37 rather than started here.
-
-*(The LBO used to be listed here. It exists now — see §3d.)*
+*(LBO and M&A were both listed here. Both exist now — see §3d and §3g. What the merger model does
+**not** yet do is produce pro-forma combined statements or a purchase-price allocation with
+goodwill and asset write-ups; it answers the EPS question, which is the one a deal is usually
+judged on first. Those remain follow-ons in issue #37.)*
 
 **Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
 model type does not collect. Forecast a balance sheet through `three_statement`, where the
