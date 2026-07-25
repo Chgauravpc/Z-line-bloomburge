@@ -353,6 +353,15 @@ def test_unknown_role_is_rejected():
     assert any("role" in p for p in exc.value.problems)
 
 
+# A figure that one model computes is, in another, sometimes a genuine input. credit_capacity is
+# point-in-time: it has no statements to compute EBIT FROM, and EBIT is a covenant-defined term the
+# user reads off their credit agreement, so taking it as an input is the honest construction --
+# deriving it would force a D&A field that the agreement may not use. Anything added to this set
+# needs the same argument: the model must have no way to derive the figure itself, which the
+# per-model assertion below enforces unconditionally.
+_INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER = {("credit_capacity", "ebit")}
+
+
 def test_spec_has_no_field_for_a_derived_figure():
     """The structural half of the no-fabrication guarantee: a caller cannot name a subtotal
     or a valuation output anywhere in a spec, so there is no field to smuggle one through."""
@@ -360,11 +369,40 @@ def test_spec_has_no_field_for_a_derived_figure():
     for model in schema.MODEL_TYPES.values():
         derived_keys |= {d.key for d in model.derived}
     assert derived_keys
-    for model in schema.MODEL_TYPES.values():
+    for key, model in schema.MODEL_TYPES.items():
         section_keys = {s.key for s in model.sections}
         assumption_keys = {a.key for a in model.assumptions}
+        own_derived = {d.key for d in model.derived}
+
+        # No exceptions: a model may never accept as input something it computes itself.
+        assert not (section_keys & own_derived)
+        assert not (assumption_keys & own_derived)
+
+        allowed = {k for m, k in _INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER if m == key}
         assert not (section_keys & derived_keys)
-        assert not (assumption_keys & derived_keys)
+        assert not (assumption_keys & derived_keys) - allowed
+
+
+def test_every_cross_model_input_exception_is_still_needed():
+    """Stops the exception set outliving its reason -- if a key stops colliding, or the model
+    stops taking it, the entry has to go rather than quietly widening the guarantee."""
+    derived_keys = set()
+    for model in schema.MODEL_TYPES.values():
+        derived_keys |= {d.key for d in model.derived}
+    for model_key, field in _INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER:
+        model = schema.MODEL_TYPES[model_key]
+        assert field in {a.key for a in model.assumptions} | {s.key for s in model.sections}
+        assert field in derived_keys
+
+
+def test_a_declared_section_is_one_the_validator_actually_reads():
+    """Model types whose rows arrive as a top-level list must declare no sections. A phantom
+    section is dead -- validate() dispatches to their bespoke validator before the generic section
+    path runs -- and it actively misleads: it reads as an instruction to send sections.<key>, which
+    validation then rejects with a message about a different field entirely."""
+    for key in ("comps", "precedents", "merger", "sotp", "variance", "credit_capacity"):
+        assert not schema.MODEL_TYPES[key].sections, (
+            f"{key} takes its rows top-level, so a declared section can never be validated")
 
 
 def test_filename_is_derived_from_the_company():

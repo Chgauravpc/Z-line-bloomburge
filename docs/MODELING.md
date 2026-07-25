@@ -3,10 +3,12 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds eight things:** an IB comparable-company analysis (comps), a DCF valuation, a
+**The agent builds eleven things:** an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
-precedent-transactions analysis, a merger model, and a sum-of-the-parts. General market/finance questions are out of scope here and are
-redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
+precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
+covenant-headroom analysis, a 13-week cash flow, and a budget variance. General market/finance
+questions are out of scope here and are redirected to the terminal AI console (⌘/Ctrl-J), which
+has the live-data tools.
 
 The advertised list is widened one entry at a time as each model type is finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -430,6 +432,69 @@ produce a wrong valuation wearing the appearance of a sourced one — which is t
 this engine exists to prevent. Fixing the report selection and the row parsing is worthwhile and is
 its own piece of work, recorded on `fetch_segments` and in issue #37.
 
+### 3i. Debt capacity and covenant headroom
+
+How much more could this company borrow before it trips a covenant? Two tests, run side by side:
+
+```
+leverage capacity  = max leverage x EBITDA - net debt
+coverage capacity  = (EBIT / min coverage - existing interest) / rate on new debt
+headroom           = MIN(the two)
+```
+
+**The model reports the tighter test, and names it.** Quoting the friendlier number is the whole
+failure mode this model exists to prevent, so the binding covenant is its own labelled row
+(`=IF(leverage capacity < coverage capacity, "leverage", "interest coverage")`) rather than something
+the reader is left to infer by comparing two figures. It is also the actionable half of the answer:
+leverage-bound means grow EBITDA or pay down debt, coverage-bound means refinance the rate.
+
+Worked, from the tests: EBITDA 1,000, EBIT 700, debt 2,500, cash 200, interest 150, new-money rate
+7%, covenants 4.0x and 3.0x. Net debt 2,300 → 2.30x levered, 4.67x covered. Leverage capacity 1,700;
+coverage capacity 1,190. Headroom **1,190**, binding covenant **interest coverage** — the company
+looks comfortable on leverage and is in fact constrained by what it can afford to service.
+
+This is the only model type that is **point-in-time**: it has no sections, so it takes no periods.
+Validation is conditional on `model.sections` for exactly this reason — a model with nothing to
+spread across columns should not be made to invent a period label.
+
+### 3j. 13-week cash flow
+
+Weekly receipts and disbursements rolled forward from an opening balance. The first model whose
+periods are weeks rather than quarters or years, which is why `MODELING_MAX_PERIODS` moved from 12
+to 16 (13 weeks plus a little room; the cap now lives in `config` alone, where the schema used to
+carry a second hardcoded copy that could drift from the one `uploads.py` reads).
+
+**The deliverable is the low point, not the closing balance.** A company can finish the quarter
+comfortably and still miss payroll in week nine, so the summary block reports the lowest weekly
+closing balance, the largest shortfall against the minimum, the number of weeks below it, and — if a
+revolver capacity is given — what is left undrawn at the trough. The shortfall row is
+`=MAX(0, -(closing - minimum))` per week so a comfortable week reads zero rather than a negative
+"surplus" that would net against a real shortage elsewhere. Weeks below minimum is a `COUNTIF` over
+that row.
+
+One naming point worth recording, because a test caught it rather than a review: the weekly opening
+row was originally "Opening cash", which is also the label of the `opening_cash` assumption. Two
+rows with one name in a workbook someone has to audit is the problem the DCF's bridge rows already
+avoid, so it is now **"Cash at the start of the week"**, with a regression test pinning it.
+
+### 3k. Budget variance
+
+Actual against budget, line by line, with variance and variance-% as formulas. The percentage guards
+its denominator (`=IF(budget=0, "n/m", variance/ABS(budget))`) and uses `ABS` so a negative budget
+does not flip the sign of the percentage.
+
+**`is_cost` is the whole model.** On a revenue line, over budget is good; on a payroll line, over
+budget is bad. So the favourable/unfavourable flag inverts its test on cost rows:
+
+```
+revenue line:  =IF(variance >= 0, "favourable", "unfavourable")
+cost line:     =IF(variance <= 0, "favourable", "unfavourable")
+```
+
+`is_cost` is optional in the schema and defaults to false, which is the right default for a bare
+list of lines — but the agent is told, in the system prompt and again in the spec doc, to set it on
+every expense row. Without it a department that overspent by 20% reads as favourable.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -505,7 +570,8 @@ the handler so an oversize body cannot allocate before the size check runs).
 All in `server/config.py`, prefixed `MODELING_`. `MODELING_ENABLED` gates the router and the
 tools the same way `SEC_ENABLED` and `FERC_ENABLED` gate theirs. Notable values:
 `MODELING_UPLOAD_MAX_BYTES` (2MB), `MODELING_UPLOAD_EXTS` (`.xlsx`, `.csv` — no PDF),
-`MODELING_MAX_PERIODS` (12), `MODELING_MAX_FORECAST_PERIODS` (10),
+`MODELING_MAX_PERIODS` (16 — raised from 12 for the 13-week cash flow; `schema.py` reads it from
+config rather than keeping its own copy), `MODELING_MAX_FORECAST_PERIODS` (10),
 `MODELING_WORKBOOK_TTL_SEC` (30 min), `MODELING_UPLOAD_TTL_SEC` (1 hour).
 
 No new secret. The LLM key is still `OPENROUTER_API_KEY`, read at call time by

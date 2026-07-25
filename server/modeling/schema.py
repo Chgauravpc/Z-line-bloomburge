@@ -20,6 +20,8 @@ driving the copilot to smuggle a computed-looking number into a cell.
 
 from dataclasses import dataclass, field
 
+from server import config
+
 # Accounting roles a row may claim. The LABEL stays the caller's ("Cash and cash
 # equivalents", "Cash & ST investments", whatever the company calls it); the role is how the
 # engine knows which relationship to enforce on it when linking statements together.
@@ -412,9 +414,75 @@ SOTP = ModelType(
           "ordinary and is carried through as a deduction rather than dropped."),
 )
 
+# Covenant headroom: how much more a company could borrow before it trips its own agreements.
+#
+# The answer is the TIGHTER of the tests, not an average of them, and not whichever the analyst
+# happened to run. A company with room on leverage but none on coverage can borrow nothing, and a
+# model that reported the leverage answer alone would be confidently wrong in the direction that
+# gets people into trouble.
+CREDIT_CAPACITY = ModelType(
+    key="credit_capacity",
+    title="Debt Capacity and Covenant Headroom",
+    sheet="Credit",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("ebitda", "EBITDA", "money"),
+        Assumption("ebit", "EBIT", "money"),
+        Assumption("existing_debt", "Existing debt", "money"),
+        Assumption("existing_interest", "Existing interest expense", "money"),
+        Assumption("cash", "Cash", "money"),
+        Assumption("marginal_rate", "Interest rate on incremental debt", "pct"),
+        Assumption("max_leverage", "Covenant: maximum net debt / EBITDA", "x"),
+        Assumption("min_coverage", "Covenant: minimum EBIT / interest", "x"),
+    ),
+    note=("Capacity under each covenant, and the binding one. Headroom is the TIGHTER of the tests "
+          "-- room on leverage means nothing if coverage is already at its limit -- so the sheet "
+          "computes both and takes the minimum rather than reporting whichever looks better."),
+)
+
+# A 13-week cash flow: the treasury view, where the question is whether cash runs out in week nine
+# rather than whether the year is profitable.
+CASH_13WEEK = ModelType(
+    key="cash_13week",
+    title="13-Week Cash Flow",
+    sheet="13-Week Cash",
+    sections=(
+        Section("receipts", "Receipts", "Total receipts", required=True),
+        Section("disbursements", "Disbursements", "Total disbursements", deduction=True),
+    ),
+    supports_forecast=False,
+    assumptions=(
+        Assumption("opening_cash", "Opening cash", "money"),
+        Assumption("minimum_cash", "Minimum cash to hold", "money", optional=True),
+        Assumption("revolver_capacity", "Revolver capacity available", "money", optional=True),
+    ),
+    note=("Weekly receipts and disbursements rolling forward from an opening balance. The point of "
+          "the model is the low point, not the total: a company can end the quarter comfortably and "
+          "still be unable to make payroll in week nine, and the sheet flags the shortfall week by "
+          "week against the minimum balance and any revolver left."),
+)
+
+# Actual against budget. The variance is the deliverable; the two columns beside it are context.
+VARIANCE = ModelType(
+    key="variance",
+    title="Budget Variance",
+    sheet="Variance",
+    # No sections. Variance rows arrive as a top-level `lines` list -- each carries its own actual
+    # and budget rather than one value per period -- exactly as sotp takes `segments` and precedents
+    # takes `transactions`. Declaring a section here would be dead (validate() dispatches to
+    # _validate_variance before the generic section path ever runs) and worse than dead: it tells a
+    # reader to send sections.lines, which validation then rejects.
+    supports_forecast=False,
+    note=("Actual against budget, line by line, with the variance and its percentage as formulas. "
+          "Cost lines are marked so a favourable variance reads correctly -- spending less than "
+          "budget is good, and a model that called it negative would invert every cost line on the "
+          "page."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP)
+                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
+                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE)
 }
 
 MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
@@ -580,6 +648,32 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
                     problems.append(f"'{t}' appears twice (target and/or peers) -- "
                                     f"each company once")
                 tickers.append(t)
+    return model, problems
+
+
+def _validate_variance(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each line needs a label, an actual and a budget, and may declare itself a cost.
+
+    `is_cost` is not decoration. For revenue, actual above budget is favourable; for a cost line it
+    is the opposite. A single signed variance column with no sense of direction reports overspending
+    as a positive result, which is precisely backwards on every expense row.
+    """
+    model = MODEL_TYPES["variance"]
+    problems: list[str] = []
+    lines = spec.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return model, ["lines (a list of {label, actual, budget, is_cost?})"]
+    if len(lines) > config.MODELING_MAX_ROWS_PER_SECTION:
+        problems.append(f"at most {config.MODELING_MAX_ROWS_PER_SECTION} lines "
+                        f"(got {len(lines)})")
+    for i, row in enumerate(lines):
+        if not isinstance(row, dict) or not str(row.get("label") or "").strip():
+            problems.append(f"a label for line {i}")
+            continue
+        for key in ("actual", "budget"):
+            v = row.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                problems.append(f"'{key}' for '{row.get('label')}'")
     return model, problems
 
 
@@ -818,6 +912,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         return _validate_merger(spec)
     if model.key == "sotp":
         return _validate_sotp(spec)
+    if model.key == "variance":
+        return _validate_variance(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
@@ -847,11 +943,14 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     if problems:
         return model, problems
 
-    if not periods:
+    # Periods are the column headings for section rows, so a model with no sections has nothing to
+    # spread across columns and should not be made to invent a period label. Debt capacity is the
+    # case: it is a point-in-time question -- how much more could be borrowed today -- not a series.
+    if not periods and model.sections:
         problems.append("periods (the column headings for the figures you have, e.g. "
                         "['FY2023','FY2024'])")
-    elif len(periods) > 12:
-        problems.append(f"at most 12 periods (got {len(periods)})")
+    elif len(periods) > config.MODELING_MAX_PERIODS:
+        problems.append(f"at most {config.MODELING_MAX_PERIODS} periods (got {len(periods)})")
 
     for part in _parts(model):
         # supports_forecast only governs whether a part's columns get PROJECTED. Its
@@ -931,7 +1030,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
             problems.append("at least two holding periods -- an IRR over a single year is just "
                             "the one-year return, and a sweep needs somewhere to deleverage into")
 
-    if len(forecast) > 10:
-        problems.append(f"at most 10 forecast periods (got {len(forecast)})")
+    if len(forecast) > config.MODELING_MAX_FORECAST_PERIODS:
+        problems.append(f"at most {config.MODELING_MAX_FORECAST_PERIODS} forecast periods "
+                        f"(got {len(forecast)})")
 
     return model, problems
