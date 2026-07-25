@@ -332,10 +332,36 @@ LBO = ModelType(
           "whole model is a chain of formulas rather than a circular solve."),
 )
 
+# Precedent transactions -- what acquirers actually paid, rather than what the market quotes today.
+#
+# This is the one model type whose inputs the terminal CANNOT source. Deal multiples are not in SEC
+# company facts: a transaction's enterprise value lives in a press release or a merger proxy, not in
+# a tagged XBRL fact. So the figures come from the user or an upload, and that makes this the most
+# fabrication-prone model in the engine -- a plausible list of deals with plausible multiples is
+# exactly the shape of thing a language model will produce from memory if allowed to.
+#
+# Hence the source field, required on every row (see _validate_precedents) and printed in the
+# workbook. It does not make a fabricated deal impossible, but it makes an unsourced one visible,
+# and it puts the claim next to the number where a reader will see both.
+PRECEDENTS = ModelType(
+    key="precedents",
+    title="Precedent Transactions",
+    sheet="Precedents",
+    supports_forecast=False,
+    note=("Multiples paid in past transactions, with the control premium where the pre-announcement "
+          "price is known. THE DEALS ARE AS SUPPLIED -- the terminal cannot source transaction "
+          "multiples from filings, so every row names where its figures came from. Statistics run "
+          "over the deals given; a metric a deal does not disclose reads n/m."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
-                       DEBT_SCHEDULE, RATIOS, LBO)
+                       DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS)
 }
+
+# A precedent set is a judgement like a peer set: two deals is not a data set, and twenty stops
+# being comparable to anything.
+MIN_PRECEDENTS, MAX_PRECEDENTS = 3, 15
 
 # Every figure a ratio row may draw on. Values arrive as one list per driver, aligned to `periods`.
 RATIO_DRIVERS = (
@@ -493,6 +519,52 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_precedents(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each deal needs the two parties, an enterprise value, and -- non-negotiably -- a source.
+
+    The source requirement is the whole point. Every other model type in this engine draws its
+    figures from a filing or from the user's own statements, so an invented number has nowhere to
+    hide. Transaction multiples have no such backstop: they are not in SEC company facts, and a
+    model asked for "recent deals in the sector" can produce a confident, entirely fictional list.
+    Requiring a source per row does not prevent that, but it forces the claim into the open, next to
+    the figure, where a reader will see the two together.
+    """
+    model = MODEL_TYPES["precedents"]
+    problems: list[str] = []
+    deals = spec.get("transactions")
+    if not isinstance(deals, list) or not deals:
+        return model, ["transactions (a list of {acquirer, target, source, ev, revenue?, ebitda?, "
+                       "ebit?, offer_price?, unaffected_price?})"]
+    if not (MIN_PRECEDENTS <= len(deals) <= MAX_PRECEDENTS):
+        problems.append(f"between {MIN_PRECEDENTS} and {MAX_PRECEDENTS} transactions "
+                        f"(got {len(deals)}) -- fewer is not a data set, more stops being "
+                        f"comparable")
+    for i, d in enumerate(deals):
+        if not isinstance(d, dict):
+            problems.append(f"transaction {i} must be an object")
+            continue
+        who = f"{d.get('acquirer') or '?'} / {d.get('target') or f'transaction {i}'}"
+        for key in ("acquirer", "target"):
+            if not str(d.get(key) or "").strip():
+                problems.append(f"the {key} for transaction {i}")
+        if not str(d.get("source") or "").strip():
+            problems.append(
+                f"a source for {who} -- where the deal figures came from (a press release, a "
+                f"merger proxy, a terminal the user has, or 'user-supplied'). The terminal cannot "
+                f"source transaction multiples itself, so an unsourced deal must not be invented "
+                f"to fill the table")
+        for key in ("ev", "revenue", "ebitda", "ebit", "offer_price", "unaffected_price"):
+            v = d.get(key)
+            if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
+                problems.append(f"'{key}' for {who} must be a number if supplied")
+            elif isinstance(v, (int, float)) and not isinstance(v, bool) and v < 0:
+                problems.append(f"'{key}' for {who} cannot be negative")
+        if not isinstance(d.get("ev"), (int, float)) or isinstance(d.get("ev"), bool):
+            problems.append(f"the enterprise value for {who} -- without it no multiple can be "
+                            f"computed for that deal")
+    return model, problems
+
+
 def _validate_ratios(spec: dict) -> tuple[ModelType, list[str]]:
     """Periods, and at least one driver, with one value per period.
 
@@ -588,6 +660,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         return _validate_comps(spec)
     if model.key == "ratios":
         return _validate_ratios(spec)
+    if model.key == "precedents":
+        return _validate_precedents(spec)
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.

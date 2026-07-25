@@ -3,10 +3,10 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds five things:** an IB comparable-company analysis (comps), a DCF valuation, a
-tranched debt schedule with a cash sweep, a ratio analysis, and a leveraged buyout. General
-market/finance questions are out of scope here and are redirected to the terminal AI console
-(⌘/Ctrl-J), which has the live-data tools.
+**The agent builds six things:** an IB comparable-company analysis (comps), a DCF valuation, a
+tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, and a
+precedent-transactions analysis. General market/finance questions are out of scope here and are
+redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list is widened one entry at a time as each model type is finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -136,6 +136,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
 | `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
 | `lbo` | `revenue*` | Sources and uses, projection, debt sweep, exit, MOIC and IRR — see §3d |
+| `precedents` | — (transaction list) | Multiples paid in past deals, plus the control premium — see §3f |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -323,6 +324,42 @@ over total debt (an *average* rate, not a marginal one, and the tool says so). I
 reference**, unlike comps and ratios which assemble themselves: a DCF's assumptions are the user's
 call, and the **equity risk premium is a house view the terminal cannot know**, so it is not offered
 and has to be asked for.
+
+### 3f. Precedent transactions
+
+Deals as rows, multiples as columns — the comps layout applied to transactions, with `EV/Revenue`,
+`EV/EBITDA`, `EV/EBIT` and the **control premium** (`offer price / unaffected price − 1`) as formulas,
+median/mean/min/max over the deals supplied, and an implied value for a target.
+
+**This is the one model type whose inputs the terminal cannot source, and that shapes everything
+about it.** A transaction's enterprise value lives in a press release or a merger proxy, not in a
+tagged XBRL fact. There is no `sec:facts` field for it and no tool that returns one. So the figures
+come from the user or an upload — which makes this the most fabrication-prone model in the engine: a
+plausible list of acquirers, targets and multiples is exactly the shape of thing a language model
+produces from memory, and it is indistinguishable from research.
+
+Three things exist because of that:
+
+- **`source` is required on every transaction**, and the build is refused without it. The refusal
+  says why, not just what: *"the terminal cannot source transaction multiples itself, so an unsourced
+  deal must not be invented to fill the table."*
+- **The source is printed in the row**, beside the multiple it produced. In a footnote it would be
+  decoration; next to the figure it is evidence.
+- **The sheet states that the deals are as supplied**, in the header note and again above the
+  disclaimer, so a reader never mistakes them for something the terminal fetched.
+
+None of that makes a fabricated deal impossible. It makes an *unsourced* one visible, and puts the
+claim where the reader will see it next to the number.
+
+**The premium route is reported separately, never blended.** A median EV/EBITDA applied to the
+target's earnings and a median premium applied to the target's share price are answers to different
+questions, and averaging them would produce a number neither method supports. On the worked example
+they come out at 41.30 and 68.15 per share — a gap that is information, not an error to be smoothed
+away.
+
+A deal that discloses less shows `n/m` on the metrics it cannot support and keeps the rest: a private
+target has no share prices, so it has no premium, but its revenue and EBITDA multiples still count —
+and the statistics step over the `n/m` cells rather than treating them as zero.
 
 ## 4. Statements are linked by role, not by label
 
