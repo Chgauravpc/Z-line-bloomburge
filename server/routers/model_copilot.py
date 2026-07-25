@@ -152,6 +152,43 @@ def _get_uploaded_inputs(session: Session) -> str:
                  "they are."),
     })
 
+def _get_peer_candidates(ticker: str) -> str:
+    t = (ticker or "").upper().strip()
+    meta = _UNIVERSE_BY_TICKER.get(t)
+    if not meta:
+        return f"'{t}' is not in the covered universe -- ask the user for peer tickers directly"
+    _, sector = meta
+    quotes = cache.get("quotes") or {}
+    target_mc = (quotes.get(t) or {}).get("mc")
+    candidates = [
+        {"ticker": tk, "name": n, "marketCap": (quotes.get(tk) or {}).get("mc")}
+        for tk, (n, s) in _UNIVERSE_BY_TICKER.items()
+        if s == sector and tk != t
+    ]
+    if target_mc:
+        candidates.sort(key=lambda c: abs((c["marketCap"] or 0) - target_mc))
+    return json.dumps(candidates[:8])
+
+
+def _get_comps_financials(tickers: list[str]) -> str:
+    quotes = cache.get("quotes") or {}
+    out = []
+    for t in [x.upper().strip() for x in (tickers or [])]:
+        q = quotes.get(t) or {}
+        facts = (cache.get("sec:facts") or {}).get(t) or sec_client.memoized(
+            "sec:facts", t, sec_client.fetch_company_facts) or {}
+        shares = q.get("shares") or facts.get("shares")
+        equity = facts.get("equity")
+        out.append({
+            "ticker": t,
+            "price": q.get("p"),
+            "shares": shares,
+            "eps": q.get("epsTTM") or q.get("eps") or facts.get("eps"),
+            "revenue": q.get("rev") or facts.get("rev"),
+            "bookValue": (equity / shares) if equity and shares else None,
+        })
+    return json.dumps(out)
+
 
 def _build_model(session: Session, spec) -> str:
     if isinstance(spec, str):
@@ -235,6 +272,40 @@ TOOL_SCHEMAS = [
             "parameters": {"type": "object", "properties": {}},
         },
     },
+        {
+        "type": "function",
+        "function": {
+            "name": "get_peer_candidates",
+            "description": (
+                "Suggest peer companies for a comps model -- same GICS sector, ranked by "
+                "market-cap proximity to the target. Call this when the user wants a comps "
+                "model but hasn't named peers themselves."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ticker": {"type": "string"}},
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_comps_financials",
+            "description": (
+                "Fetch price, shares, EPS, revenue and book value per share for a list of "
+                "tickers, for use as comps model inputs. A null field means that figure is "
+                "genuinely unavailable -- do not substitute a guess."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tickers": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["tickers"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -274,6 +345,8 @@ def _tools(session: Session) -> dict:
     return {
         "get_sec_financials": _get_sec_financials,
         "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
+        "get_peer_candidates": _get_peer_candidates,
+        "get_comps_financials": lambda tickers= None, **_: _get_comps_financials(tickers),
         "build_model": lambda spec=None, **_: _build_model(session, spec),
     }
 

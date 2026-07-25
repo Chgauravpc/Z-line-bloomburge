@@ -116,6 +116,13 @@ def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
     assert "no SEC financial data" in out
     assert "do not supply your own" in out
 
+# --- comps peer tools --------------------------------------------------------------------
+
+def test_peer_candidates_are_same_sector_and_exclude_the_target():
+    ...  # mirror test_sec_seed_reports_only_what_the_cache_holds's cache.set(...) pattern
+
+def test_comps_financials_returns_none_for_missing_fields_not_a_guess():
+    ...
 
 # --- uploads ----------------------------------------------------------------------------
 

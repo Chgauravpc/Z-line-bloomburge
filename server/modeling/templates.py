@@ -289,6 +289,15 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
         sheet.cursor += 1
     sheet.blank()
 
+def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
+    """One row per company (target first, then peers): ticker, price, shares, eps, revenue,
+    bookValue as supplied, then P/E, P/S, P/B as division formulas over that row's own cells
+    (never a hardcoded value). Below the peer rows: AVERAGE/MEDIAN/MIN/MAX per multiple,
+    live formulas over exactly the peer range. Below that: implied value per share = target's
+    own metric x the chosen summary multiple, also a formula.
+    """
+    raise NotImplementedError("build_comps: peer table, multiples, summary stats, implied value")
+
 
 BUILDERS = {
     "income_statement": build_statement,
@@ -296,4 +305,5 @@ BUILDERS = {
     "cash_flow": build_statement,
     "dcf": build_dcf,
     "three_statement": build_three_statement,
+    "comps": build_comps,
 }

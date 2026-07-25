@@ -209,9 +209,17 @@ THREE_STATEMENT = ModelType(
           "role='cash' or role='retained_earnings', forecast columns are driven by formulas "
           "off the cash flow and income statements rather than by supplied figures."),
 )
+COMPS = ModelType(
+    key = "comps", 
+    title = "Trading Comparables", 
+    sheet = "Comps", 
+    supports_forecast = False, 
+    note = "Peer multiples (P/E, P/S, P/B) against your own figures. A missing metric" 
+    "skips that multiple for that company rather than guessing it."
+)
 
 MODEL_TYPES: dict[str, ModelType] = {
-    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT)
+    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS)
 }
 
 
@@ -295,6 +303,41 @@ def _section_problems(sec: Section, rows: list) -> list[str]:
                 f"magnitudes or already negative, and send them all one way.")
     return problems
 
+MIN_COMPS_PEERS, MAX_COMPS_PEERS = 3, 8
+_COMPS_FIELDS = ("price", "shares", "eps", "revenue", "bookValue")
+
+def _validate_company(row: dict, label: str) -> list[str]:
+    problems = []
+    if not isinstance(row, dict) or not str(row.get("ticker", "")).strip():
+        return [f"a ticker for {label}"]
+    if not isinstance(row.get("price"), (int, float)) or isinstance(row.get("price"), bool):
+        problems.append(f"a numeric price for {label} ({row.get("ticker")})")
+    for f in _COMPS_FIELDS[1:]:
+        v = row.get(f)
+        if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
+            problems.append(f"'{f}' for {row.get('ticker')} must be a number if supplied")
+    return problems
+
+def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
+    model = MODEL_TYPES["comps"]
+    problems: list[str] = []
+    target = spec.get("target")
+    peers = spec.get("peers")
+    if not isinstance(target, dict):
+        problems.append("target company figures (ticker, price, and whichever of shares/eps/revenue/bookValue you have)")
+    else:
+        problems += _validate_company(target, "the target")
+        if not isinstance(peers, list) or not (MIN_COMPS_PEERS <= len <= MAX_COMPS_PEERS):
+            problems.append(f"between {MIN_COMPS_PEERS} and {MAX_COMPS_PEERS} peer companies")
+        else:
+            tickers = [target.get("ticker")] if isinstance(target, dict) else []
+            for p in peers:
+                problems += _validate_company(p, "a peer")
+                t = p.get("ticker") if isinstance(p, dict) else None
+                if t and t in tickers:
+                    problems.append(f"'{t}' appears twice (target and/or peers) --each company once")
+                tickers.append(t)
+    return model, problems
 
 def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     """Check a spec against its model type. Returns (model, problems).
@@ -306,6 +349,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     model = get(spec.get("model_type", ""))
     if model is None:
         return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
+    if model.key == "comps":
+        return _validate_comps(spec)
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
