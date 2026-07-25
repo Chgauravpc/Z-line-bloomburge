@@ -623,3 +623,23 @@ links supply them, or supply the periods directly.
 
 **PDF upload.** Extracting a statement from a PDF is a parsing problem with its own failure
 modes, and a misread figure here is exactly the outcome the whole design exists to prevent.
+
+**Options pricing.** Excluded, not deferred — it lives in the terminal instead (issue #50). Not for
+difficulty: a binomial tree is acyclic backward induction and would build here fine. The reason is
+provenance. Black-Scholes' dominant input is **volatility**, which is not in any filing and never
+will be, because it is not an accounting fact; strike and expiry come from the contract, spot is
+stale the moment the file is written, and only the risk-free rate is genuinely sourced. Every other
+model that met an unsourceable driver had an escape — the discount rate became *derived* (§3e), SOTP
+and precedents demand a user-named source per row — and volatility has none. A Sources sheet reading
+"volatility: user-supplied" is a guess wearing the appearance of a sourced model, which is the same
+objection §3h records against `fetch_segments`.
+
+Two structural blockers reinforce it. Implied volatility is a root-find, and the formula harness is a
+single-pass acyclic walk with no fixed-point concept — the same veto as interest circularity in §3b,
+where a passing test would prove only the seed value right, not the converged one. And an option is
+not shaped like a spec: no company, no periods, no sections, and for the binomial a triangular grid
+builder unlike anything in `templates.py`.
+
+If a workbook is ever genuinely wanted, the honest artifact is a **sensitivity grid** — value across
+a spot x volatility matrix, every cell a live formula, the assumption grid being the point — not a
+price.
