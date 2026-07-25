@@ -245,6 +245,7 @@ def _comps_figures(ticker: str) -> dict:
             "cash": src.get("cash"),
             "debt": src.get("totalDebt"),
             "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
+            "shares": src.get("shares"),
         }.items() if v},
     }
 

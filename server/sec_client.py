@@ -138,6 +138,24 @@ def _prov(p: dict | None, tag: str) -> dict | None:
             "end": p.get("end"), "accn": p.get("accn"), "url": _filing_index_url(p.get("accn"))}
 
 
+def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> str:
+    """Which of `tags` actually produced point `p`.
+
+    The value paths use _concept_series, which picks whichever tag carries the most recent data
+    rather than the first one listed -- so naming a representative tag in the provenance would
+    mislabel any filer that reports under one of the alternates. A company using SalesRevenueNet
+    would have been traced to "Revenues", pointing an auditor at a line its filing does not have.
+    """
+    if not p:
+        return tags[0]
+    for tag in tags:
+        for q in _concept_points(facts, (tag,), unit):
+            if (q.get("end") == p.get("end") and q.get("val") == p.get("val")
+                    and q.get("accn") == p.get("accn")):
+                return tag
+    return tags[0]
+
+
 def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool):
     """Latest value for the first of `tags` that has data, with its provenance. `instant` picks
     a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual flow."""
@@ -311,11 +329,12 @@ def fetch_company_facts(ticker: str) -> dict:
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
     sources = {k: v for k, v in {
-        "rev": _prov(rev, "Revenues"),
-        "revAnnual": _prov(rev_annual_p, "Revenues"),
+        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev)),
+        "revAnnual": _prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p)),
         "netIncome": _prov(ni, "NetIncomeLoss"),
         "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss"),
-        "eps": _prov(eps, "EarningsPerShareDiluted"),
+        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps)),
+        "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares)),
         "operatingIncome": op_inc_src,
         "da": da_src,
         "cash": cash_src,
