@@ -47,9 +47,6 @@ function FeedPage() {
             Live Feed
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">Real-time tape</h1>
-          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            {rows.length} symbols · streaming via /ws/quotes
-          </p>
         </div>
         <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
       </div>

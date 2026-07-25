@@ -41,6 +41,7 @@ const CAP_BANDS = {
   All: () => true,
   "Mega · >$200B": (mc: number | null) => mc != null && mc > 200,
   "Large · $10–200B": (mc: number | null) => mc != null && mc >= 10 && mc <= 200,
+  "Small & Mid · <$10B": (mc: number | null) => mc != null && mc < 10,
   "Mid · $2–10B": (mc: number | null) => mc != null && mc >= 2 && mc < 10,
   "Small · <$2B": (mc: number | null) => mc != null && mc < 2,
 } as const;
@@ -73,7 +74,8 @@ const SORT_VALUE: Record<SortKey, (r: ScreenerRow) => number | string | null> = 
 
 type ScreenerRow = UniverseItem & { price: number; chg: number };
 
-const MAX_ROWS = 150;
+const MAX_ROWS = 400;
+const DEFAULT_CAP: keyof typeof CAP_BANDS = "Small & Mid · <$10B";
 
 function ScreenerPage() {
   const { data: universe } = useUniverse();
@@ -81,7 +83,7 @@ function ScreenerPage() {
 
   const [q, setQ] = useState("");
   const [sector, setSector] = useState("All");
-  const [cap, setCap] = useState<keyof typeof CAP_BANDS>("All");
+  const [cap, setCap] = useState<keyof typeof CAP_BANDS>(DEFAULT_CAP);
   const [move, setMove] = useState<keyof typeof MOVE_FILTERS>("All");
   const [pe, setPe] = useState<keyof typeof PE_FILTERS>("All");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({
@@ -142,12 +144,13 @@ function ScreenerPage() {
   const reset = () => {
     setQ("");
     setSector("All");
-    setCap("All");
+    setCap(DEFAULT_CAP);
     setMove("All");
     setPe("All");
   };
 
-  const anyFilter = q !== "" || sector !== "All" || cap !== "All" || move !== "All" || pe !== "All";
+  const anyFilter =
+    q !== "" || sector !== "All" || cap !== DEFAULT_CAP || move !== "All" || pe !== "All";
 
   return (
     <AppShell aiContext="Screener · Live universe">
@@ -156,7 +159,9 @@ function ScreenerPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Screener
           </div>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">Equity screener</h1>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+            Small &amp; Mid Cap Companies
+          </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             {filtered.length} of {priced.length} names
             {filtered.length > MAX_ROWS ? ` · showing top ${MAX_ROWS}` : ""} · live prices

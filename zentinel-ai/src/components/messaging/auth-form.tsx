@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { Lock } from "lucide-react";
-import { useMessagingAuth } from "@/hooks/use-messages";
+import type { Credentials } from "@/lib/repositories/auth-repository";
 
-export function MessagingAuthForm() {
-  const { login, register, busy, error } = useMessagingAuth();
+export function MessagingAuthForm({
+  login,
+  register,
+  busy,
+  error,
+}: {
+  login: (creds: Credentials) => void;
+  register: (creds: Credentials) => void;
+  busy: boolean;
+  error: string | null;
+}) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");

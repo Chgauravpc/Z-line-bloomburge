@@ -3,7 +3,6 @@ import { AppShell } from "@/components/app-shell";
 import { ChartPanel } from "@/components/chart-panel";
 import { DepthLadder } from "@/components/depth-ladder";
 import { SecPanel } from "@/components/sec-panel";
-import { OrderTicket } from "@/components/order-ticket";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useNews } from "@/hooks/use-news";
@@ -43,7 +42,7 @@ function CompanyPage() {
     <AppShell aiContext={`${sym} · Ticker detail`}>
       <div className="mb-4 flex items-center gap-2 text-[11px] text-muted-foreground">
         <Link to="/" className="hover:text-foreground">
-          Universe
+          Overview
         </Link>
         <span>/</span>
         <span className="mono text-foreground">{sym}</span>
@@ -71,45 +70,39 @@ function CompanyPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-12 gap-4">
-        <div className="col-span-12 xl:col-span-8 flex flex-col gap-4">
-          <ChartPanel symbol={sym} />
-          <DepthLadder symbol={sym} price={price} />
-          <SecPanel symbol={sym} />
+      <div className="flex flex-col gap-4">
+        <ChartPanel symbol={sym} />
+        <DepthLadder symbol={sym} price={price} />
+        <SecPanel symbol={sym} />
 
-          {relevantNews.length > 0 && (
-            <section className="rounded-lg border border-hairline bg-card">
-              <div className="hairline-b px-4 py-3">
-                <h2 className="text-[13px] font-semibold">Related News</h2>
-              </div>
-              <ul className="divide-y divide-[color:var(--color-hairline)]">
-                {relevantNews.map((n) => (
-                  <li key={n.id} className="px-4 py-3">
-                    <a
-                      href={n.link ?? undefined}
-                      target={n.link ? "_blank" : undefined}
-                      rel="noreferrer"
-                      className="inline-flex items-start gap-1 text-[13px] font-semibold text-foreground hover:text-primary"
-                    >
-                      {n.title}
-                      {n.link && <ExternalLink className="mt-0.5 h-2.5 w-2.5 shrink-0" />}
-                    </a>
-                    {n.summary && (
-                      <div className="mt-1 flex items-start gap-1.5">
-                        <Sparkles className="mt-[3px] h-3 w-3 shrink-0 text-primary" />
-                        <p className="text-[12px] text-muted-foreground">{n.summary}</p>
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
-
-        <div className="col-span-12 xl:col-span-4">
-          <OrderTicket initialSymbol={sym} />
-        </div>
+        {relevantNews.length > 0 && (
+          <section className="rounded-lg border border-hairline bg-card">
+            <div className="hairline-b px-4 py-3">
+              <h2 className="text-[13px] font-semibold">Related News</h2>
+            </div>
+            <ul className="divide-y divide-[color:var(--color-hairline)]">
+              {relevantNews.map((n) => (
+                <li key={n.id} className="px-4 py-3">
+                  <a
+                    href={n.link ?? undefined}
+                    target={n.link ? "_blank" : undefined}
+                    rel="noreferrer"
+                    className="inline-flex items-start gap-1 text-[13px] font-semibold text-foreground hover:text-primary"
+                  >
+                    {n.title}
+                    {n.link && <ExternalLink className="mt-0.5 h-2.5 w-2.5 shrink-0" />}
+                  </a>
+                  {n.summary && (
+                    <div className="mt-1 flex items-start gap-1.5">
+                      <Sparkles className="mt-[3px] h-3 w-3 shrink-0 text-primary" />
+                      <p className="text-[12px] text-muted-foreground">{n.summary}</p>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
     </AppShell>
   );

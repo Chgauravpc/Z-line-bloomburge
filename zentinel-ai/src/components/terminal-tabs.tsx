@@ -1,17 +1,17 @@
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
 
-const TABS: { n: number; label: string; to: string }[] = [
-  { n: 1, label: "UNIVERSE", to: "/" },
-  { n: 3, label: "LIVE FEED", to: "/feed" },
-  { n: 4, label: "PORT&RISK", to: "/portfolio" },
-  { n: 5, label: "HEATMAP", to: "/heatmap" },
-  { n: 6, label: "MSG", to: "/messages" },
-  { n: 7, label: "ECON", to: "/econ" },
-  { n: 8, label: "EARN", to: "/earnings" },
-  { n: 9, label: "WORLD", to: "/world" },
-  { n: 10, label: "NEWS", to: "/news" },
-  { n: 11, label: "SCREENER", to: "/screener" },
-  { n: 12, label: "MODEL", to: "/model" },
+const TABS: { label: string; to: string }[] = [
+  { label: "OVERVIEW", to: "/" },
+  { label: "LIVE FEED", to: "/feed" },
+  { label: "PORT&RISK", to: "/portfolio" },
+  { label: "HEATMAP", to: "/heatmap" },
+  { label: "MSG", to: "/messages" },
+  { label: "ECON", to: "/econ" },
+  { label: "EARN", to: "/earnings" },
+  { label: "WORLD", to: "/world" },
+  { label: "NEWS", to: "/news" },
+  { label: "SCREENER", to: "/screener" },
+  { label: "MODEL", to: "/model" },
 ];
 
 export function TerminalTabs() {
@@ -22,20 +22,20 @@ export function TerminalTabs() {
   });
   const onCompany = pathname.startsWith("/company/");
 
+  const items: { label: string; to: string; active: boolean }[] = [
+    { ...TABS[0], active: pathname === "/" },
+  ];
+  if (onCompany && symbolParam) {
+    items.push({ label: symbolParam.toUpperCase(), to: `/company/${symbolParam}`, active: true });
+  }
+  for (const t of TABS.slice(1)) {
+    items.push({ ...t, active: pathname === t.to || pathname.startsWith(`${t.to}/`) });
+  }
+
   return (
     <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/60">
-      <TabItem n={1} label="UNIVERSE" to="/" active={pathname === "/"} />
-      {onCompany && symbolParam ? (
-        <TabItem n={2} label={symbolParam.toUpperCase()} to={`/company/${symbolParam}`} active />
-      ) : null}
-      {TABS.filter((t) => t.n !== 1).map((t) => (
-        <TabItem
-          key={t.to}
-          n={t.n}
-          label={t.label}
-          to={t.to}
-          active={pathname === t.to || pathname.startsWith(`${t.to}/`)}
-        />
+      {items.map((t, i) => (
+        <TabItem key={t.to} n={i + 1} label={t.label} to={t.to} active={t.active} />
       ))}
     </div>
   );

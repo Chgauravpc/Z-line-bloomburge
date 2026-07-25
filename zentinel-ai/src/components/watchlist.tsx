@@ -71,7 +71,7 @@ export function Watchlist({ current }: { current?: string }) {
         <div className="px-4 py-8 text-center text-[11.5px] text-muted-foreground">
           Star symbols in{" "}
           <Link to="/" className="text-primary hover:underline">
-            Universe
+            Overview
           </Link>{" "}
           to add them here.
         </div>

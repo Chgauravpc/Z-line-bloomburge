@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { aiConsoleState } from "@/lib/ai-console-state";
 
 const KEYS: { key: string; label: string; to?: string; action?: () => void }[] = [
-  { key: "F1", label: "UNIVERSE", to: "/" },
+  { key: "F1", label: "OVERVIEW", to: "/" },
   { key: "F2", label: "FEED", to: "/feed" },
   { key: "F3", label: "RISK", to: "/portfolio" },
   { key: "F4", label: "HEATMAP", to: "/heatmap" },

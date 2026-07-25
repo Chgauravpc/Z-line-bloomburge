@@ -27,8 +27,8 @@ const MAX_TILES = 50;
 // day where one name is up +8% and the rest up ~0.3% renders almost entirely white, because
 // each tile is normalised against that +8% extreme -- so any non-flat move gets at least
 // FLOOR% of its side's color, and the darkest gainer/loser reaches PEAK%.
-const TINT_FLOOR = 26;
-const TINT_PEAK = 82;
+const TINT_FLOOR = 55;
+const TINT_PEAK = 100;
 
 function HeatmapPage() {
   const { data, isLoading, isError, error, refetch } = useUniverse();
@@ -83,9 +83,7 @@ function HeatmapPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Heatmap
           </div>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            Top 50 by market cap, shaded by day's move
-          </h1>
+          
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <SectorFilter value={sector} onChange={setSector} sectors={sectors} />

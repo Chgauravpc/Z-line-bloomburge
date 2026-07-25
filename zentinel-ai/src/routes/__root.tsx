@@ -80,13 +80,13 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Z Terminal — AI-native financial intelligence · Z-Line Capital Group" },
+      { title: "Z Terminal — AI-native financial intelligence · Z-Line" },
       {
         name: "description",
         content:
-          "Z Terminal is an AI-native financial intelligence platform by Z-Line Capital Group. Real-time markets, research, screening, and an always-on AI analyst.",
+          "Z Terminal is an AI-native financial intelligence platform by Z-Line. Real-time markets, research, screening, and an always-on AI analyst.",
       },
-      { name: "author", content: "Z-Line Capital Group" },
+      { name: "author", content: "Z-Line" },
       { name: "theme-color", content: "#0A0B0D" },
       { property: "og:title", content: "Z Terminal — AI-native financial intelligence" },
       {
