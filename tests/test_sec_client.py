@@ -55,3 +55,63 @@ def test_archive_cik_is_cached(monkeypatch):
 def test_archive_cik_unchanged_when_no_accessions():
     # Nothing to judge by -> leave the mapped CIK untouched rather than guess.
     assert sec_client._archive_cik("XOM", "0002115436", []) == "0002115436"
+
+
+# --- comps drivers: provenance + tag-fallback extraction (offline, synthetic facts) ---
+
+def _facts(**concepts):
+    return {"us-gaap": {tag: {"units": {"USD": pts}} for tag, pts in concepts.items()}}
+
+
+def test_filing_index_url_uses_accession_prefix_as_cik():
+    # The accession's first 10 digits are the archive CIK, so the URL is right even when the
+    # ticker's mapped CIK differs (the XOM alias case).
+    url = sec_client._filing_index_url("0000320193-25-000079")
+    assert url == "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/"
+    assert sec_client._filing_index_url(None) is None
+    assert sec_client._filing_index_url("not-an-accession") is None
+
+
+def test_prov_carries_filing_metadata():
+    p = {"val": 1, "end": "2024-12-31", "form": "10-K", "fy": 2024, "fp": "FY",
+         "accn": "0000320193-25-000079"}
+    prov = sec_client._prov(p, "OperatingIncomeLoss")
+    assert prov["tag"] == "OperatingIncomeLoss"
+    assert prov["form"] == "10-K" and prov["fy"] == 2024 and prov["fp"] == "FY"
+    assert prov["url"].endswith("/000032019325000079/")
+    assert sec_client._prov(None, "X") is None
+
+
+def test_pick_flow_takes_latest_annual_with_provenance():
+    facts = _facts(OperatingIncomeLoss=[
+        {"start": "2023-01-01", "end": "2023-12-31", "val": 900, "form": "10-K",
+         "fy": 2023, "fp": "FY", "accn": "0000320193-24-000001"},
+        {"start": "2024-01-01", "end": "2024-12-31", "val": 1000, "form": "10-K",
+         "fy": 2024, "fp": "FY", "accn": "0000320193-25-000079"},
+    ])
+    val, prov = sec_client._pick(facts, ("OperatingIncomeLoss",), instant=False)
+    assert val == 1000 and prov["fy"] == 2024
+
+
+def test_pick_instant_takes_latest_balance_sheet_value():
+    facts = _facts(CashAndCashEquivalentsAtCarryingValue=[
+        {"end": "2023-12-31", "val": 400, "form": "10-K", "accn": "0000320193-24-000001"},
+        {"end": "2024-12-31", "val": 500, "form": "10-K", "accn": "0000320193-25-000079"},
+    ])
+    val, prov = sec_client._pick(facts, sec_client._CASH_TAGS, instant=True)
+    assert val == 500 and prov["tag"] == "CashAndCashEquivalentsAtCarryingValue"
+
+
+def test_pick_falls_back_to_next_tag_when_first_is_empty():
+    facts = _facts(DepreciationAndAmortization=[
+        {"start": "2024-01-01", "end": "2024-12-31", "val": 120, "form": "10-K",
+         "fy": 2024, "fp": "FY", "accn": "0000320193-25-000079"},
+    ])
+    # The first two D&A tags have no data here; the third resolves.
+    val, prov = sec_client._pick(facts, sec_client._DA_TAGS, instant=False)
+    assert val == 120 and prov["tag"] == "DepreciationAndAmortization"
+
+
+def test_pick_returns_none_when_no_tag_has_data():
+    val, prov = sec_client._pick(_facts(), sec_client._OPINC_TAGS, instant=False)
+    assert val is None and prov is None
