@@ -38,6 +38,9 @@ const SUGGESTIONS = [
   "Build a precedent transactions table — I'll give you the deals and their sources.",
   "Is this merger accretive? Half cash half stock — I'll give you both sides' numbers.",
   "Sum-of-the-parts for a utility: regulated on 11x, renewables on 14x.",
+  "How much more can we borrow at 4.0x leverage and 3.0x coverage before we trip a covenant?",
+  "Build a 13-week cash flow — I'll give you the weekly receipts and disbursements.",
+  "Budget variance for Q3: actual against budget by department, flag what's unfavourable.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
@@ -149,7 +152,8 @@ function ModelPage() {
             Formula-driven Excel models
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios
+            Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios · Credit
+            capacity · 13-week cash · Variance
           </p>
         </div>
 
@@ -157,14 +161,17 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Eight auditable outputs: an <span className="text-foreground">IB comps table</span>, a{" "}
-              <span className="text-foreground">DCF</span>, a{" "}
-              <span className="text-foreground">debt schedule</span> with a cash sweep, and a{" "}
-              <span className="text-foreground">ratio analysis</span> and an{" "}
-              <span className="text-foreground">LBO</span> and{" "}
-              <span className="text-foreground">precedent transactions</span> and a{" "}
-              <span className="text-foreground">merger model</span> and a{" "}
-              <span className="text-foreground">sum-of-the-parts</span>. Every derived cell — EV,
+              Eleven auditable outputs: an <span className="text-foreground">IB comps table</span>,
+              a <span className="text-foreground">DCF</span>, a{" "}
+              <span className="text-foreground">debt schedule</span> with a cash sweep, a{" "}
+              <span className="text-foreground">ratio analysis</span>, an{" "}
+              <span className="text-foreground">LBO</span>,{" "}
+              <span className="text-foreground">precedent transactions</span>, a{" "}
+              <span className="text-foreground">merger model</span>, a{" "}
+              <span className="text-foreground">sum-of-the-parts</span>,{" "}
+              <span className="text-foreground">debt capacity</span> against your covenants, a{" "}
+              <span className="text-foreground">13-week cash flow</span>, and a{" "}
+              <span className="text-foreground">budget variance</span>. Every derived cell — EV,
               EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
               formula over sourced figures, and each driver traces to its SEC filing on a Sources
               sheet. The copilot never writes a computed number and never invents one; a figure a

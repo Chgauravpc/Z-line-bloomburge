@@ -37,15 +37,16 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly eight "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly eleven "
     "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
     "with a cash sweep, a ratio analysis, a leveraged buyout, a precedent-transactions analysis, "
-    "a merger model, and a sum-of-the-parts. That is all you build.\n\n"
+    "a merger model, a sum-of-the-parts, a debt-capacity and covenant-headroom analysis, a "
+    "13-week cash flow, and a budget variance. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those eight models, tell the user to ask the terminal AI Console "
+    "anything outside those eleven models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -80,6 +81,17 @@ SYSTEM_PROMPT = (
     "is funded, ask rather than assuming all cash. Report the breakeven synergies alongside the "
     "accretion: 'this needs 180m of synergies to break even' is a claim they can test, where '3.4% "
     "accretive' invites agreement. Never state the accretion yourself.\n\n"
+
+    "CORPORATE FINANCE. Three smaller models. credit_capacity answers how much more a company "
+    "could borrow before it trips a covenant. It reports capacity under the leverage test and "
+    "under the coverage test and takes the TIGHTER of the two, so never quote the friendlier one; "
+    "the sheet also names which covenant binds, and that is what tells the user whether the fix is "
+    "to grow EBITDA or to refinance. It is point-in-time, so it takes no periods. cash_13week is a "
+    "weekly treasury forecast, and the deliverable is the LOW POINT and the weeks below the "
+    "minimum balance, not the closing total -- a company can finish the quarter comfortably and "
+    "still miss payroll in week nine. variance is actual against budget: ALWAYS set is_cost on "
+    "expense rows, because without it, spending over budget reads as favourable on every cost "
+    "line.\n\n"
 
     "SUM OF THE PARTS. build_model with model_type 'sotp' values each business on its own metric "
     "and multiple and adds them up. Ask for the segments, what each is worth a multiple OF, and "
@@ -442,7 +454,8 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp")
+_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
+               "credit_capacity", "cash_13week", "variance")
 
 
 def _build_ratios(session: Session, ticker) -> str:
@@ -586,6 +599,15 @@ def _spec_doc() -> str:
                  "cost_of_debt, interest_on_cash, tax_rate, synergies?, transaction_fee_pct?}. The "
                  "three consideration shares MUST sum to 1. Do not supply pro-forma EPS or the "
                  "accretion; both are derived.")
+    lines.append("- credit_capacity is point-in-time and takes no periods: assumptions {ebitda, "
+                 "ebit, existing_debt, existing_interest, cash, marginal_rate, max_leverage, "
+                 "min_coverage}. It reports capacity under each covenant and the binding one.")
+    lines.append(f"- cash_13week takes weekly `periods` (up to "
+                 f"{config.MODELING_MAX_PERIODS}), sections {{receipts*, disbursements}} and "
+                 "assumptions {opening_cash, minimum_cash?, revolver_capacity?}. The deliverable "
+                 "is the low point, not the total.")
+    lines.append("- variance takes `lines`: a list of {label, actual, budget, is_cost?}. Set "
+                 "is_cost on expense rows or spending OVER budget will read as favourable.")
     lines.append("- sotp takes `segments`: 2 to 12 of {name, metric, value, multiple, source}, "
                  "plus assumptions {net_debt, shares_outstanding, conglomerate_discount?}. A "
                  "negative segment (corporate overhead) is normal and is carried as a deduction. "

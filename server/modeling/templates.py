@@ -1573,6 +1573,196 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- credit capacity ----------------------------------------------------------------------
+
+def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
+    """How much more the company could borrow before it trips a covenant.
+
+    Both tests are computed and the **tighter one binds**. That is the whole model: a company with
+    room on leverage but none on interest coverage can borrow nothing, and reporting the leverage
+    answer alone would be confidently wrong in the direction that gets people into trouble.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    ws = sheet.ws
+    a = sheet.assumption
+    b = col(FIRST_DATA_COL)
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "WHERE THE COVENANTS STAND TODAY").font = SECTION_FONT
+    sheet.cursor += 1
+    r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
+                    f"={a('existing_debt')}-{a('cash')}")
+    r_lev = _kv(sheet, "Net debt / EBITDA", f"={b}{r_netdebt}/{a('ebitda')}", fmt=FMT["x"])
+    r_cov = _kv(sheet, "EBIT / interest", f"={a('ebit')}/{a('existing_interest')}", fmt=FMT["x"])
+    _kv(sheet, "Headroom on the leverage covenant (turns)",
+        f"={a('max_leverage')}-{b}{r_lev}", fmt=FMT["x"])
+    _kv(sheet, "Headroom on the coverage covenant (turns)",
+        f"={b}{r_cov}-{a('min_coverage')}", fmt=FMT["x"])
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "CAPACITY UNDER EACH TEST").font = SECTION_FONT
+    sheet.cursor += 1
+    # Leverage: net debt may reach cap x EBITDA, so the incremental amount is that less what is
+    # already drawn.
+    r_maxlev = _kv(sheet, "Maximum net debt at the leverage covenant",
+                   f"={a('max_leverage')}*{a('ebitda')}")
+    r_caplev = _kv(sheet, "  incremental debt available", f"={b}{r_maxlev}-{b}{r_netdebt}")
+    # Coverage: interest may rise until EBIT/interest hits the floor. The room left, divided by the
+    # rate on new money, is how much more can be borrowed.
+    r_maxint = _kv(sheet, "Maximum interest at the coverage covenant",
+                   f"={a('ebit')}/{a('min_coverage')}")
+    r_capcov = _kv(sheet, "  incremental debt available",
+                   f"=({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}")
+
+    sheet.blank()
+    r_bind = _kv(sheet, "Incremental debt capacity (the tighter test)",
+                 f"=MIN({b}{r_caplev},{b}{r_capcov})", bold=True)
+    # Naming the binding covenant matters more than the number: it tells the reader which lever to
+    # pull -- grow EBITDA, or refinance cheaper.
+    _kv(sheet, "Binding covenant",
+        f'=IF({b}{r_caplev}<{b}{r_capcov},"leverage","interest coverage")')
+    _kv(sheet, "Total debt after drawing it",
+        f"={a('existing_debt')}+MAX(0,{b}{r_bind})")
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
+# --- 13-week cash flow ----------------------------------------------------------------------
+
+def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
+    """Weekly receipts and disbursements rolling forward from an opening balance.
+
+    The deliverable is the **low point**, not the total. A company can finish the quarter
+    comfortably and still be unable to make payroll in week nine, so each week is measured against
+    the minimum balance it has to hold and against whatever revolver is left.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    write_statement(sheet, model, spec)
+    ws = sheet.ws
+    a = sheet.assumption
+    cols = list(sheet.data_cols())
+    receipts = sheet.rows["receipts"]
+    disb = sheet.rows.get("disbursements")
+    has_min = _is_num((spec.get("assumptions") or {}).get("minimum_cash"))
+    has_rev = _is_num((spec.get("assumptions") or {}).get("revolver_capacity"))
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "CASH POSITION").font = SECTION_FONT
+    sheet.cursor += 1
+    # Not "Opening cash": that is the assumption's label, and two rows with one name in a sheet
+    # someone has to audit is the problem the DCF's bridge rows already avoid.
+    r_open = sheet.label_row("Cash at the start of the week")
+    r_net = sheet.label_row("Net cash flow")
+    r_close = sheet.label_row("Closing cash", TOTAL_FONT)
+    r_head = sheet.label_row("Headroom over the minimum balance") if has_min else None
+    r_short = sheet.label_row("Shortfall to cover (0 if none)") if has_min else None
+    r_rev = sheet.label_row("Revolver still available after covering it") if (
+        has_min and has_rev) else None
+
+    for i, c in enumerate(cols):
+        cl = col(c)
+        if i == 0:
+            _put(sheet, r_open, c, f"={a('opening_cash')}")
+        else:
+            _put(sheet, r_open, c, f"={col(c - 1)}{r_close}")
+        # The disbursements section is a deduction, so write_statement has already oriented its
+        # subtotal; subtracting it here would double-count the sign it detected.
+        net = f"={cl}{receipts}" + (f"-{cl}{disb}" if disb else "")
+        _put(sheet, r_net, c, net)
+        _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
+        if r_head:
+            _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
+            # Floored at zero so a comfortable week reports no shortfall rather than a negative one,
+            # which would read as spare cash of the wrong sign.
+            _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
+            if r_rev:
+                _put(sheet, r_rev, c, f"={a('revolver_capacity')}-{cl}{r_short}")
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "THE LOW POINT").font = SECTION_FONT
+    sheet.cursor += 1
+    first_c, last_c = col(cols[0]), col(cols[-1])
+    _kv(sheet, "Lowest closing cash in the period",
+        f"=MIN({first_c}{r_close}:{last_c}{r_close})", bold=True)
+    if r_short:
+        _kv(sheet, "Largest weekly shortfall against the minimum",
+            f"=MAX({first_c}{r_short}:{last_c}{r_short})", bold=True)
+        _kv(sheet, "Weeks below the minimum balance",
+            f"=COUNTIF({first_c}{r_short}:{last_c}{r_short},\">0\")", fmt=FMT["num"])
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
+# --- budget variance --------------------------------------------------------------------------
+
+_VAR_LABEL, _VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR, _VAR_PCT, _VAR_FLAG = range(1, 7)
+
+
+def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
+    """Actual against budget, line by line.
+
+    `is_cost` carries the whole meaning of the favourable/unfavourable column. For revenue, actual
+    above budget is favourable; for a cost it is the opposite. A single signed variance with no
+    sense of direction reports overspending as a positive result, which is backwards on every
+    expense row on the page.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    lines = spec.get("lines") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _VAR_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    if units:
+        ws.cell(2, _VAR_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(3, _VAR_LABEL, model.note).font = SUB_FONT
+
+    head = 5
+    for i, h in enumerate(["Line item", "Actual", "Budget", "Variance", "Variance %",
+                           "Favourable?"], start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i in (1, 6) else "right")
+
+    first = head + 1
+    for i, row in enumerate(lines):
+        r = first + i
+        is_cost = bool(row.get("is_cost"))
+        ws.cell(r, _VAR_LABEL, str(row.get("label") or ""))
+        ws.cell(r, _VAR_ACTUAL, row.get("actual")).number_format = MONEY
+        ws.cell(r, _VAR_BUDGET, row.get("budget")).number_format = MONEY
+        ws.cell(r, _VAR_VAR,
+                f"={col(_VAR_ACTUAL)}{r}-{col(_VAR_BUDGET)}{r}").number_format = MONEY
+        ws.cell(r, _VAR_PCT,
+                f'=IF({col(_VAR_BUDGET)}{r}=0,"n/m",'
+                f'{col(_VAR_VAR)}{r}/ABS({col(_VAR_BUDGET)}{r}))').number_format = FMT["pct"]
+        # The comparison flips for a cost line, which is why is_cost has to travel with the row.
+        test = "<=0" if is_cost else ">=0"
+        ws.cell(r, _VAR_FLAG,
+                f'=IF({col(_VAR_VAR)}{r}{test},"favourable","unfavourable")')
+    last = first + len(lines) - 1
+
+    r = last + 1
+    ws.cell(r, _VAR_LABEL, "Total").font = TOTAL_FONT
+    for c in (_VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR):
+        cell = ws.cell(r, c, f"=SUM({col(c)}{first}:{col(c)}{last})")
+        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    ws.cell(r + 2, _VAR_LABEL, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _VAR_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    ws.column_dimensions["A"].width = 38
+    ws.column_dimensions[col(_VAR_FLAG)].width = 16
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -1586,4 +1776,7 @@ BUILDERS = {
     "precedents": build_precedents,
     "merger": build_merger,
     "sotp": build_sotp,
+    "credit_capacity": build_credit_capacity,
+    "cash_13week": build_cash_13week,
+    "variance": build_variance,
 }

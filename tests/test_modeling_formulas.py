@@ -144,8 +144,33 @@ def _require(vals, fn):
     return vals
 
 
+def ABS(v):
+    """Excel's ABS. Used where a percentage is taken against a figure that may be negative -- a
+    variance over a budgeted cost divides by the magnitude, or the sign flips twice and reads
+    backwards."""
+    return abs(v)
+
+
 def CHOOSE(index, *branches):
     return branches[int(index) - 1]
+
+
+def COUNTIF(rng, criteria):
+    """Count cells matching a criteria string like ">0" or "<=100".
+
+    Excel takes the criteria as text, which survives substitution untouched -- the cell regex needs
+    a letter followed by digits, and `">0"` has neither -- so this only has to parse the operator.
+    """
+    text = str(criteria).strip()
+    for op in ("<=", ">=", "<>", "<", ">", "="):
+        if text.startswith(op):
+            threshold = float(text[len(op):])
+            test = {"<=": lambda v: v <= threshold, ">=": lambda v: v >= threshold,
+                    "<>": lambda v: v != threshold, "<": lambda v: v < threshold,
+                    ">": lambda v: v > threshold, "=": lambda v: v == threshold}[op]
+            return sum(1 for v in _numbers(rng) if test(v))
+    threshold = float(text)
+    return sum(1 for v in _numbers(rng) if v == threshold)
 
 
 def NPV(rate, *args):

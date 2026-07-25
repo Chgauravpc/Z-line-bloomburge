@@ -1750,7 +1750,11 @@ MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
 MODELING_UPLOAD_MAX_ROWS = 400
 MODELING_UPLOAD_MAX_COLS = 24
-MODELING_MAX_PERIODS = 12
+# 16 rather than 12 so a 13-week cash flow fits. The cap exists to bound sheet width and payload
+# size, not to express a view about how many columns a model should have, and 13 weekly columns is
+# a standard treasury product. schema.validate reads this rather than carrying its own number --
+# it used to hardcode 12 while uploads.py read the constant, so the two could drift apart.
+MODELING_MAX_PERIODS = 16
 MODELING_MAX_ROWS_PER_SECTION = 40
 MODELING_MAX_FORECAST_PERIODS = 10
 # Workbooks and parsed uploads live in a process-local dict (server/modeling/store.py).
