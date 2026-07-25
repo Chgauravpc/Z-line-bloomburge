@@ -1689,8 +1689,15 @@ PUC_SYNC_LIMIT = 200
 PUC_STATE_SOCRATA_CONFIGS: dict[str, dict] = {}
 
 LLM_ENABLED = True
-LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
-LLM_MODEL_FALLBACK = "openai/gpt-oss-20b:free"
+# gpt-oss-20b leads because it actually emits tool calls. Nemotron does so for a single
+# trivial tool, but with this codebase's real tool sets it writes an imitation of a call --
+# {"tool": "get_financial_data", ...} as message TEXT, naming a tool that does not exist --
+# and loops until the round limit. Measured on the modeling copilot's own build_comps prompt:
+# gpt-oss-20b called build_comps once and returned a workbook; nemotron produced no tool call
+# and no file. It stays as the fallback rather than being dropped, since a wrong-shaped answer
+# still beats no answer when the first model is unavailable.
+LLM_MODEL = "openai/gpt-oss-20b:free"
+LLM_MODEL_FALLBACK = "nvidia/nemotron-3-super-120b-a12b:free"
 LLM_MAX_TOKENS = 4000
 LLM_TIMEOUT_SEC = (10, 60)
 LLM_MAX_TOOL_ROUNDS = 6

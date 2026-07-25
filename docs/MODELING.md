@@ -1,8 +1,13 @@
 # Modeling Copilot
 
 A second copilot, separate from the AI console. That one answers questions about live data;
-this one collects figures and hands back a downloadable Excel workbook — income statement,
-balance sheet, cash flow, a linked three-statement model, or a DCF.
+this one collects figures and hands back a downloadable Excel workbook.
+
+**v1 scope is locked to two outputs: an IB comparable-company analysis (comps) and a DCF
+valuation.** General market/finance questions are out of scope here and are redirected to the
+terminal AI console (⌘/Ctrl-J), which has the live-data tools. The statement builders
+(income statement, balance sheet, cash flow, three-statement) remain in the engine and its
+tests but are **not advertised to the agent** — see §3.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -105,11 +110,53 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
 | `three_statement` | all of the above | Three linked sheets — see §4 |
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
+| `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
 exit multiple sits beside it as a cross-check — the two are never averaged into a number
 neither method produced.
+
+**Scope lock.** Only `comps` (via `build_comps`) and `dcf` (via `build_model`) are offered to
+the agent in v1: `_spec_doc()` advertises `dcf` alone, and the system prompt names comps + DCF
+as the whole job. `income_statement`, `balance_sheet`, `cash_flow` and `three_statement` stay
+in `schema.MODEL_TYPES` and keep their tests, so the engine is unchanged — they are simply not
+reachable from the copilot. Re-advertising them is a one-line change to `_spec_doc()`.
+
+### 3a. Trading comparables (comps)
+
+Comps is cross-sectional — companies are rows, multiples are columns — so it bypasses the
+statement layout and has its own builder (`templates.build_comps`) and validation branch. The
+spec is `{target: {...}, peers: [...]}` rather than periods and sections.
+
+- **The agent supplies only tickers.** `get_peer_candidates(ticker)` returns same-sector names
+  ranked by market-cap proximity for the user to edit; `build_comps(target, tickers)` then
+  assembles every figure **server-side** from `sec:facts` + the `fundamentals` cache. The model
+  never handles a number, so the no-invented-figures guarantee holds by construction here too.
+  `get_comps_financials(tickers)` exists to *show* the figures for discussion — it is explicitly
+  not an input path, because `build_comps` re-reads everything itself.
+- **Only the sourced actuals are literals.** Price, shares, cash, debt, revenue, operating
+  income, D&A, net income and book value are written as values. Everything else is a formula:
+  `MktCap = Price × Shares`, `NetDebt = Debt − Cash`, `EV = MktCap + NetDebt`,
+  `EBITDA = OpInc + D&A`, the six multiples (`EV/Rev`, `EV/EBITDA`, `EV/EBIT`, `P/E`, `P/S`,
+  `P/B`), the peer statistics, and the target's implied valuation.
+- **Peer statistics exclude the target.** Median, mean, min and max run over *exactly* the peer
+  rows. Including the target would let it drag the benchmark it is being measured against.
+- **A missing metric is `n/m`,** not a guess — the text goes in the multiple cell, and Excel's
+  `MEDIAN`/`AVERAGE`/`MIN`/`MAX` skip text, so one gap drops that company out of the statistics
+  instead of counting it as a zero. Banks (no clean EBITDA components) are the motivating case.
+  A non-positive denominator is also `n/m`, since a negative P/E is not a multiple anyone quotes.
+- **Traceability.** A **Sources** sheet maps each driver → XBRL tag, form, fiscal period,
+  accession and EDGAR link, and each driver cell on the main sheet carries the same as an Excel
+  comment. Price and market cap are labelled market data; the rest trace to a filing line.
+- **Units.** `fundamentals.mc` is in billions and `sec:facts` are absolute USD; the router
+  normalises everything to USD millions (price per share, shares in millions) so the implied
+  per-share value comes out in dollars. Revenue and net income come from the **annual** fields —
+  the headline `rev`/`netIncome` are the latest quarter, and a quarterly revenue against an
+  annual EBITDA would overstate EV/Revenue roughly fourfold. Book value is total equity, not per
+  share, so every absolute figure in a row shares one unit.
+- **Bounded peer set.** 3–8 peers, each company once. A comps table is a judgement: two names is
+  not a peer set and twenty is a sector index, and the median of either misleads.
 
 ## 4. Statements are linked by role, not by label
 
