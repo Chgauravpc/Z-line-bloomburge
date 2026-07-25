@@ -1,0 +1,271 @@
+"""The tranched debt schedule and its cash sweep.
+
+Two properties carry this model, and both are asserted on the emitted formulas rather than taken
+on trust:
+
+  * **Interest is charged on the OPENING balance.** Charging it on the closing balance is circular
+    -- interest consumes cash, cash drives the sweep, the sweep sets the closing balance -- and
+    Excel would need iterative calculation to settle it. Opening-balance interest makes period n
+    depend only on n-1, so the workbook is a chain and every figure in it can be reproduced. A
+    regression here would not look like a bug; it would look like a model that quietly needed
+    Excel's iteration to agree with itself.
+  * **The sweep is capped twice**: by the cash actually available, and by the balance outstanding.
+    Dropping either cap lets the schedule repay money it does not have, or more than it owes, and
+    the resulting deleveraging looks entirely plausible on the page.
+"""
+
+import io
+
+import openpyxl
+import pytest
+
+from server import modeling
+from server.modeling import schema
+from tests.test_modeling_formulas import sheet as evaluator
+
+
+def spec(**over):
+    s = {
+        "model_type": "debt_schedule",
+        "company": "Harbour Freight Rail",
+        "units": "USD millions",
+        "periods": ["FY2025", "FY2026", "FY2027"],
+        "sections": {"cash_available": [
+            {"label": "Cash from operations less sustaining capex", "values": [200.0, 240.0, 300.0]},
+        ]},
+        "tranches": [
+            {"label": "Revolver", "opening": 100.0, "rate": 0.065, "amortisation": 0.0,
+             "priority": 1},
+            {"label": "Term Loan B", "opening": 500.0, "rate": 0.075, "amortisation": 0.01,
+             "priority": 2},
+            {"label": "Senior Notes", "opening": 300.0, "rate": 0.09, "amortisation": 0.0,
+             "priority": 3, "sweepable": False},
+        ],
+        "assumptions": {"minimum_cash": 25.0, "sweep_pct": 1.0},
+    }
+    s.update(over)
+    return s
+
+
+def build(**over):
+    data, summary = modeling.build(spec(**over))
+    return openpyxl.load_workbook(io.BytesIO(data)).active, summary, data
+
+
+def row_of(ws, label):
+    for c in ws["A"]:
+        if c.value == label:
+            return c.row
+    raise AssertionError(f"no row labelled {label!r}")
+
+
+def rows_of(ws, label):
+    """Every row with this label -- the per-tranche rows repeat, one block per facility."""
+    return [c.row for c in ws["A"] if c.value == label]
+
+
+OPENING = "  Opening balance"
+INTEREST = "  Interest on the opening balance"
+MANDATORY = "  Mandatory amortisation"
+SWEEP = "  Cash sweep"
+CLOSING = "  Closing balance"
+POOL = ("Cash available to sweep (after interest, amortisation and minimum cash)")
+CHECK = "Check: sweep never exceeds the cash available (must be 0 or less)"
+
+
+# --- the anti-circularity property --------------------------------------------------------
+
+def test_interest_is_charged_on_the_opening_balance_not_the_closing_one():
+    ws, _s, _d = build()
+    for opening, interest, closing in zip(rows_of(ws, OPENING), rows_of(ws, INTEREST),
+                                          rows_of(ws, CLOSING)):
+        for c in ("B", "C", "D"):
+            f = ws[f"{c}{interest}"].value
+            assert f"{c}{opening}" in f, f"interest must reference the opening balance: {f}"
+            assert f"{c}{closing}" not in f, (
+                f"interest referencing the closing balance is circular: {f}")
+
+
+def test_each_period_opens_where_the_last_one_closed():
+    ws, _s, _d = build()
+    for opening, closing in zip(rows_of(ws, OPENING), rows_of(ws, CLOSING)):
+        assert isinstance(ws[f"B{opening}"].value, (int, float)), "period one is the supplied balance"
+        assert ws[f"C{opening}"].value == f"=B{closing}"
+        assert ws[f"D{opening}"].value == f"=C{closing}"
+
+
+def test_the_workbook_has_no_circular_reference():
+    """The evaluator raises on a cycle, so simply resolving every cell proves the model is a
+    chain. A schedule that needed Excel's iteration could not be verified here at all."""
+    _ws, _s, data = build()
+    ev = evaluator(data)
+    for row in ev.ws.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                ev.value(cell.coordinate)   # raises AssertionError on a cycle
+
+
+# --- the sweep --------------------------------------------------------------------------
+
+def test_the_sweep_is_capped_by_both_the_cash_pool_and_the_balance_outstanding():
+    ws, _s, _d = build()
+    revolver_sweep = rows_of(ws, SWEEP)[0]
+    f = ws[f"B{revolver_sweep}"].value
+    assert f.startswith("=MIN("), f"the sweep must be capped, not just applied: {f}"
+    opening, mandatory = rows_of(ws, OPENING)[0], rows_of(ws, MANDATORY)[0]
+    assert f"B{opening}-B{mandatory}" in f, "capped by what is left after amortisation"
+
+
+def test_a_tranche_marked_unsweepable_repays_nothing_early():
+    """Senior notes typically cannot be prepaid; the sweep must skip them, not just rank them
+    last, or the model shows a repayment the indenture forbids."""
+    ws, _s, _d = build()
+    notes_sweep = rows_of(ws, SWEEP)[2]
+    assert ws[f"B{notes_sweep}"].value == "=0"
+
+
+def test_the_pool_flows_through_the_tranches_in_priority_order():
+    ws, _s, _d = build()
+    pool = row_of(ws, POOL)
+    after_revolver = row_of(ws, "  Remaining after Revolver")
+    after_tlb = row_of(ws, "  Remaining after Term Loan B")
+    sweeps = rows_of(ws, SWEEP)
+    assert ws[f"B{after_revolver}"].value == f"=B{pool}-B{sweeps[0]}"
+    assert ws[f"B{after_tlb}"].value == f"=B{after_revolver}-B{sweeps[1]}"
+    # And the second tranche draws on what the first left, not on the original pool.
+    assert f"B{after_revolver}" in ws[f"B{sweeps[1]}"].value
+
+
+def test_tranches_are_ordered_by_priority_not_by_the_order_supplied():
+    ws, _s, _d = build(tranches=[
+        {"label": "Last in line", "opening": 50.0, "rate": 0.1, "priority": 3},
+        {"label": "First in line", "opening": 50.0, "rate": 0.1, "priority": 1},
+        {"label": "Second in line", "opening": 50.0, "rate": 0.1, "priority": 2},
+    ])
+    labels = [c.value for c in ws["A"] if c.value in ("First in line", "Second in line",
+                                                      "Last in line")]
+    assert labels == ["First in line", "Second in line", "Last in line"]
+
+
+# --- evaluated arithmetic ---------------------------------------------------------------
+
+def _at(ev, label, c="B"):
+    return ev.value(f"{c}{ev.row_for(label)}")
+
+
+def test_the_first_period_computes_what_it_should():
+    """Worked independently: interest 100*6.5% + 500*7.5% + 300*9% = 71.0; mandatory 500*1% = 5;
+    pool = 200 - 71 - 5 - 25 = 99; the revolver takes all 99, leaving 1 outstanding."""
+    _ws, _s, data = build()
+    ev = evaluator(data)
+    assert _at(ev, "Total interest") == pytest.approx(6.5 + 37.5 + 27.0)
+    assert _at(ev, "Total mandatory amortisation") == pytest.approx(5.0)
+    assert _at(ev, POOL) == pytest.approx(200.0 - 71.0 - 5.0 - 25.0)
+    assert _at(ev, "Total closing debt") == pytest.approx(100 - 99 + 500 - 5 + 300)
+
+
+def test_the_sweep_never_spends_more_than_the_pool():
+    _ws, _s, data = build()
+    ev = evaluator(data)
+    for c in ("B", "C", "D"):
+        assert _at(ev, CHECK, c) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_paying_debt_down_reduces_next_period_interest():
+    """The point of a sweep. If interest did not fall, the schedule is not deleveraging."""
+    _ws, _s, data = build()
+    ev = evaluator(data)
+    interest = [_at(ev, "Total interest", c) for c in ("B", "C", "D")]
+    closing = [_at(ev, "Total closing debt", c) for c in ("B", "C", "D")]
+    assert interest[0] > interest[1] > interest[2]
+    assert closing[0] > closing[1] > closing[2]
+
+
+def test_a_shortfall_sweeps_nothing_rather_than_going_negative():
+    """Cash below the minimum plus interest is a missed sweep, not a negative repayment that
+    quietly increases the balance."""
+    _ws, _s, data = build(sections={"cash_available": [
+        {"label": "Cash from operations less sustaining capex", "values": [10.0, 10.0, 10.0]}]})
+    ev = evaluator(data)
+    assert _at(ev, POOL) == pytest.approx(0.0)
+    for c in ("B", "C", "D"):
+        assert _at(ev, POOL, c) >= 0.0
+
+
+def test_amortisation_is_a_share_of_the_original_principal_and_stops_at_zero():
+    """A term loan amortises off its face amount. Off the current balance it would slow down as it
+    repaid, and it must not push a facility the sweep already cleared into a negative balance."""
+    _ws, _s, data = build(
+        tranches=[{"label": "Term Loan", "opening": 100.0, "rate": 0.05, "amortisation": 0.5,
+                   "priority": 1}],
+        sections={"cash_available": [
+            {"label": "Cash from operations", "values": [0.0, 0.0, 0.0]}]},
+        assumptions={"minimum_cash": 0.0, "sweep_pct": 0.0})
+    ev = evaluator(data)
+    closing = [_at(ev, CLOSING, c) for c in ("B", "C", "D")]
+    # 50% of the original 100 each period: 50, then 0, then nothing left to repay.
+    assert closing == pytest.approx([50.0, 0.0, 0.0])
+
+
+# --- the only literals ------------------------------------------------------------------
+
+def test_the_supplied_terms_are_the_only_literals():
+    ws, _s, _d = build()
+    allowed = {100.0, 500.0, 300.0,            # opening balances
+               0.065, 0.075, 0.09,             # rates
+               0.0, 0.01,                      # amortisation shares
+               200.0, 240.0, 300.0,            # cash available
+               25.0, 1.0}                      # minimum cash, sweep share
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                assert c.value in allowed, f"unexplained literal {c.value} at {c.coordinate}"
+
+
+def test_the_rate_is_an_input_cell_the_reader_can_change():
+    """A rate baked into `=B12*0.075` cannot be changed by whoever reviews the model."""
+    ws, _s, _d = build()
+    rate_row = rows_of(ws, "  Interest rate")[0]
+    assert ws[f"B{rate_row}"].value == 0.065
+    interest = ws[f"B{rows_of(ws, INTEREST)[0]}"].value
+    assert f"$B${rate_row}" in interest, f"interest must reference the rate cell: {interest}"
+    assert "0.065" not in interest
+
+
+# --- validation -------------------------------------------------------------------------
+
+def test_a_schedule_without_tranches_asks_for_them():
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(spec(tranches=[]))
+    assert any("tranches" in p for p in exc.value.problems)
+
+
+def test_a_tranche_missing_a_rate_asks_for_it():
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(spec(tranches=[{"label": "Term Loan", "opening": 100.0}]))
+    assert any("'rate'" in p for p in exc.value.problems)
+
+
+def test_a_rate_sent_as_a_percentage_is_refused():
+    """7.5 rather than 0.075 is a hundredfold error that produces a plausible-looking model."""
+    _m, problems = schema.validate(spec(tranches=[
+        {"label": "Term Loan", "opening": 100.0, "rate": 7.5, "priority": 1}]))
+    assert any("looks like a percentage" in p for p in problems)
+
+
+def test_a_sweep_share_sent_as_a_percentage_is_refused():
+    _m, problems = schema.validate(spec(assumptions={"minimum_cash": 25.0, "sweep_pct": 75}))
+    assert any("sweep_pct" in p and "percentage" in p for p in problems)
+
+
+def test_two_tranches_with_one_name_are_refused():
+    _m, problems = schema.validate(spec(tranches=[
+        {"label": "Term Loan", "opening": 100.0, "rate": 0.05, "priority": 1},
+        {"label": "Term Loan", "opening": 200.0, "rate": 0.07, "priority": 2}]))
+    assert any("appears twice" in p for p in problems)
+
+
+def test_a_negative_opening_balance_is_refused():
+    _m, problems = schema.validate(spec(tranches=[
+        {"label": "Term Loan", "opening": -100.0, "rate": 0.05, "priority": 1}]))
+    assert any("cannot be negative" in p for p in problems)

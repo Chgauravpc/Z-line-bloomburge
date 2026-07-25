@@ -37,14 +37,14 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. Your v1 scope is exactly two auditable Excel "
-    "outputs: a DCF valuation, and an IB comparable-company analysis (comps). That is all you "
-    "build.\n\n"
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly three "
+    "kinds: an IB comparable-company analysis (comps), a DCF valuation, and a tranched debt "
+    "schedule with a cash sweep. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
     "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything that is not a DCF or a comps build, tell the user to ask the terminal AI Console "
+    "anything outside those three models, tell the user to ask the terminal AI Console "
     "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
     "from memory.\n\n"
 
@@ -65,6 +65,14 @@ SYSTEM_PROMPT = (
     "DCF. Gather RAW INPUTS (historical revenue as the user's own line items) and ASSUMPTIONS "
     "(growth, margins, tax rate, WACC, terminal growth or exit multiple, net debt, shares), "
     "then call build_model with model_type 'dcf'.\n\n"
+
+    "DEBT SCHEDULE. build_model with model_type 'debt_schedule' lays out tranched debt with "
+    "mandatory amortisation and a cash sweep. Ask for each facility's name, opening balance, rate "
+    "and amortisation, the cash available for debt service per period, the minimum cash to retain, "
+    "and what share of excess cash the agreement sweeps. Rates and amortisation are FRACTIONS. "
+    "Interest is charged on the opening balance by design -- if the user asks for interest on the "
+    "average or closing balance, explain that it would make the model circular and that the "
+    "workbook charges the opening balance instead.\n\n"
 
     "NEVER INVENT A FIGURE. This is the whole point of the tool. If you do not have a "
     "number, ASK THE USER FOR IT. Do not estimate revenue, do not assume an industry-typical "
@@ -376,16 +384,25 @@ def _build_comps(session: Session, target, tickers) -> str:
     })
 
 
+# What build_model offers. Widened deliberately, one entry at a time, as each type is finished
+# and tested -- rather than exposing everything in schema.MODEL_TYPES, which would advertise a
+# model the moment it existed in the engine. `comps` is absent because it has its own tool
+# (build_comps sources its own figures); the statement types stay unadvertised until their turn on
+# the roadmap (issue #37).
+_ADVERTISED = ("dcf", "debt_schedule")
+
+
 def _spec_doc() -> str:
-    # v1 scope-locks build_model to DCF; comps go through build_comps, and the statement types
-    # stay in the engine (and its tests) but are not advertised to the agent.
     lines = []
-    for key, m in schema.MODEL_TYPES.items():
-        if key != "dcf":
-            continue
+    for key in _ADVERTISED:
+        m = schema.MODEL_TYPES[key]
         secs = ", ".join(f"{s.key}{'*' if s.required else ''}" for s in m.sections)
         assums = ", ".join(f"{a.key}{'?' if a.optional else ''}" for a in m.assumptions)
         lines.append(f"- {key}: sections [{secs}] assumptions [{assums or 'none'}]")
+    lines.append("- debt_schedule also needs `tranches`: a list of {label, opening, rate, "
+                 "amortisation?, priority?, sweepable?}. Rates and amortisation are FRACTIONS "
+                 "(7.5% is 0.075). Priority 1 sweeps first. sweepable=false for a facility that "
+                 "cannot be prepaid, such as senior notes.")
     return "\n".join(lines)
 
 

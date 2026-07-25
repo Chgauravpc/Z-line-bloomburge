@@ -128,6 +128,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `three_statement` | all of the above | Three linked sheets — see §4 |
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
+| `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
 
 A DCF requires `forecast_periods` and at least one terminal method (`terminal_growth`,
 `exit_multiple`, or both). When both are supplied the Gordon value drives the bridge and the
@@ -174,6 +175,44 @@ spec is `{target: {...}, peers: [...]}` rather than periods and sections.
   share, so every absolute figure in a row shares one unit.
 - **Bounded peer set.** 3–8 peers, each company once. A comps table is a judgement: two names is
   not a peer set and twenty is a sector index, and the median of either misleads.
+
+### 3b. Debt schedule and cash sweep
+
+Tranches (`{label, opening, rate, amortisation?, priority?, sweepable?}`) repay in priority order:
+mandatory amortisation first, then a sweep of whatever excess cash is left. Each facility's rate
+and amortisation share are **input cells**, not numbers baked into the interest formula — a rate
+inside `=B12*0.075` cannot be changed by whoever reviews the model.
+
+**Interest is charged on the opening balance.** This is the decision the whole model hangs on.
+Charging it on the closing balance is *circular* — interest consumes cash, cash drives the sweep,
+the sweep sets the closing balance — and Excel would need iterative calculation to settle it.
+Opening-balance interest makes period *n* depend only on *n−1*: a chain, not a cycle. Three
+consequences worth stating, because they are easy to get wrong later:
+
+- It is the convention a banker expects, so this is not a compromise for the tool's benefit.
+- It is the only version this repo can **verify**. The formula evaluator is a single-pass walk with
+  no fixed point; a genuinely circular workbook raises rather than converging (§9).
+- A "circularity switch" would not rescue an average-balance version. Multiplying a circular term
+  by a switch cell still recurses into that term. And if such a model were shipped, a passing
+  formula test would only prove the *broken-loop* workbook right — Excel's seed value, not its
+  converged answer.
+
+Two caps, both load-bearing. The sweep is `MIN(cash in the pool, balance after amortisation)`:
+without the first it repays money the business does not have, without the second it repays more
+than it owes, and either way the deleveraging looks entirely plausible. Mandatory amortisation is a
+share of the **original** principal (a term loan's 1%/yr), capped at what is still outstanding, so
+a facility the sweep already cleared does not amortise into a negative balance. `sweepable: false`
+marks a facility that cannot be prepaid — senior notes usually — which the sweep skips rather than
+merely ranking last. The sheet carries a visible check row: total sweep less the pool it came from,
+which must read zero.
+
+SEC drivers added for this: `interestExpense`, to calibrate a schedule's rates against what a
+company actually pays, and `debtMaturities` — the non-dimensional five-year ladder. Per-tranche
+detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore absent from
+`companyfacts` altogether, so tranche terms are user-supplied rather than sourced. Note
+`interestExpense` falls back to `InterestPaidNet` — cash interest paid rather than the P&L accrual —
+for filers like Caterpillar and NextEra that tag nothing else; the provenance records which concept
+was used.
 
 ## 4. Statements are linked by role, not by label
 
