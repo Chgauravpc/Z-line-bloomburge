@@ -116,6 +116,8 @@ def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
     assert "no SEC financial data" in out
     assert "do not supply your own" in out
 
+# The comps tools (get_peer_candidates, get_comps_financials, build_comps) are covered in
+# tests/test_modeling_comps.py, alongside the engine they feed.
 
 # --- uploads ----------------------------------------------------------------------------
 
@@ -321,7 +323,7 @@ def test_tool_schema_descriptions_forbid_supplying_derived_values():
 
 def test_comps_tools_are_scoped_and_numberless():
     names = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
-    assert {"suggest_peers", "build_comps"} <= names
+    assert {"get_peer_candidates", "get_comps_financials", "build_comps"} <= names
     comps = next(t for t in model_copilot.TOOL_SCHEMAS
                  if t["function"]["name"] == "build_comps")
     desc = comps["function"]["description"].lower()

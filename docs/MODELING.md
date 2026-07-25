@@ -123,28 +123,40 @@ as the whole job. `income_statement`, `balance_sheet`, `cash_flow` and `three_st
 in `schema.MODEL_TYPES` and keep their tests, so the engine is unchanged — they are simply not
 reachable from the copilot. Re-advertising them is a one-line change to `_spec_doc()`.
 
-### 3a. Comparable-company analysis (comps)
+### 3a. Trading comparables (comps)
 
-Comps is cross-sectional — peers are rows, trading multiples are columns — so it bypasses the
-statement layout and has its own builder (`templates.build_comps`) and validation branch.
+Comps is cross-sectional — companies are rows, multiples are columns — so it bypasses the
+statement layout and has its own builder (`templates.build_comps`) and validation branch. The
+spec is `{target: {...}, peers: [...]}` rather than periods and sections.
 
-- **The agent supplies only tickers.** `suggest_peers(ticker)` returns same-sector names ranked
-  by market-cap proximity for the user to edit; `build_comps(target, tickers)` then assembles
-  every figure **server-side** from `sec:facts` + the `fundamentals` cache. The model never
-  handles a number, so the no-invented-figures guarantee holds by construction here too.
-- **Only the sourced actuals are literals.** Market cap, cash, debt, revenue, operating income,
-  D&A and net income are written as values; `NetDebt = Debt − Cash`, `EV = MktCap + NetDebt`,
-  `EBITDA = OpInc + D&A`, every multiple (`EV/Rev`, `EV/EBITDA`, `EV/EBIT`, `P/E`), the median
-  and mean rows, and the target's implied valuation are Excel **formulas**.
-- **A missing driver is `n/m`,** not a guess — the text is written into the multiple cell, and
-  `MEDIAN`/`AVERAGE` ignore it, so one gap never distorts the peer stats. Banks (no clean EBITDA
-  components) are the motivating case.
+- **The agent supplies only tickers.** `get_peer_candidates(ticker)` returns same-sector names
+  ranked by market-cap proximity for the user to edit; `build_comps(target, tickers)` then
+  assembles every figure **server-side** from `sec:facts` + the `fundamentals` cache. The model
+  never handles a number, so the no-invented-figures guarantee holds by construction here too.
+  `get_comps_financials(tickers)` exists to *show* the figures for discussion — it is explicitly
+  not an input path, because `build_comps` re-reads everything itself.
+- **Only the sourced actuals are literals.** Price, shares, cash, debt, revenue, operating
+  income, D&A, net income and book value are written as values. Everything else is a formula:
+  `MktCap = Price × Shares`, `NetDebt = Debt − Cash`, `EV = MktCap + NetDebt`,
+  `EBITDA = OpInc + D&A`, the six multiples (`EV/Rev`, `EV/EBITDA`, `EV/EBIT`, `P/E`, `P/S`,
+  `P/B`), the peer statistics, and the target's implied valuation.
+- **Peer statistics exclude the target.** Median, mean, min and max run over *exactly* the peer
+  rows. Including the target would let it drag the benchmark it is being measured against.
+- **A missing metric is `n/m`,** not a guess — the text goes in the multiple cell, and Excel's
+  `MEDIAN`/`AVERAGE`/`MIN`/`MAX` skip text, so one gap drops that company out of the statistics
+  instead of counting it as a zero. Banks (no clean EBITDA components) are the motivating case.
+  A non-positive denominator is also `n/m`, since a negative P/E is not a multiple anyone quotes.
 - **Traceability.** A **Sources** sheet maps each driver → XBRL tag, form, fiscal period,
   accession and EDGAR link, and each driver cell on the main sheet carries the same as an Excel
-  comment. Market cap is labelled market data; the rest trace to a filing line.
+  comment. Price and market cap are labelled market data; the rest trace to a filing line.
 - **Units.** `fundamentals.mc` is in billions and `sec:facts` are absolute USD; the router
-  normalises both to USD millions (shares in millions) so the implied per-share value comes out
-  in dollars.
+  normalises everything to USD millions (price per share, shares in millions) so the implied
+  per-share value comes out in dollars. Revenue and net income come from the **annual** fields —
+  the headline `rev`/`netIncome` are the latest quarter, and a quarterly revenue against an
+  annual EBITDA would overstate EV/Revenue roughly fourfold. Book value is total equity, not per
+  share, so every absolute figure in a row shares one unit.
+- **Bounded peer set.** 3–8 peers, each company once. A comps table is a judgement: two names is
+  not a peer set and twenty is a sector index, and the median of either misleads.
 
 ## 4. Statements are linked by role, not by label
 
