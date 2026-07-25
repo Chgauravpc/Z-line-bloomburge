@@ -557,9 +557,20 @@ def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
     for c in companies:
         tkr = str(c.get("ticker") or "").upper()
         src = c.get("sources") or {}
+        derived_mktcap = _is_num(c.get("price")) and _is_num(c.get("shares"))
         for _ci, key, header, is_mkt in _COMPS_INPUTS:
             v = c.get(key)
             if not _is_num(v):
+                continue
+            # When price and shares are both present the sheet computes market cap from them,
+            # so the cached figure is not what the workbook uses. Listing it here as a sourced
+            # value would credit a number no cell reads -- exactly the "looks sourced but is
+            # not" case this sheet exists to rule out.
+            if key == "mktCap" and derived_mktcap:
+                ws.cell(r, 1, tkr)
+                ws.cell(r, 2, header)
+                ws.cell(r, 4, "derived on the Comps sheet: price x shares")
+                r += 1
                 continue
             if is_mkt:
                 source, form, period, accn, url = "market data (yfinance)", "", \
