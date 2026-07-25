@@ -236,9 +236,43 @@ COMPS = ModelType(
           "metric a company does not report shows as n/m rather than a guessed number."),
 )
 
+# A tranched debt schedule with a cash sweep. This is the mechanism an LBO's returns depend on
+# and the one that gives three-statement interest its circularity, so it exists on its own before
+# either consumer.
+#
+# Interest is charged on the OPENING balance, which is a modelling choice with teeth. Charging it
+# on the closing balance is circular -- interest reduces cash, cash drives the sweep, the sweep
+# sets the closing balance -- and Excel would need iterative calculation to settle it. Opening
+# balance means period n references period n-1: a chain, not a cycle. It is also the convention a
+# banker expects, and it is the only version this repo can actually verify, because the formula
+# evaluator is a single-pass walk with no fixed point (see docs/MODELING.md).
+DEBT_SCHEDULE = ModelType(
+    key="debt_schedule",
+    title="Debt Schedule",
+    sheet="Debt Schedule",
+    sections=(
+        Section("cash_available", "Cash available for debt service",
+                "Total cash available for debt service", required=True),
+    ),
+    assumptions=(
+        Assumption("minimum_cash", "Minimum cash balance retained", "money"),
+        Assumption("sweep_pct", "Share of excess cash swept", "pct"),
+    ),
+    supports_forecast=False,
+    note=("Tranches repay in priority order: mandatory amortisation first, then a sweep of "
+          "whatever excess cash remains, capped at the balance outstanding. Interest is charged "
+          "on the opening balance -- charging it on the closing balance would be circular, and "
+          "this way every cell is a formula over the period before it."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
-    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS)
+    m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
+                       DEBT_SCHEDULE)
 }
+
+# What a tranche record may carry. `amortisation` is the fraction of the ORIGINAL principal repaid
+# each period (a term loan's 1%/yr), not a fraction of the current balance.
+TRANCHE_FIELDS = ("label", "opening", "rate", "amortisation", "priority", "sweepable")
 
 
 def get(model_type: str) -> ModelType | None:
@@ -384,6 +418,49 @@ def _validate_comps(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_tranches(spec: dict) -> list[str]:
+    """Each tranche needs a label, an opening balance and a rate; the rest have defaults.
+
+    Amortisation and the sweep share are checked as fractions rather than percentages, because
+    `amortisation: 1` meaning "1%" would repay the entire facility in the first period -- a
+    hundredfold error that produces a model which looks like it simply deleveraged fast.
+    """
+    problems: list[str] = []
+    tranches = spec.get("tranches")
+    if not isinstance(tranches, list) or not tranches:
+        return ["tranches (a list of {label, opening, rate, amortisation?, priority?})"]
+    seen: set[str] = set()
+    for i, t in enumerate(tranches):
+        if not isinstance(t, dict):
+            problems.append(f"tranche {i} must be an object with a label, opening and rate")
+            continue
+        label = str(t.get("label") or "").strip()
+        if not label:
+            problems.append(f"a label for tranche {i} -- the facility's own name")
+        elif label in seen:
+            problems.append(f"'{label}' appears twice -- each tranche once, with its own rate")
+        else:
+            seen.add(label)
+        for key, what in (("opening", "the balance outstanding at the start"),
+                         ("rate", "the interest rate as a decimal, so 7.5% is 0.075")):
+            v = t.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                problems.append(f"'{key}' for tranche '{label or i}' -- {what}")
+            elif v < 0:
+                problems.append(f"'{key}' for tranche '{label or i}' cannot be negative")
+        for key in ("amortisation", "rate"):
+            v = t.get(key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 1:
+                problems.append(
+                    f"'{key}' for tranche '{label or i}' looks like a percentage ({v}) -- "
+                    f"send a fraction, so 7.5% is 0.075")
+    sweep = (spec.get("assumptions") or {}).get("sweep_pct")
+    if isinstance(sweep, (int, float)) and not isinstance(sweep, bool) and sweep > 1:
+        problems.append(f"assumption 'sweep_pct' looks like a percentage ({sweep}) -- "
+                        f"send a fraction, so 75% is 0.75")
+    return problems
+
+
 def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     """Check a spec against its model type. Returns (model, problems).
 
@@ -394,19 +471,20 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     model = get(spec.get("model_type", ""))
     if model is None:
         return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
-    if model.key == "comps":
-        return _validate_comps(spec)
-
     # Comps is cross-sectional and assembled server-side, so it skips the statement shape
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
     if model.key == "comps":
-        return _validate_comps(spec, model)
+        return _validate_comps(spec)
+
+    # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
+    # a section and assumptions, so the ordinary shape checks below still apply.
+    tranche_problems = _validate_tranches(spec) if model.key == "debt_schedule" else []
 
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
     # live run produced -- and a TypeError deep in validation would surface as an opaque
     # build error instead of a correction the model can act on.
-    problems: list[str] = []
+    problems: list[str] = list(tranche_problems)
     periods = spec.get("periods") or []
     forecast = spec.get("forecast_periods") or []
     sections = spec.get("sections") or {}

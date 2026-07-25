@@ -120,6 +120,33 @@ _LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
 _CURDEBT_TAGS = ("LongTermDebtCurrent", "DebtCurrent")
 _DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
 
+# Interest expense. Needed to calibrate a debt schedule's cost of debt against what the company
+# actually pays, and later for interest coverage and a WACC build. Filers put it in several
+# places: an operating line, a non-operating line, or netted against interest income -- the net
+# variants come later because a net figure understates the gross cost.
+#
+# InterestPaidNet is last and is a DIFFERENT CONCEPT: cash interest paid, off the cash flow
+# statement, rather than the accrual in the P&L. They diverge with capitalised interest and
+# accruals. It is included because Caterpillar and NextEra tag nothing else non-dimensionally,
+# and excluding it would report "no interest" for companies that plainly pay some -- but the
+# provenance records the tag actually used, so an auditor sees which concept they were handed.
+# Tax-examination interest tags are deliberately not here; they are not a cost of borrowing.
+_INTEREST_TAGS = ("InterestExpense", "InterestExpenseDebt", "InterestExpenseNonoperatingNet",
+                  "InterestIncomeExpenseNet", "InterestPaidNet")
+
+# The maturity ladder: how much principal falls due in each of the next five years, and beyond.
+# These are NOT dimensional -- unlike per-tranche debt detail, which lives on a DebtInstrumentAxis
+# and is therefore absent from companyfacts entirely -- so they read through the ordinary _pick
+# path. Most filers tag only some of them, so every rung is independently optional.
+_MATURITY_TAGS = {
+    "y1": ("LongTermDebtMaturitiesRepaymentsOfPrincipalInNextTwelveMonths",),
+    "y2": ("LongTermDebtMaturitiesRepaymentsOfPrincipalInYearTwo",),
+    "y3": ("LongTermDebtMaturitiesRepaymentsOfPrincipalInYearThree",),
+    "y4": ("LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFour",),
+    "y5": ("LongTermDebtMaturitiesRepaymentsOfPrincipalInYearFive",),
+    "beyond": ("LongTermDebtMaturitiesRepaymentsOfPrincipalAfterYearFive",),
+}
+
 
 def _filing_index_url(accn: str | None) -> str | None:
     """EDGAR folder for a filing. The accession's first 10 digits are the CIK the document
@@ -345,6 +372,14 @@ def fetch_company_facts(ticker: str) -> dict:
     else:
         total_debt, debt_src = None, None
 
+    interest, interest_src = _pick(facts, _INTEREST_TAGS, instant=False)
+    maturities, maturity_src = {}, {}
+    for rung, tags in _MATURITY_TAGS.items():
+        val, src = _pick(facts, tags, instant=True)
+        if val is not None:
+            maturities[rung] = val
+            maturity_src[rung] = src
+
     ebitda = op_inc + da if (op_inc is not None and da is not None) else None
     net_debt = total_debt - cash_amt if (total_debt is not None and cash_amt is not None) else None
 
@@ -377,6 +412,8 @@ def fetch_company_facts(ticker: str) -> dict:
         "da": da_src,
         "cash": cash_src,
         "totalDebt": debt_src,
+        "interestExpense": interest_src,
+        "debtMaturities": ({"rungs": maturity_src} if maturity_src else None),
         "ebitda": (_derived_prov(("operatingIncome", "da"), "operating income + D&A")
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
@@ -402,6 +439,10 @@ def fetch_company_facts(ticker: str) -> dict:
         "cash": cash_amt,
         "totalDebt": total_debt,
         "netDebt": net_debt,
+        "interestExpense": interest,
+        # Empty rather than absent when a filer tags no rung, so a consumer can tell "this filer
+        # does not disclose a ladder" from "we never looked".
+        "debtMaturities": maturities,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
         "sources": sources,

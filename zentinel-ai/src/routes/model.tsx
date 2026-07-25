@@ -31,7 +31,7 @@ const SUGGESTIONS = [
   "Build a comps table for NSC against its rail peers.",
   "Run comparable companies for AAPL — suggest the peer set first.",
   "Build a DCF for NSC using its SEC financials — ask me for the assumptions.",
-  "Build a DCF for AAPL — I'll give you the assumptions.",
+  "Build a debt schedule: a revolver, a term loan and senior notes, with a cash sweep.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
@@ -143,7 +143,7 @@ function ModelPage() {
             Formula-driven Excel models
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            Comparable companies (comps) · DCF valuation
+            Comparable companies (comps) · DCF valuation · Debt schedule
           </p>
         </div>
 
