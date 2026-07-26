@@ -153,9 +153,46 @@ figure is the fabrication hazard in its purest form. Recommended: **refuse the s
 question ("you gave both an interest line and a tranche list — which drives the model?"), the way
 a mixed-sign cost section is refused. Do not silently let one win.
 
-**P0-d · Nothing new is needed in the formula harness.** Verified: `SLN`, `DDB`, `PMT`, `IPMT`,
-`PPMT`, `CHOOSE`, `IF`, `NPV`, `IRR`, `XIRR` are all already supported. If you do need another,
-it is usually a module-level `def` in `tests/test_modeling_formulas.py`.
+**P0-d · Nothing new is needed in the formula harness.** Verified by reading it: `SLN`, `DDB`,
+`PMT`, `IPMT`, `PPMT`, `CHOOSE` and `IF` all have module-level `def`s in
+`tests/test_modeling_formulas.py`, alongside `NPV`/`IRR`/`XIRR`. If you do need another, that is
+where it goes.
+
+**P0-e · Fix the three-statement forecast column first. It is broken today.** This is not a
+planning gap, it is a live defect on an advertised model type, and A cannot be built on top of it
+because A's three links all land in this column.
+
+`schema.CASH_FLOW` is `supports_forecast=False`, and `build_three_statement` overrides that flag
+for the **balance sheet only**. So the cash flow sheet's derived rows — `Net cash from operations`,
+`Beginning cash`, `Net change in cash`, `Ending cash` — are never written in forecast columns,
+and the balance sheet's `role="cash"` row links to the resulting blank. Built and evaluated
+through the harness, a `three_statement` with one historical and one forecast period gives:
+
+| Row | FY2025 (hist) | FY2026 (forecast) |
+| --- | --- | --- |
+| Total assets | 315 | **0** |
+| Total liabilities | 200 | **0** |
+| Total equity | 115 | 625 |
+| `Check: assets − liabilities − equity (must be 0)` | 0 | **−625.0** |
+
+**The balance sheet visibly does not balance in the forecast column**, which is the one thing that
+model type exists to prove. The cash tie-out *does* read 0 there — because it compares a link to an
+empty cell against that same empty cell. A check passing for that reason is the case
+`test_modeling_formulas.py` already warns about: a check that cannot fail proves nothing.
+
+Why the suite is green: `test_three_statement_cash_tie_out_evaluates_to_zero` evaluates `col=2`,
+the historical column. `test_three_statement_links_by_role_not_by_label` asserts the formula
+*string* at `col=3` and never evaluates it. Both assertions are true and neither reaches the bug.
+
+**The fix is a design decision, not a flag flip.** Setting `supports_forecast=True` for the cash
+flow in the composite makes the derived rows write, but the operating/investing/financing sections
+carry no `growth=` driver, so their items stay blank and CFO forecasts as 0 — a balanced sheet
+built on a cash flow of nothing. Deciding what drives forecast CFO (net income + D&A − ΔNWC off
+the income statement, or caller-supplied forecast values) is the actual work, and it is the same
+question A's sweep needs answered, since the sweep pool reads CFO. Settle it here, once.
+
+Add the missing regression while you are in there: evaluate both checks in **every** column, not
+just the historical one.
 
 ### 5.3 Sub-plan A — consume `role="debt"`, link the schedule into `three_statement`
 
@@ -223,8 +260,18 @@ no-fabrication audit still passes; and toggling a scenario case still moves ever
 *Independent of A. Do it second because A proves the linking pattern.*
 
 1. A `capex_schedule` block: opening PP&E, additions, depreciation, closing PP&E, rolling forward.
+   Follow `_write_debt_block`'s shape — a hand-built block appended after `write_statement` at the
+   sheet's cursor — and inherit §5.3 step 2's constraint: if it lands on its own sheet, every
+   reference out of it must be qualified, because `sheet.assumption()` and the block helpers all
+   emit unqualified same-sheet refs.
 2. Depreciation as `SLN` (straight line) or `DDB` (declining balance), the method an **input cell**
    and not a number baked into a formula — same rule the debt schedule's rates follow.
+   **Every input the block needs must arrive as a caller assumption**, including salvage value,
+   useful life and the method selector. `tests/test_modeling_no_fabrication.py` walks all fifteen
+   types and asserts every numeric cell traces to a supplied figure, against a single documented
+   exemption — `_COUNTER_SEED = {("dcf", "Discount period (years)", 1.0)}`, matched on model key,
+   row label *and* value. A hardcoded salvage of 0 or a default life fails that audit, and it
+   should: a depreciation charge nobody chose is a fabricated figure.
 3. Feed it into the model that needs it: depreciation → the P&L's D&A add-back (`role="da"`, §3l),
    capex → the cash flow's investing section, closing PP&E → the balance sheet. **The same role
    constraint as §5.3 step 1 applies** — `da` already exists, but the capex and PP&E rows are
@@ -233,8 +280,15 @@ no-fabrication audit still passes; and toggling a scenario case still moves ever
 4. **Follow the existing skip rule.** No capex block supplied → no schedule, and the D&A row stays
    whatever the user gave. Never a depreciation line the user did not choose.
 
-**Watch for:** the `role="da"` sign orientation. D&A supplied as `50` and as `−50` must both add
-back `+50` — `MODELING.md` §3l records this and a generated schedule has to inherit it too.
+**Watch for:** the `role="da"` sign orientation, and it is sharper than the docs make it sound.
+`schema.INCOME_STATEMENT` already consumes the role — `Derived("da_addback", …, ((1, "role:da"),),
+requires=("role:da",))` feeding `Derived("ebitda", …)` — so the P&L end of B needs **no new role**,
+only a linked forecast value on the existing `role="da"` row. But `builder._sum_formula` multiplies
+each term by `sheet.orientations["role:da"]`, which is detected from the **historical supplied
+figures** of the section that row sits in. So a schedule that writes a positive depreciation into a
+forecast cell whose section was supplied as negatives gets its sign flipped, and EBITDA comes out
+wrong by twice D&A with nothing on the sheet to show it. Match the link's sign to the section's
+detected orientation, and test both conventions.
 
 **Done when:** PP&E rolls forward as formulas, the depreciation method is switchable from a cell,
 and a three-statement model with a capex block still balances.
@@ -243,33 +297,77 @@ and a three-statement model with a capex block still balances.
 
 *Smallest, most independent, and the one with a working template to copy.*
 
-1. Add `get_segment_candidates(ticker)` to `model_copilot.py`, shaped exactly like the existing
-   `get_peer_candidates` — it returns candidates **for the user to confirm**, it is not an input
-   path, and `build_model` does not read it.
-2. Source from `sec_client.fetch_segments` via `sec_client.memoized("sec:segments", …)`, the same
-   call `copilot.py:257` already makes.
-3. **The honesty requirement is the feature, not a caveat on it.** Coverage is 3 of 10 large filers
-   (`MODELING.md` §3h). The tool must say so in its own result text, and the SOTP sheet must keep
-   requiring a user-named `source` per segment — a suggested segment the user confirmed is still a
-   user-supplied segment. Do not let a suggestion become a citation.
-4. Tool descriptions are prompt text. An understated description is a silent capability loss —
-   this has already happened once with `get_quote`. `tests/test_copilot_tools.py` asserts every
-   schema description matches its docstring; keep that true.
+**Read `model_copilot._get_peer_candidates` first.** It is the template, and it does three things
+the obvious implementation would miss:
+
+- **It gates on the universe before fetching anything.** `_UNIVERSE_BY_TICKER.get(t)` returns a
+  refusal string for an unknown ticker. Keep that gate — `sec_client.memoized` stores
+  `store[ticker] = fetch(ticker)` under a per-ticker key and caches the empty result too, so an
+  ungated tool lets arbitrary strings from a chat turn grow a cache dict that has no eviction
+  (rule §3.7, one level down).
+- **It returns a JSON string, and the `note` field is where the honesty lives.** It already carries
+  a conditional `WARNING:` branch telling the model to say plainly that no candidate shares the
+  target's industry. That is the existing mechanism for item 3 below — use it rather than inventing
+  one.
+- `MAX_PEER_SUGGESTIONS` caps the shortlist.
+
+1. Add `get_segment_candidates(ticker)` shaped that way — candidates **for the user to confirm**,
+   not an input path, and `build_model` does not read it. Source from `sec_client.fetch_segments`
+   via `sec_client.memoized("sec:segments", …)`, the same call `copilot.py:257` makes.
+2. **The honesty requirement is the feature, not a caveat on it.** Coverage is 3 of 10 large filers.
+   Put that in the `note`, with a `WARNING:` branch when the fetch returns nothing. `schema.validate`
+   requires a `source` on every segment and must keep doing so — a suggested segment the user
+   confirmed is still a user-supplied segment. Do not let a suggestion become a citation.
+3. **Fix the tool roster before adding to it.** `tests/test_copilot_tools.py` iterates
+   `copilot.TOOL_SCHEMAS` **only** — `model_copilot.TOOL_SCHEMAS` is unguarded, and three of its
+   eight descriptions now contradict their implementations. These are prompt text, so each is a
+   live behaviour bug:
+
+   | Tool | The description says | The code does |
+   | --- | --- | --- |
+   | `get_peer_candidates` | "same GICS sector, ranked by market-cap proximity" | SIC industry first, market cap only *within* a tier. The docstring documents sector+size ranking as the discarded approach that gave Norfolk Southern a peer set of Honeywell and Northrop. |
+   | `build_model` | opens "Build a **DCF** valuation workbook (model_type 'dcf')" | reaches all 13 advertised types; the rest of its own description lists them. A leftover from the v1 scope lock, which is documented as fully lifted. |
+   | `get_comps_financials` | "for use as comps model inputs" | the docstring says read-only, "NOT for feeding back into a build". The description invites exactly the use the guardrail forbids. |
+
+   `build_model`'s description also advertises `role` "one of cash, retained_earnings, debt, da and
+   links statements together" — so `role="debt"` is not merely dead, it is **promised to the model
+   in prompt text**. §5.3 removes that gap; until then the prompt is wrong.
+
+4. Extend the docstring-match test to the modeling roster. The reason it was never extended is
+   mechanical: `_tools(session)` wraps most implementations in session-bound lambdas, so
+   `__doc__` is unreachable through it. Compare against a plain name→function map instead. Note
+   the two files follow **different conventions** — `copilot.py` keeps docstring and description
+   identical, `model_copilot.py` writes descriptions as prompt text and docstrings for engineers,
+   and two of its implementations have no docstring at all. Do not force them equal; assert what
+   actually matters, which is that a description makes no claim the implementation contradicts.
+
+**Also stale, and someone doing this work will read it:** the comment block above the SOTP schema
+(`schema.py` ~line 417) still records the *original* segment measurement — "returned clean segments
+for one", "five returned nothing". `fetch_segments`' own docstring and `MODELING.md` §3h carry the
+corrected 3-of-10. Fix the comment in the same change.
 
 **Done when:** the copilot can offer segments for a filer that publishes them, says plainly when it
-cannot, and no build path accepts a segment that skipped user confirmation.
+cannot, no build path accepts a segment that skipped user confirmation, and no tool description in
+either roster contradicts its implementation.
 
 ### 5.6 Sequencing
 
 ```
 P0-a  land the branch ─┐
-P0-b  interest decision ├─► A (debt link) ─► B (capex/depreciation)
-P0-c  conflict rule    ─┘
+P0-b  interest decision ├─► P0-e  fix the forecast column ─► A (debt link) ─► B (capex/depn)
+P0-c  conflict rule    ─┘         (three-statement balance check)
+
                           C (segments) — independent, any time
 ```
 
-A before B: B's depreciation feeds the same three sheets A teaches you to link. C is parallel and
-is the right thing to hand a second conversation.
+**P0-e is a hard gate on A**, not advice. A's three links all write into the forecast column that
+does not currently work, and A's new debt tie-out would read 0 for the same wrong reason the cash
+tie-out does today. Fixing it also settles what drives forecast CFO, which A's sweep pool needs.
+
+A before B: B's depreciation feeds the same sheets A teaches you to link, and A establishes the
+role-plus-qualified-reference pattern B reuses. C is parallel and is the right thing to hand a
+second conversation — though its item 3 (the contradictory tool descriptions) is worth doing on its
+own regardless, since it is a live prompt bug affecting the copilot today.
 
 ### 5.7 Risks, and what to do about each
 
@@ -315,6 +413,8 @@ Do not reopen these without new information — each has a written argument behi
 | P0-a land `feat/statements-reachable-and-ebitda` | ⬜ Open | 7 commits ahead of `main` |
 | P0-b interest decision written into `MODELING.md` | ⬜ Open | Recommendation in §5.2 |
 | P0-c interest-vs-tranches conflict rule | ⬜ Open | Recommend refusing the spec |
+| P0-e three-statement forecast column | ⬜ Open | **Live defect** — balance check reads −625 on the worked example. Hard gate on A |
+| C item 3 — three contradictory tool descriptions | ⬜ Open | Live prompt bug; independent of everything else |
 | Sub-plan A — debt link into `three_statement` | ⬜ Open | Keystone |
 | Sub-plan B — capex / depreciation schedule | ⬜ Open | After A |
 | Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |
