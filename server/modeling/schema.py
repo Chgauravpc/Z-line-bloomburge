@@ -31,10 +31,11 @@ from server import config
 # three-statement linker reaches the income statement through the derived `net_income` ROW key,
 # never through a role -- so it is gone.
 #
-# `debt` is still declared but not yet consumed. It is kept deliberately, as the interface the
-# debt schedule will read (roadmap issue #37, Phase 1); until then it is inert, and that is
-# recorded here rather than left for the next reader to discover.
-ROLES = ("cash", "retained_earnings", "debt", "da")
+# `debt`, `interest` and `debt_repayment` are the three the debt schedule links through when a
+# three-statement spec carries tranches: the closing balance onto the balance sheet, the interest
+# charge onto the P&L, and the repayment into cash-flow financing. One role would not do it --
+# `debt` names a balance, and the other two name flows on different statements.
+ROLES = ("cash", "retained_earnings", "debt", "da", "interest", "debt_repayment")
 
 
 @dataclass(frozen=True)
@@ -242,9 +243,10 @@ WACC_COMPONENTS = ("risk_free_rate", "equity_risk_premium", "beta", "cost_of_deb
                    "market_equity", "market_debt")
 
 # Balance-sheet roles the three-statement linker can actually project a forecast column from.
-# `da` is deliberately absent: it identifies a P&L line, not a balance. Extend this as drivers
-# arrive -- `debt` joins it when the debt schedule is wired in, `ppe` when the capex schedule is.
-FORECAST_DRIVEN_BS_ROLES = ("cash", "retained_earnings")
+# `da`, `interest` and `debt_repayment` are deliberately absent: they identify P&L and cash-flow
+# lines, not balances. `debt` joined when the debt schedule was wired in; `ppe` follows when the
+# capex schedule is.
+FORECAST_DRIVEN_BS_ROLES = ("cash", "retained_earnings", "debt")
 
 
 def balance_sheet_forecastable(spec: dict) -> bool:
@@ -1173,6 +1175,21 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                         f"role 'da' on '{row.get('label')}' in section '{sec.key}': mark the "
                         f"depreciation and amortisation line inside a cost section, since the "
                         f"EBITDA row adds it back to EBIT and only a deducted line can be")
+                    break
+                # Same reasoning as 'da', one statement over. The interest line is REPLACED by a
+                # link to the debt schedule's total interest, so it has to sit where an interest
+                # charge belongs. On revenue the link would add the interest to income.
+                if role == "interest" and not sec.deduction:
+                    problems.append(
+                        f"role 'interest' on '{row.get('label')}' in section '{sec.key}': put "
+                        f"the interest line in a section that is deducted, since the debt "
+                        f"schedule drives it as a charge")
+                    break
+                if role == "debt_repayment" and sec.key != "financing":
+                    problems.append(
+                        f"role 'debt_repayment' on '{row.get('label')}' in section "
+                        f"'{sec.key}': repayment of debt is a financing cash flow, and the debt "
+                        f"schedule drives that row from the total repaid")
                     break
             else:
                 problems += _section_problems(sec, rows)
