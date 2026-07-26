@@ -1742,6 +1742,33 @@ SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
 RAG_SEC_PREFILTER_K = 8
 SEC_RAG_FORMS = ("10-K", "10-Q")
 
+# Stock Analyser (server/risk_analytics.py, server/routers/analysis.py)
+# Report generation is one metered LLM request (see llm.run_tools with no tools), cached
+# per (ticker, capital, horizon) so switching tabs never re-spends it. Gated the same way
+# SEC/MODELING are -- a Python constant, not an env var, checked at router-registration time.
+ANALYSIS_ENABLED = True
+ANALYSIS_HISTORY_PERIOD = "1Y"  # key into PERIOD_MAP; the lookback for vol/VaR/drawdown/scenarios
+ANALYSIS_RISK_FREE_RATE_ANNUAL = 0.04  # Sharpe ratio; not read live off the yield curve yet
+ANALYSIS_CACHE_TTL_SEC = 15 * 60
+# Bounded, oldest-first eviction (server/analysis_store.py) -- this is keyed by ticker, which
+# is user-influenced input, so it must NOT live in the global cache.py dict: that cache has no
+# eviction path and is meant only for the fixed, small set of background-swept keys.
+ANALYSIS_STORE_MAX_ENTRIES = 300
+ANALYSIS_NEWS_MAX = 8
+ANALYSIS_FILING_QUERIES = (
+    "risk factors",
+    "competition and competitive threats",
+    "revenue concentration and customer dependence",
+    "regulatory and legal proceedings",
+)
+ANALYSIS_FILING_PASSAGES_PER_QUERY = 3
+ANALYSIS_ASK_HISTORY_MAX_MSGS = 20
+# Peer-relative valuation (server/peers.py). Wider than the comps DISPLAY table's 3-8 peers
+# (MAX_PEER_SUGGESTIONS in routers/model_copilot.py) because a median only gets more honest
+# with more names, whereas a table that wide would be unreadable.
+ANALYSIS_VALUATION_MAX_PEERS = 12
+ANALYSIS_VALUATION_MIN_PEERS = 3
+
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.

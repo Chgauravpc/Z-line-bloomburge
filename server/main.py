@@ -16,8 +16,9 @@ from server.db import init_db
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
-from server.routers import (auth, copilot, econ, eia, feed, ferc, history, keys, messages,
-                            model_copilot, news, options, puc, sec, stream, universe, world)
+from server.routers import (analysis, auth, copilot, econ, eia, feed, ferc, history, keys,
+                            messages, model_copilot, news, options, puc, sec, stream,
+                            universe, world)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("zlcg.main")
@@ -383,6 +384,7 @@ app.include_router(stream.router)
 app.include_router(sec.router)
 app.include_router(copilot.router)
 app.include_router(model_copilot.router)
+app.include_router(analysis.router)
 app.include_router(ferc.router)
 app.include_router(eia.router)
 app.include_router(puc.router)

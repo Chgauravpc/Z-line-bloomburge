@@ -17,6 +17,7 @@ const TABS: { n: number; label: string; to: string }[] = [
   { n: 10, label: "NEWS", to: "/news" },
   { n: 11, label: "SCREENER", to: "/screener" },
   { n: 12, label: "MODEL", to: "/model" },
+  { n: 13, label: "ANALYSER", to: "/analysis" },
 ];
 
 export function TerminalTabs() {
