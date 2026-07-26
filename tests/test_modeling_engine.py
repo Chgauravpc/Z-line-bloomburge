@@ -245,7 +245,7 @@ def test_dcf_revenue_section_uses_caller_labels_and_is_not_double_projected():
 def test_dcf_sensitivity_grid_recomputes_rather_than_restating():
     data, _ = modeling.build(dcf_spec())
     ws = load(data).active
-    grid = [v for v in formulas(ws) if v.startswith("=(SUMPRODUCT(")]
+    grid = [v for v in formulas(ws) if "SUMPRODUCT(" in v]
     assert len(grid) == 25
     assert all("^-" in v and "/$B$" in v for v in grid)
 

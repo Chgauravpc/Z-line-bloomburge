@@ -1054,6 +1054,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         if not (has_gordon or has_exit):
             problems.append("a terminal value method: either assumption 'terminal_growth' "
                             "(Gordon growth) or 'exit_multiple' (EV/EBITDA), or both")
+        # Gordon growth requires g < WACC or the perpetuity is undefined. Unchecked, a spec with
+        # g above the discount rate built happily and returned a NEGATIVE value per share -- a
+        # nonsense valuation delivered with no warning. Only enforceable here when both are
+        # literal inputs; on the derived-WACC path the sheet carries a check row instead.
+        g = assumptions.get("terminal_growth")
+        w = assumptions.get("wacc")
+        if has_gordon and isinstance(w, (int, float)) and g >= w:
+            problems.append(
+                f"a terminal growth rate below the discount rate -- Gordon growth needs g < WACC "
+                f"and you gave g={g} against WACC={w}. Above it the perpetuity is undefined and "
+                f"the model would return a negative value per share. Either lower the growth "
+                f"rate, raise the discount rate, or use 'exit_multiple' instead")
 
     if model.key == "lbo":
         if not forecast:

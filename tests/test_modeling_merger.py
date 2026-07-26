@@ -35,23 +35,37 @@ STOCK = PRICE * ASSUMPTIONS["stock_pct"]                     # 2000
 NEW_DEBT = PRICE * ASSUMPTIONS["debt_pct"]                   # 400
 NEW_SHARES = STOCK / ACQUIRER["price"]                       # 33.33
 PF_SHARES = ACQUIRER["shares"] + NEW_SHARES                  # 433.33
-PF_PRETAX = (ACQUIRER["pretax_income"] + TARGET["pretax_income"] + ASSUMPTIONS["synergies"]
-             - NEW_DEBT * ASSUMPTIONS["cost_of_debt"]
-             - CASH * ASSUMPTIONS["interest_on_cash"] - FEES)   # 1138
-PF_NI = PF_PRETAX * (1 - ASSUMPTIONS["tax_rate"])            # 910.4
-SA_EPS = ACQUIRER["net_income"] / ACQUIRER["shares"]         # 2.00
-PF_EPS = PF_NI / PF_SHARES                                   # 2.1009
+
+# Pro-forma earnings start from both sides' REPORTED net income, so each keeps its own effective
+# tax rate, and only the DEAL ADJUSTMENTS are taxed. The previous construction added the two
+# PRE-TAX incomes and applied one assumed rate to the total, which re-taxed the acquirer's own
+# earnings -- an acquirer on a 28.6% effective rate against a 21% assumption showed 13.05%
+# accretion where the truth was 3.45%. Fees sit BELOW the tax line: they are expensed under ASC
+# 805 but are largely non-deductible facilitative costs, so the old full tax shield flattered them.
+COMBINED_NI = ACQUIRER["net_income"] + TARGET["net_income"]            # 960
+ADJUSTMENTS = (ASSUMPTIONS["synergies"]
+               - NEW_DEBT * ASSUMPTIONS["cost_of_debt"]
+               - CASH * ASSUMPTIONS["interest_on_cash"])               # -22
+ADJ_TAX = -ADJUSTMENTS * ASSUMPTIONS["tax_rate"]                       # +4.4
+PF_NI = COMBINED_NI + ADJUSTMENTS + ADJ_TAX - FEES                     # 902.4
+SA_EPS = ACQUIRER["net_income"] / ACQUIRER["shares"]                   # 2.00
+PF_EPS = PF_NI / PF_SHARES                                             # 2.0825
+PF_EPS_PRE_SYN = (PF_NI - ASSUMPTIONS["synergies"]
+                  * (1 - ASSUMPTIONS["tax_rate"])) / PF_SHARES         # 1.9902
 
 L_PRICE = "Purchase price for the equity (offer x target shares)"
 L_PREM = "Premium to the target's share price"
 L_CHECK = "Check: consideration less purchase price (must be 0)"
 L_NEWSH = "New shares issued (stock consideration / acquirer price)"
 L_PFSH = "Pro-forma shares outstanding"
-L_PFPRE = "Pro-forma pre-tax income"
+L_COMBINED = "Combined net income (as reported, both sides)"
+L_ADJ = "Total deal adjustments, pre-tax"
 L_PFNI = "Pro-forma net income"
 L_SA_EPS = "Acquirer standalone EPS"
-L_PF_EPS = "Pro-forma EPS"
+L_PF_EPS = "Pro-forma EPS, with synergies"
+L_PF_EPS_PRE = "Pro-forma EPS, before synergies"
 L_ACC_PCT = "Accretion / (dilution) %"
+L_ACC_PCT_PRE = "Accretion / (dilution) %, before synergies"
 L_BREAKEVEN = "Synergies required to break even"
 
 
@@ -83,11 +97,13 @@ def labels(ws):
     ("  New debt", NEW_DEBT),
     (L_NEWSH, NEW_SHARES),
     (L_PFSH, PF_SHARES),
-    ("Combined pre-tax income", ACQUIRER["pretax_income"] + TARGET["pretax_income"]),
-    (L_PFPRE, PF_PRETAX),
+    (L_COMBINED, COMBINED_NI),
+    (L_ADJ, ADJUSTMENTS),
     (L_PFNI, PF_NI),
     (L_SA_EPS, SA_EPS),
     (L_PF_EPS, PF_EPS),
+    (L_PF_EPS_PRE, PF_EPS_PRE_SYN),
+    (L_ACC_PCT_PRE, PF_EPS_PRE_SYN / SA_EPS - 1),
     ("Accretion / (dilution) per share", PF_EPS - SA_EPS),
     (L_ACC_PCT, PF_EPS / SA_EPS - 1),
 ])
@@ -103,7 +119,7 @@ def test_the_consideration_adds_up_to_the_purchase_price():
 
 def test_every_derived_figure_is_a_formula():
     ws, _d, _s = build()
-    for label in (L_PRICE, L_NEWSH, L_PFSH, L_PFPRE, L_PFNI, L_SA_EPS, L_PF_EPS, L_ACC_PCT,
+    for label in (L_PRICE, L_NEWSH, L_PFSH, L_ADJ, L_PFNI, L_SA_EPS, L_PF_EPS, L_ACC_PCT,
                   L_BREAKEVEN):
         row = next(c.row for c in ws["A"] if c.value == label)
         v = ws.cell(row, 2).value
@@ -135,13 +151,14 @@ def test_the_breakeven_synergies_actually_break_even():
     assert ev.at(L_ACC_PCT) == pytest.approx(0.0, abs=1e-9)
 
 
-def test_breakeven_is_negative_when_the_deal_is_already_accretive():
-    """Read plainly: this deal does not need synergies to work, and the sheet should say so rather
-    than reporting a positive requirement that is already met."""
+def test_breakeven_is_below_the_assumed_synergies_when_the_deal_is_accretive():
+    """Read plainly: this deal works on LESS than the synergies assumed, and the sheet should say
+    by how much. (It used to require none at all, before fees stopped receiving a tax shield they
+    are not entitled to -- the deal is genuinely a little tighter than the model used to claim.)"""
     _ws, data, _s = build()
     ev = evaluator(data)
     assert ev.at(L_ACC_PCT) > 0
-    assert ev.at(L_BREAKEVEN) < 0
+    assert ev.at(L_BREAKEVEN) < ASSUMPTIONS["synergies"]
 
 
 def test_breakeven_is_positive_when_the_deal_needs_help():
@@ -175,9 +192,9 @@ def test_an_all_cash_deal_still_costs_the_foregone_interest():
     _ws, data, _s = build(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0,
                                        "synergies": 0.0, "transaction_fee_pct": 0.0})
     ev = evaluator(data)
-    expected = (ACQUIRER["pretax_income"] + TARGET["pretax_income"]
-                - PRICE * ASSUMPTIONS["interest_on_cash"])
-    assert ev.at(L_PFPRE) == pytest.approx(expected)
+    # The adjustments row is the DEAL's own income and expense, not the two companies combined.
+    assert ev.at(L_ADJ) == pytest.approx(-PRICE * ASSUMPTIONS["interest_on_cash"])
+    assert ev.at(L_COMBINED) == pytest.approx(COMBINED_NI)
 
 
 def test_an_all_stock_deal_costs_shares_and_no_interest():
@@ -185,8 +202,9 @@ def test_an_all_stock_deal_costs_shares_and_no_interest():
                                        "synergies": 0.0, "transaction_fee_pct": 0.0})
     ev = evaluator(data)
     assert ev.at(L_NEWSH) == pytest.approx(PRICE / ACQUIRER["price"])
-    # No cash spent and no debt raised, so pre-tax income is simply the two companies combined.
-    assert ev.at(L_PFPRE) == pytest.approx(ACQUIRER["pretax_income"] + TARGET["pretax_income"])
+    # No cash spent, no debt raised and no synergies, so the deal adjusts earnings by nothing.
+    assert ev.at(L_ADJ) == pytest.approx(0.0)
+    assert ev.at(L_PFNI) == pytest.approx(COMBINED_NI)
 
 
 def test_the_same_deal_can_be_accretive_on_one_mix_and_dilutive_on_another():
@@ -223,9 +241,8 @@ def test_no_synergies_and_no_fees_still_builds():
     del s["assumptions"]["transaction_fee_pct"]
     data, _summary = modeling.build(s)
     ev = evaluator(data)
-    assert ev.at(L_PFPRE) == pytest.approx(
-        ACQUIRER["pretax_income"] + TARGET["pretax_income"]
-        - NEW_DEBT * ASSUMPTIONS["cost_of_debt"] - CASH * ASSUMPTIONS["interest_on_cash"])
+    assert ev.at(L_ADJ) == pytest.approx(
+        -NEW_DEBT * ASSUMPTIONS["cost_of_debt"] - CASH * ASSUMPTIONS["interest_on_cash"])
 
 
 def test_the_premium_line_is_omitted_without_a_target_price():
@@ -335,8 +352,8 @@ def test_the_deferred_tax_increases_goodwill_rather_than_being_ignored():
 def test_the_amortisation_is_charged_against_pro_forma_earnings():
     """The link that makes the allocation more than a memo."""
     s = ppa_sheet()
-    assert s.at("Less: amortisation of acquired intangibles") == pytest.approx(-AMORT)
-    assert s.at(L_PFPRE) == pytest.approx(PF_PRETAX - AMORT)
+    assert s.at("  Less: amortisation of acquired intangibles") == pytest.approx(-AMORT)
+    assert s.at(L_ADJ) == pytest.approx(ADJUSTMENTS - AMORT)
 
 
 def test_omitting_the_allocation_overstates_accretion():
@@ -353,7 +370,7 @@ def test_no_book_equity_means_no_allocation_block_at_all():
     """Nothing to allocate against, so no goodwill is claimed rather than a wrong one shown."""
     ws, _data, _s = build()
     assert "Goodwill created" not in labels(ws)
-    assert "Less: amortisation of acquired intangibles" not in labels(ws)
+    assert "  Less: amortisation of acquired intangibles" not in labels(ws)
 
 
 def test_book_equity_without_write_ups_still_allocates():
@@ -479,3 +496,69 @@ def test_an_all_cash_deal_still_balances():
     s = bs_sheet(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0})
     assert s.at("Check: assets less liabilities and equity (must be 0)") == \
         pytest.approx(0.0, abs=1e-9)
+
+
+# --- the accretion must measure the DEAL, not a tax-rate change -----------------------------
+
+def test_a_differing_effective_tax_rate_does_not_create_phantom_accretion():
+    """The defect this construction exists to prevent, and the worst finance error the engine had.
+
+    Adding the two PRE-TAX incomes and applying one assumed rate re-taxes the acquirer's own
+    earnings. An acquirer earning 500 on 700 pre-tax -- a 28.6% effective rate -- measured against
+    a 21% deal assumption reported 13.05% accretion where the truth was 3.45%. It can flip the
+    sign, and nothing on the sheet showed why.
+
+    Here the deal is all-stock with no debt, no cash and no synergies, so there is NOTHING for the
+    tax rate to act on. Whatever `tax_rate` is passed, the answer must not move.
+    """
+    acq = {"name": "A", "net_income": 500.0, "pretax_income": 700.0,
+           "shares": 100.0, "price": 50.0}
+    tgt = {"name": "T", "net_income": 100.0, "pretax_income": 130.0,
+           "shares": 40.0, "price": 20.0}
+    base = {"offer_price": 20.0, "cash_pct": 0.0, "stock_pct": 1.0, "debt_pct": 0.0,
+            "cost_of_debt": 0.0, "interest_on_cash": 0.0}
+
+    shares = acq["shares"] + base["offer_price"] * tgt["shares"] / acq["price"]
+    truth = (acq["net_income"] + tgt["net_income"]) / shares / (
+        acq["net_income"] / acq["shares"]) - 1
+
+    seen = []
+    for rate in (0.10, 0.21, 0.35):
+        data, _ = modeling.build({"model_type": "merger", "company": "D", "units": "USD m",
+                                  "acquirer": dict(acq), "target": dict(tgt),
+                                  "assumptions": dict(base, tax_rate=rate)})
+        ev = evaluator(data)
+        assert ev.at(L_ACC_PCT) == pytest.approx(truth, abs=1e-9), (
+            f"tax_rate {rate} moved the accretion; it must only tax the deal adjustments")
+        seen.append(ev.at(L_ACC_PCT))
+    assert max(seen) - min(seen) < 1e-12
+    assert truth == pytest.approx(0.0344827586, abs=1e-8), "the true answer, worked by hand"
+
+
+def test_the_tax_rate_still_bites_on_the_adjustments():
+    """The other half: it must not be inert. Synergies are new income and are taxed."""
+    low = evaluator(modeling.build(spec(assumptions={"tax_rate": 0.10}))[0]).at(L_PFNI)
+    high = evaluator(modeling.build(spec(assumptions={"tax_rate": 0.40}))[0]).at(L_PFNI)
+    assert low != pytest.approx(high)
+
+
+def test_transaction_fees_are_not_given_a_tax_shield():
+    """Expensed under ASC 805, but advisory and equity-issuance costs are largely non-deductible
+    facilitative costs. The old ordering put them above the tax line and handed them a full
+    shield, which flattered every deal that paid a fee."""
+    with_fee = evaluator(modeling.build(spec(
+        assumptions={"transaction_fee_pct": 0.01}))[0]).at(L_PFNI)
+    without = evaluator(modeling.build(spec(
+        assumptions={"transaction_fee_pct": 0.0}))[0]).at(L_PFNI)
+    assert without - with_fee == pytest.approx(FEES), "the full fee, not the after-tax fee"
+
+
+def test_both_accretion_bases_are_shown_and_differ_by_the_synergies():
+    """'Dilutive by 4% before synergies, accretive by 3% with 200 of run-rate' is the entire
+    conversation. A headline that silently includes synergies invites a reader to quote it as
+    though the deal works unconditionally."""
+    ev = evaluator(build()[1])
+    pre, post = ev.at(L_PF_EPS_PRE), ev.at(L_PF_EPS)
+    assert post > pre
+    assert (post - pre) * PF_SHARES == pytest.approx(
+        ASSUMPTIONS["synergies"] * (1 - ASSUMPTIONS["tax_rate"]))

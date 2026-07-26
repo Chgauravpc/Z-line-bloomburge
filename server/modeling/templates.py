@@ -295,10 +295,41 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     tv_row = r_tv if r_tv else r_tv_exit
     r_pv_tv = _kv(sheet, "PV of terminal value", f"={vc}{tv_row}*{col(fcn)}{r_df}")
     r_ev = _kv(sheet, "Enterprise value", f"={vc}{r_pv_sum}+{vc}{r_pv_tv}", bold=True)
+
+    # The cheapest credibility line in the whole file, and it was missing. A DCF where the
+    # terminal value is 85% of enterprise value is not really a DCF -- it is a terminal-multiple
+    # assumption with five years of decoration in front of it, and the reader is entitled to know
+    # which they are looking at before they argue about the growth rate.
+    _kv(sheet, "Terminal value as % of enterprise value",
+        f"={vc}{r_pv_tv}/{vc}{r_ev}", fmt=FMT["pct"])
+
     r_eq = _kv(sheet, "Less: net debt -> equity value",
                f"={vc}{r_ev}-{a('net_debt')}", bold=True)
     r_ps = _kv(sheet, "Implied value per share",
                f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
+
+    # Each method expressed in the other's units. A reviewer's first question about a Gordon TV is
+    # "what exit multiple does that imply?", and about an exit multiple "what perpetuity growth is
+    # baked in?". Both cells already existed adjacent and were never divided.
+    sheet.blank()
+    if has_gordon:
+        terminal_ebitda = f"({col(fcn)}{rows['dcf_ebit']}+{col(fcn)}{rows['dcf_da']})"
+        _kv(sheet, "Cross-check: exit multiple implied by the Gordon terminal value",
+            _guarded(f"{vc}{r_tv}/{terminal_ebitda}", terminal_ebitda), fmt=FMT["x"])
+    if has_exit:
+        # Invert the Gordon formula for g:  TV = FCF*(1+g)/(w-g)  ->  g = (TV*w - FCF)/(TV + FCF)
+        last_fcf_ref = f"{col(fcn)}{rows['dcf_fcf']}"
+        _kv(sheet, "Cross-check: perpetuity growth implied by the exit multiple",
+            _guarded(f"({vc}{r_tv_exit}*{wacc}-{last_fcf_ref})/({vc}{r_tv_exit}+{last_fcf_ref})",
+                     f"{vc}{r_tv_exit}+{last_fcf_ref}"),
+            fmt=FMT["pct"])
+
+    # The Gordon perpetuity is undefined at g >= WACC. Validation refuses that when both are
+    # literal inputs, but WACC may be DERIVED from CAPM components, in which case validation
+    # cannot see it -- so the sheet says so itself.
+    if has_gordon:
+        _kv(sheet, "Check: WACC less terminal growth (must be above 0)",
+            f"={wacc}-{a('terminal_growth')}", fmt=FMT["pct"])
 
     # The grid always perturbs the method that DRIVES the bridge, so its centre cell equals the
     # model's own answer. When both methods are supplied Gordon drives and the exit multiple is a
@@ -311,7 +342,8 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
                      axis_label="terminal growth", axis_base=a("terminal_growth"),
                      axis_steps=_GROWTH_STEPS, axis_fmt=FMT["pct"],
-                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})")
+                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})",
+                     guard_axis=True)
     elif has_exit:
         terminal_ebitda = f"(${col(fcn)}${rows['dcf_ebit']}+${col(fcn)}${rows['dcf_da']})"
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
@@ -347,7 +379,8 @@ _EXIT_STEPS = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
 
 def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, a, wacc: str, *,
-                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr) -> None:
+                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr,
+                 guard_axis: bool = False) -> None:
     """WACC against a second driver, as a grid of implied value per share.
 
     Each cell re-runs the WHOLE valuation at its own pair of inputs, as one formula: SUMPRODUCT
@@ -358,6 +391,10 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
     `x`, which is the only part that differs between the two methods. Deliberately NOT a native
     Excel what-if Data Table -- see docs/MODELING.md section 3e for why a `TABLE()` cell would be
     a worse artifact here, and one this suite could not check.
+
+    `guard_axis` is for the Gordon grid, whose second axis is a growth rate: the grid steps WACC
+    down and growth up, so its corner cells can cross g >= WACC where the perpetuity is undefined.
+    The exit-multiple grid has no such crossing and needs no guard.
     """
     sheet.blank(2)
     sheet.ws.cell(sheet.cursor, LABEL_COL,
@@ -390,11 +427,15 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
         w = f"$A${r}"
         for j, x in enumerate(axis_cells):
             c = FIRST_DATA_COL + j
-            formula = (
-                f"=(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
-                f"+{tv_expr(w, x)}*(1+{w})^-{n}"
-                f"-{a('net_debt')})/{a('shares_outstanding')}"
-            )
+            body = (f"(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
+                    f"+{tv_expr(w, x)}*(1+{w})^-{n}"
+                    f"-{a('net_debt')})/{a('shares_outstanding')}")
+            # A Gordon grid steps the WACC DOWN and the growth UP, so on a low-WACC model the
+            # corner cells cross g >= w -- where the perpetuity is undefined. Unguarded, this grid
+            # printed -2.3e17 in one cell and #DIV/0! in another, on the page a client looks at
+            # longest. `n/m` is the same answer the rest of the engine gives for an undefined
+            # figure, and it degrades the corner instead of destroying the table.
+            formula = f"=IF({w}<={x},\"n/m\",{body})" if guard_axis else f"={body}"
             cell = sheet.ws.cell(r, c, formula)
             cell.number_format = "#,##0.00"
         sheet.cursor += 1
@@ -1498,36 +1539,67 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
     sheet.cursor += 1
-    r_combined = _kv(sheet, "Combined pre-tax income",
-                     f"={b}{ar['pretax_income']}+{b}{tr['pretax_income']}")
-    r_syn = _kv(sheet, "Plus: pre-tax synergies", f"={a('synergies')}"
+    # Start from the two companies' REPORTED net income, and tax only the DEAL ADJUSTMENTS.
+    #
+    # This block used to add the two PRE-TAX incomes and apply one `tax_rate` to the total, while
+    # the standalone EPS it is compared against used the acquirer's actual reported net income.
+    # That silently re-taxes the acquirer's own earnings at an assumed rate, so the "accretion"
+    # partly measures a tax-rate change rather than the deal. It is not a rounding item and it can
+    # flip the sign: an acquirer earning 500 on 700 pre-tax (28.6% effective) against a 21%
+    # assumption reported 13.05% accretion where the truth was 3.45%.
+    #
+    # Each side keeps its own effective rate by construction, because each side's reported net
+    # income already embeds it. Only the adjustments -- synergies, interest, foregone interest,
+    # amortisation -- are new income or expense, so only they are taxed.
+    r_combined = _kv(sheet, "Combined net income (as reported, both sides)",
+                     f"={b}{ar['net_income']}+{b}{tr['net_income']}")
+
+    ws.cell(sheet.cursor, LABEL_COL, "  Deal adjustments, pre-tax").font = SUB_FONT
+    sheet.cursor += 1
+    r_syn = _kv(sheet, "  Plus: pre-tax synergies", f"={a('synergies')}"
                 if _is_num((spec.get('assumptions') or {}).get('synergies')) else "=0")
-    r_int = _kv(sheet, "Less: interest on new debt",
+    r_int = _kv(sheet, "  Less: interest on new debt",
                 f"=-{b}{r_newdebt}*{a('cost_of_debt')}")
     # The cost of paying cash. Easy to leave out, and leaving it out makes every cash deal look
     # better than it is -- the acquirer gives up the return it was earning on that balance.
-    r_foregone = _kv(sheet, "Less: interest foregone on cash used",
+    r_foregone = _kv(sheet, "  Less: interest foregone on cash used",
                      f"=-{b}{r_cash}*{a('interest_on_cash')}")
-    r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
     r_amort_exp = None
     if r_amort is not None:
-        r_amort_exp = _kv(sheet, "Less: amortisation of acquired intangibles",
+        r_amort_exp = _kv(sheet, "  Less: amortisation of acquired intangibles",
                           f"=-{b}{r_amort}")
-    pf_terms = f"{b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}"
+    adj_terms = f"{b}{r_syn}+{b}{r_int}+{b}{r_foregone}"
     if r_amort_exp is not None:
-        pf_terms += f"+{b}{r_amort_exp}"
-    r_pfpre = _kv(sheet, "Pro-forma pre-tax income", f"={pf_terms}")
-    r_pfni = _kv(sheet, "Pro-forma net income",
-                 f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
+        adj_terms += f"+{b}{r_amort_exp}"
+    r_adj = _kv(sheet, "Total deal adjustments, pre-tax", f"={adj_terms}")
+    r_adj_tax = _kv(sheet, "Less: tax on the adjustments",
+                    f"=-{b}{r_adj}*{a('tax_rate')}")
 
+    # Transaction fees sit BELOW the tax line, not inside the adjustments. They are expensed under
+    # ASC 805, but advisory and equity-issuance costs are largely non-deductible facilitative
+    # costs, so giving them a full tax shield -- which the old ordering did -- overstates earnings.
+    r_fees_exp = _kv(sheet, "Less: transaction fees expensed (not tax-effected)",
+                     f"=-{b}{r_fees}")
+    r_pfni = _kv(sheet, "Pro-forma net income",
+                 f"={b}{r_combined}+{b}{r_adj}+{b}{r_adj_tax}+{b}{r_fees_exp}", bold=True)
+    # Kept for the breakeven solve below, which works in pre-tax terms.
     # --- the answer --------------------------------------------------------------------
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "ACCRETION / (DILUTION)").font = SECTION_FONT
     sheet.cursor += 1
     r_sa_eps = _kv(sheet, "Acquirer standalone EPS",
                    f"={b}{ar['net_income']}/{b}{ar['shares']}", fmt="#,##0.00")
-    r_pf_eps = _kv(sheet, "Pro-forma EPS", f"={b}{r_pfni}/{b}{r_pfsh}", bold=True,
-                   fmt="#,##0.00")
+
+    # Both bases, side by side. "Dilutive by 4% before synergies, accretive by 3% with 200 of
+    # run-rate" is the entire conversation, and a headline that silently includes synergies invites
+    # a reader to quote it as though the deal works unconditionally.
+    r_pf_eps_pre = _kv(sheet, "Pro-forma EPS, before synergies",
+                       f"=({b}{r_pfni}-{b}{r_syn}*(1-{a('tax_rate')}))/{b}{r_pfsh}",
+                       fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) %, before synergies",
+        f"={b}{r_pf_eps_pre}/{b}{r_sa_eps}-1", fmt=FMT["pct"])
+    r_pf_eps = _kv(sheet, "Pro-forma EPS, with synergies", f"={b}{r_pfni}/{b}{r_pfsh}",
+                   bold=True, fmt="#,##0.00")
     _kv(sheet, "Accretion / (dilution) per share", f"={b}{r_pf_eps}-{b}{r_sa_eps}",
         fmt="#,##0.00")
     _kv(sheet, "Accretion / (dilution) %", f"={b}{r_pf_eps}/{b}{r_sa_eps}-1", bold=True,
@@ -1537,15 +1609,19 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "BREAKEVEN").font = SECTION_FONT
     sheet.cursor += 1
-    # Solve pro-forma EPS = standalone EPS for the synergies. Rearranged so every term on the right
-    # is a cell already on the sheet: required pre-tax income, less what the deal already produces.
-    # The label names the row; the cell beside it shows the arithmetic. Spelling the formula out
-    # in the label too made it 93 characters, which no sensible column width accommodates.
-    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality",
-                f"={b}{r_sa_eps}*{b}{r_pfsh}/(1-{a('tax_rate')})")
-    _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
-        if _is_num((spec.get('assumptions') or {}).get('synergies'))
-        else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+    # Solve pro-forma EPS = standalone EPS for the synergies, through the corrected tax treatment.
+    #
+    #   pro-forma NI = combined NI + adjustments x (1 - t) - fees
+    # so for EPS neutrality:
+    #   adjustments = (standalone EPS x pro-forma shares - combined NI + fees) / (1 - t)
+    # and the synergies needed are that, less the adjustments the deal already produces excluding
+    # whatever synergies were assumed.
+    r_req = _kv(sheet, "Net income needed for EPS neutrality",
+                f"={b}{r_sa_eps}*{b}{r_pfsh}")
+    r_req_adj = _kv(sheet, "Pre-tax adjustments needed to get there",
+                    f"=({b}{r_req}-{b}{r_combined}-{b}{r_fees_exp})/(1-{a('tax_rate')})")
+    _kv(sheet, "Synergies required to break even",
+        f"={b}{r_req_adj}-{b}{r_adj}+{b}{r_syn}", bold=True)
 
     # --- pro-forma combined balance sheet --------------------------------------------------
     # Needs both sides' totals AND the allocation, since goodwill and the deferred tax are what
@@ -1743,12 +1819,19 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.cursor += 1
     r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
                     f"={a('existing_debt')}-{a('cash')}")
-    r_lev = _kv(sheet, "Net debt / EBITDA", f"={b}{r_netdebt}/{a('ebitda')}", fmt=FMT["x"])
-    r_cov = _kv(sheet, "EBIT / interest", f"={a('ebit')}/{a('existing_interest')}", fmt=FMT["x"])
+    # Guarded, like the ratio sheet. A debt-free company reports no interest expense -- and "how
+    # much more can we borrow?" is exactly the question such a company asks -- so zero here is
+    # ordinary, not exotic. Unguarded it put #DIV/0! in three cells and propagated into the
+    # binding-covenant and total-debt rows.
+    r_lev = _kv(sheet, "Net debt / EBITDA",
+                _guarded(f"{b}{r_netdebt}/{a('ebitda')}", a('ebitda')), fmt=FMT["x"])
+    r_cov = _kv(sheet, "EBIT / interest",
+                _guarded(f"{a('ebit')}/{a('existing_interest')}", a('existing_interest')),
+                fmt=FMT["x"])
     _kv(sheet, "Headroom on the leverage covenant (turns)",
-        f"={a('max_leverage')}-{b}{r_lev}", fmt=FMT["x"])
+        _guarded(f"{a('max_leverage')}-{b}{r_lev}", a('ebitda')), fmt=FMT["x"])
     _kv(sheet, "Headroom on the coverage covenant (turns)",
-        f"={b}{r_cov}-{a('min_coverage')}", fmt=FMT["x"])
+        _guarded(f"{b}{r_cov}-{a('min_coverage')}", a('existing_interest')), fmt=FMT["x"])
 
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "CAPACITY UNDER EACH TEST").font = SECTION_FONT
@@ -1761,11 +1844,16 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
     # Coverage: interest may rise until EBIT/interest hits the floor. The room left, divided by the
     # rate on new money, is how much more can be borrowed.
     r_maxint = _kv(sheet, "Maximum interest at the coverage covenant",
-                   f"={a('ebit')}/{a('min_coverage')}")
+                   _guarded(f"{a('ebit')}/{a('min_coverage')}", a('min_coverage')))
     r_capcov = _kv(sheet, "  incremental debt available",
-                   f"=({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}")
+                   _guarded(f"({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}",
+                            a('marginal_rate')))
 
     sheet.blank()
+    # Two cell REFERENCES, not a range: r_maxint sits between the two capacity rows and a range
+    # would sweep it in. Excel's MIN ignores text in reference arguments, so an "n/m" from either
+    # guarded test drops out and the other test's answer stands, rather than the n/m propagating
+    # into the headline.
     r_bind = _kv(sheet, "Incremental debt capacity (the tighter test)",
                  f"=MIN({b}{r_caplev},{b}{r_capcov})", bold=True)
     # Naming the binding covenant matters more than the number: it tells the reader which lever to

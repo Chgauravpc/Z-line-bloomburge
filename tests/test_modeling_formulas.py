@@ -454,7 +454,7 @@ def test_dcf_grows_revenue_off_the_supplied_total_not_a_single_line(dcf):
 def test_sensitivity_grid_centre_equals_the_base_case(dcf):
     ws = dcf.ws
     grid = [(c.row, c.column) for row in ws.iter_rows() for c in row
-            if isinstance(c.value, str) and c.value.startswith("=(SUMPRODUCT(")]
+            if isinstance(c.value, str) and "SUMPRODUCT(" in c.value]
     rows = sorted({r for r, _ in grid})
     cols = sorted({c for _, c in grid})
     assert (len(rows), len(cols)) == (5, 5)
@@ -465,7 +465,7 @@ def test_sensitivity_grid_centre_equals_the_base_case(dcf):
 def test_sensitivity_grid_moves_the_right_way(dcf):
     ws = dcf.ws
     grid = [(c.row, c.column) for row in ws.iter_rows() for c in row
-            if isinstance(c.value, str) and c.value.startswith("=(SUMPRODUCT(")]
+            if isinstance(c.value, str) and "SUMPRODUCT(" in c.value]
     rows = sorted({r for r, _ in grid})
     cols = sorted({c for _, c in grid})
     across = [dcf.value(ws.cell(rows[2], c).coordinate) for c in cols]
@@ -492,7 +492,7 @@ def _exit_dcf(**over):
 
 def _grid(s):
     cells = [(c.row, c.column) for row in s.ws.iter_rows() for c in row
-             if isinstance(c.value, str) and c.value.startswith("=(SUMPRODUCT(")]
+             if isinstance(c.value, str) and "SUMPRODUCT(" in c.value]
     return sorted({r for r, _ in cells}), sorted({c for _, c in cells})
 
 
@@ -756,3 +756,77 @@ def test_loan_payment_splits_into_interest_and_principal():
 def test_choose_selects_a_scenario():
     ev = scratch({"B1": 2.0, "Z1": "=CHOOSE(B1,10,20,30)"})
     assert ev.value("Z1") == 20
+
+
+# --- the perpetuity has to be defined -------------------------------------------------------
+
+def _dcf_spec(**over):
+    a = {"revenue_growth": 0.05, "ebit_margin": 0.2, "tax_rate": 0.25, "da_pct_revenue": 0.05,
+         "capex_pct_revenue": 0.05, "nwc_pct_revenue": 0.01, "net_debt": 200.0,
+         "shares_outstanding": 100.0, "wacc": 0.09, "terminal_growth": 0.025}
+    a.update(over)
+    return {"model_type": "dcf", "company": "X", "units": "USD m", "periods": ["FY2024"],
+            "forecast_periods": ["FY2025", "FY2026", "FY2027"],
+            "sections": {"revenue": [{"label": "R", "values": [1000.0]}]}, "assumptions": a}
+
+
+def test_terminal_growth_above_the_discount_rate_is_refused():
+    """Gordon growth needs g < WACC. Above it the perpetuity is undefined, and this used to build
+    happily and return -34.75 per share -- a nonsense valuation with no warning attached."""
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(_dcf_spec(wacc=0.08, terminal_growth=0.12))
+    assert any("below the discount rate" in p for p in exc.value.problems)
+
+
+def test_terminal_growth_equal_to_the_discount_rate_is_refused():
+    with pytest.raises(modeling.SpecIncomplete):
+        modeling.build(_dcf_spec(wacc=0.08, terminal_growth=0.08))
+
+
+def test_an_exit_multiple_needs_no_growth_check():
+    """The exit-multiple route has no perpetuity, so a high growth rate is only a forecast input."""
+    spec = _dcf_spec(wacc=0.08, exit_multiple=9.0)
+    del spec["assumptions"]["terminal_growth"]
+    modeling.build(spec)
+
+
+def test_the_sensitivity_grid_degrades_to_nm_where_growth_crosses_the_discount_rate():
+    """The grid steps WACC down and growth up, so a low-WACC model crosses g >= w in the corner.
+    Unguarded it printed -2.3e17 in one cell and #DIV/0! in another, on the page a client looks
+    at longest."""
+    s = sheet(modeling.build(_dcf_spec(wacc=0.065, terminal_growth=0.05))[0])
+    cells = [(c.row, c.column) for row in s.ws.iter_rows() for c in row
+             if isinstance(c.value, str) and "SUMPRODUCT(" in c.value]
+    values = [s.value(s.ws.cell(r, c).coordinate) for r, c in cells]
+    assert "n/m" in values, "the crossing cells must read n/m"
+    numeric = [v for v in values if not isinstance(v, str)]
+    assert numeric, "the rest of the grid must still compute"
+    assert all(v > 0 for v in numeric), f"no negative value per share: {numeric}"
+
+
+def test_the_sheet_carries_its_own_growth_check_for_the_derived_wacc_path():
+    """WACC can be derived from CAPM components, where validation cannot see it -- so the sheet
+    states the constraint itself."""
+    s = sheet(modeling.build(_dcf_spec())[0])
+    assert s.at("Check: WACC less terminal growth (must be above 0)") == pytest.approx(0.065)
+
+
+# --- disclosures a valuation reviewer asks for ------------------------------------------------
+
+def test_the_terminal_value_share_of_enterprise_value_is_on_the_page():
+    """A DCF where the terminal value is 84% of EV is a terminal-multiple bet with five years of
+    decoration in front of it, and the reader is entitled to know which they are looking at."""
+    s = sheet(modeling.build(_dcf_spec())[0])
+    share = s.at("Terminal value as % of enterprise value")
+    assert share == pytest.approx(s.at("PV of terminal value") / s.at("Enterprise value"))
+    assert 0.5 < share < 1.0
+
+
+def test_each_terminal_method_is_expressed_in_the_others_units():
+    """The first question about a Gordon TV is 'what exit multiple is that?', and about an exit
+    multiple 'what growth is baked in?'. Both cells already sat adjacent and were never divided."""
+    s = sheet(modeling.build(_dcf_spec(exit_multiple=9.0))[0])
+    implied_mult = s.at("Cross-check: exit multiple implied by the Gordon terminal value")
+    implied_g = s.at("Cross-check: perpetuity growth implied by the exit multiple")
+    assert 1.0 < implied_mult < 40.0
+    assert -0.05 < implied_g < s.at("Check: WACC less terminal growth (must be above 0)") + 0.09
