@@ -57,7 +57,21 @@ def _curve() -> dict[str, float]:
 
 
 def _years_to(expiry: date, today: date | None = None) -> float:
-    """Calendar years to expiry. Actual/365, which is the convention Black-Scholes is quoted on."""
+    """Calendar years to expiry. Actual/365, which is the convention Black-Scholes is quoted on.
+
+    "Today" is the **UTC** calendar day -- the convention everything else here dates by, including
+    `asOf` below and `builder.prepared_line()` in the modelling engine. Worth stating because it
+    is not free: it decides whether an option sitting on the boundary is live or expired, and
+    anything comparing against a LOCAL date disagrees with it for part of every day. Not
+    hypothetical -- the tests for the two boundary cases did exactly that, and failed for five and
+    a half hours a day in UTC+5:30.
+
+    **A US-listed option expires on a New York calendar day, not a UTC one**, so between 20:00 and
+    midnight ET this reports an option expiring "today" in the market's own terms as still having a
+    day to run. Left as UTC deliberately rather than changed in passing: `America/New_York` would
+    be the first timezone convention in this codebase and needs `tzdata` on Windows, which is a
+    decision about the whole terminal rather than about this function.
+    """
     return (expiry - (today or datetime.now(timezone.utc).date())).days / _DAYS_PER_YEAR
 
 
