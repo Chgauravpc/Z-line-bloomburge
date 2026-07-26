@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from server import config, llm, llm_budget, modeling, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
-from server.modeling import schema, store, uploads
+from server.modeling import schema, store, templates, uploads
 
 log = logging.getLogger("zlcg.model_copilot")
 
@@ -620,20 +620,47 @@ def _build_comps(session: Session, target, tickers) -> str:
         if gaps:
             missing[c["ticker"]] = gaps
     log.info("built comps for %s (%d peers, %d bytes)", t, len(peers), len(data))
+    # Read off the sheet's own column table rather than restated here. The hand-written list this
+    # replaced went stale the moment the forward multiples were added, and a live run then had the
+    # model describing forward EBITDA, EBIT and free-cash-flow multiples that do not exist -- it
+    # had nothing truthful to read, so it filled the gap from memory.
+    estimates = {tk: _estimate_basis(c) for tk, c in
+                 ((c["ticker"], c) for c in [spec["target"], *spec["peers"]])
+                 if _estimate_basis(c)}
     return json.dumps({
         "status": "comps workbook built and ready to download",
         "target": t,
         "peers": peers,
-        "multiples": ["EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"],
-        "peerStatistics": "median, mean, min and max over the peer rows only",
+        "multiples": [label for _c, label, _m, _ev, _ps in templates._MULT_COLS],
+        "trailingMultiplesAreOn": "LTM where the filings support it, else the fiscal year; the "
+                                  "Income period column on each row says which",
+        "forwardMultiplesAreConsensusEstimates": estimates or
+            "no analyst coverage for any row -- the forward columns all read n/m",
+        "peerStatistics": "median, mean, min and max over the peer rows only, plus n -- how many "
+                          "peers each multiple actually covers",
         "driversMissingShownAsNM": missing,
         "summary": summary,
         "note": ("Every multiple is a live Excel formula; the Sources sheet and per-cell notes "
                  "trace each figure to its filing. Tell the user which drivers are n/m and why "
                  "-- e.g. banks do not report EBITDA's components cleanly, so their EV/EBITDA "
                  "and EV/EBIT show n/m. Never state a computed multiple yourself; the workbook "
-                 "computes them on open."),
+                 "computes them on open. Describe ONLY the multiples listed above: the workbook "
+                 "has no forward EBITDA, EBIT or free-cash-flow multiple, because no consensus "
+                 "for those is available here. Say plainly that the forward columns are "
+                 "estimates, and give the fiscal year END DATE and analyst count from the field "
+                 "above rather than calling it 'next year' -- FY1 is the year IN PROGRESS."),
     })
+
+
+def _estimate_basis(c: dict) -> str:
+    """What one row's consensus is on, for the tool result. Empty when the row has none."""
+    if not any(isinstance(c.get(k), (int, float)) for k in ("fwdEps", "fwdRevenue")):
+        return ""
+    counts = [int(c[f"{k}Analysts"]) for k in ("fwdEps", "fwdRevenue")
+              if isinstance(c.get(f"{k}Analysts"), (int, float))]
+    end = c.get("fwdPeriodEnd") or "period not stated"
+    n = f", {min(counts)}-{max(counts)} analysts" if counts else ", analyst count not stated"
+    return f"consensus for the fiscal year ending {end}{n}"
 
 
 # What build_model offers. Widened deliberately, one entry at a time, as each type is finished

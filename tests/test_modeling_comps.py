@@ -544,3 +544,28 @@ def test_the_router_puts_the_cached_consensus_on_the_row(seeded):
     assert by_ticker["AAPL"]["fwdEps"] == pytest.approx(8.0)
     assert by_ticker["AAPL"]["fwdPeriodEnd"] == "2026-12-31"
     assert by_ticker["ORCL"]["fwdRevenue"] is None and by_ticker["ORCL"]["fwdEps"] is None
+
+
+def test_the_build_result_lists_every_multiple_the_sheet_actually_has(seeded):
+    """Read off `_MULT_COLS`, not restated. The hand-written list this replaced went stale the
+    moment the forward multiples were added, and a live run then had the model describing forward
+    EBITDA, EBIT and free-cash-flow multiples that do not exist -- it had nothing truthful to
+    read, so it filled the gap from memory."""
+    session = mc.Session(None)
+    out = json.loads(mc._build_comps(session, "AAPL", ["MSFT", "NVDA", "JPM"]))
+    assert out["multiples"] == [label for _c, label, _m, _ev, _ps in T._MULT_COLS]
+    assert any("Fwd" in m for m in out["multiples"])
+
+
+def test_the_build_result_says_what_the_forward_columns_are_on(seeded):
+    basis = json.loads(mc._build_comps(mc.Session(None), "AAPL", ["MSFT", "NVDA", "ORCL"])
+                       )["forwardMultiplesAreConsensusEstimates"]
+    assert basis["AAPL"] == "consensus for the fiscal year ending 2026-12-31, 20-22 analysts"
+    # ORCL has no coverage in the fixture, so it must not claim any.
+    assert "ORCL" not in basis
+
+
+def test_the_build_result_reports_no_coverage_rather_than_an_empty_field(seeded):
+    cache.set("estimates", {t: {} for t in ("AAPL", "MSFT", "NVDA", "JPM")})
+    out = json.loads(mc._build_comps(mc.Session(None), "AAPL", ["MSFT", "NVDA", "JPM"]))
+    assert "read n/m" in out["forwardMultiplesAreConsensusEstimates"]
