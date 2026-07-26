@@ -458,6 +458,37 @@ inventing a life would be a charge nobody chose. The agent is told to ask for th
 say the accretion is stated *before purchase accounting* when the user does not have them, rather
 than quietly dropping the point.
 
+#### Pro-forma combined balance sheet
+
+Give both parties `assets` and `liabilities` as well, and the sheet combines them:
+
+```
+Pro-forma assets      = both sides' assets + write-up + intangibles + goodwill
+                        − cash paid − fees net of tax
+Pro-forma liabilities = both sides' liabilities + new debt + deferred tax
+Pro-forma equity      = acquirer equity + stock issued − fees net of tax
+Check: assets less liabilities and equity (must be 0)
+```
+
+The target's own equity is **not** carried forward — it is replaced by what was paid for it, which
+is the whole point of purchase accounting. A second check proves the equity implied by the target's
+totals equals the book equity the allocation consumed, so the two halves of the sheet cannot end up
+describing different companies. An inconsistency is *shown* rather than refused: a user may
+legitimately allocate against a different figure, and the row makes that visible instead of
+absorbing it.
+
+**That the balance sheet balances is the model's structural proof**, the counterpart to the
+breakeven round-trip on the earnings side. Goodwill and the deferred tax are exactly what make the
+two halves meet, so an error in the allocation, the consideration mix or the funding shows up here
+as a non-zero rather than as a plausible balance sheet. Tests hold it at zero for all-cash,
+all-stock and mixed deals.
+
+Transaction fees are netted to their after-tax amount on both sides. Fees are paid in cash but cost
+equity only net of the relief, and the difference is a deferred tax asset — netting is the same
+balance sheet with one row instead of two, and it keeps the identity exact. Both parties' totals
+plus the allocation are required; absent any of them the block does not appear, rather than one
+that balances only because something was plugged.
+
 ### 3h. Sum of the parts
 
 Each business valued on its own metric and multiple, then summed, less a conglomerate discount if
@@ -748,10 +779,16 @@ AI console.
 
 ## 10. Not built (deliberately)
 
-*(LBO and M&A were both listed here. Both exist now — see §3d and §3g. What the merger model does
-**not** yet do is produce pro-forma combined statements or a purchase-price allocation with
-goodwill and asset write-ups; it answers the EPS question, which is the one a deal is usually
-judged on first. Those remain follow-ons in issue #37.)*
+*(LBO and M&A were both listed here, and later the merger model's missing purchase-price
+allocation and pro-forma combined statements. All of it exists now — see §3d and §3g. Nothing on
+the issue #37 roadmap remains outstanding; what stays below is excluded on the merits.)*
+
+**A pro-forma combined income statement, line by line.** The merger model combines earnings at the
+pre-tax line and works down to EPS, which is the question a deal is judged on, and it combines the
+balance sheet in full because that is where the allocation has to prove itself. A line-by-line
+combined P&L would need both parties' full expense breakdowns — which filings do not tag (§5) — so
+it would be assembled almost entirely from figures the user typed twice. The EPS bridge answers the
+same question from data that exists.
 
 **Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
 model type does not collect. Forecast a balance sheet through `three_statement`, where the

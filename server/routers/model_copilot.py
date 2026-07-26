@@ -639,6 +639,9 @@ def _spec_doc() -> str:
                  "for these: without them the model omits intangible amortisation and reports "
                  "the deal as MORE accretive than it is. Goodwill and the deferred tax are "
                  "derived -- never supply either.")
+    lines.append("- merger adds a pro-forma combined balance sheet when BOTH parties also carry "
+                 "`assets` and `liabilities` and the allocation is present. Equity is derived "
+                 "from the totals, never supplied, and the sheet proves it balances.")
     lines.append("- credit_capacity is point-in-time and takes no periods: assumptions {ebitda, "
                  "ebit, existing_debt, existing_interest, cash, marginal_rate, max_leverage, "
                  "min_coverage}. It reports capacity under each covenant and the binding one.")

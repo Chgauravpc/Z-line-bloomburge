@@ -1429,6 +1429,7 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     # goodwill is claimed rather than a plausible-looking wrong one shown.
     asm = spec.get("assumptions") or {}
     r_amort = None
+    r_ppa = None
     if _is_num(tgt.get("book_equity")):
         sheet.blank()
         ws.cell(sheet.cursor, LABEL_COL, "PURCHASE PRICE ALLOCATION").font = SECTION_FONT
@@ -1449,6 +1450,7 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
                    f"={b}{r_excess}-{b}{r_wu}-{b}{r_intan}-{b}{r_dtl}", bold=True)
         _kv(sheet, "Check: allocation less purchase price (must be 0)",
             f"={b}{r_bv}+{b}{r_wu}+{b}{r_intan}+{b}{r_dtl}+{b}{r_gw}-{b}{r_price}")
+        r_ppa = (r_gw, r_wu, r_intan, r_dtl, r_bv)
         # The link that makes this more than a memo. New intangibles amortise, and that charge is
         # real against pro-forma earnings -- omitting it makes every deal with meaningful
         # intangibles look more accretive than it is.
@@ -1507,6 +1509,49 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
         if _is_num((spec.get('assumptions') or {}).get('synergies'))
         else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+
+    # --- pro-forma combined balance sheet --------------------------------------------------
+    # Needs both sides' totals AND the allocation, since goodwill and the deferred tax are what
+    # make the two halves meet. Absent any of them the block does not appear, rather than a
+    # balance sheet that balances only because something was plugged.
+    if r_ppa is not None and all(_is_num(p.get(k)) for p in (acq, tgt)
+                                 for k in ("assets", "liabilities")):
+        r_gw, r_wu, r_intan, r_dtl, r_bv = r_ppa
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA BALANCE SHEET").font = SECTION_FONT
+        sheet.cursor += 1
+
+        rows_bs = {}
+        for side, party in (("acquirer", acq), ("target", tgt)):
+            for key, label in (("assets", "  Total assets"), ("liabilities", "  Total liabilities")):
+                r = sheet.label_row(f"{party.get('name') or side}{label}")
+                ws.cell(r, FIRST_DATA_COL, party[key]).number_format = MONEY
+                rows_bs[f"{side}_{key}"] = r
+        r_aeq = _kv(sheet, "Acquirer equity (assets less liabilities)",
+                    f"={b}{rows_bs['acquirer_assets']}-{b}{rows_bs['acquirer_liabilities']}")
+        # The target's own equity is not carried forward -- it is replaced by what was paid for
+        # it. Proving it ties to the book equity used in the allocation stops the two halves of
+        # this sheet quietly describing different companies.
+        _kv(sheet, "Check: target equity less the book equity allocated (must be 0)",
+            f"={b}{rows_bs['target_assets']}-{b}{rows_bs['target_liabilities']}-{b}{r_bv}")
+
+        # Fees are paid in cash but only cost equity net of the tax relief, and the difference is
+        # a deferred tax asset. Netting both sides to the after-tax number is the same balance
+        # sheet with one row instead of two, and it keeps the identity exact.
+        r_fees_net = _kv(sheet, "Transaction fees, net of tax",
+                         f"=-{b}{r_fees}*(1-{a('tax_rate')})")
+        r_pf_assets = _kv(
+            sheet, "Pro-forma total assets",
+            f"={b}{rows_bs['acquirer_assets']}+{b}{rows_bs['target_assets']}"
+            f"+{b}{r_wu}+{b}{r_intan}+{b}{r_gw}-{b}{r_cash}+{b}{r_fees_net}", bold=True)
+        r_pf_liab = _kv(
+            sheet, "Pro-forma total liabilities",
+            f"={b}{rows_bs['acquirer_liabilities']}+{b}{rows_bs['target_liabilities']}"
+            f"+{b}{r_newdebt}-{b}{r_dtl}", bold=True)
+        r_pf_eq = _kv(sheet, "Pro-forma equity",
+                      f"={b}{r_aeq}+{b}{r_stock}+{b}{r_fees_net}", bold=True)
+        _kv(sheet, "Check: assets less liabilities and equity (must be 0)",
+            f"={b}{r_pf_assets}-{b}{r_pf_liab}-{b}{r_pf_eq}")
 
     _ = r_prem  # laid out for the reader; nothing downstream needs it
     _footer(sheet)
