@@ -619,9 +619,26 @@ that it will receive rows at all.
 So SOTP still takes its segments from the user, each naming its source, exactly as precedent
 transactions do. Three filers in ten is not a foundation for a model whose entire output is
 per-segment value, and feeding it one anyway would produce a wrong valuation wearing the appearance
-of a sourced one — the specific failure this engine exists to prevent. What has changed is that
-`fetch_segments` is now good enough to **suggest** segments for the user to confirm, which is the
-pattern comps already uses for peers. That is the natural next step and is not wired up.
+of a sourced one — the specific failure this engine exists to prevent.
+
+What `fetch_segments` *is* good enough for is **suggesting** segments the user confirms, and
+`get_segment_candidates(ticker)` now does that — the pattern comps already uses for peers. Four
+things keep a suggestion from turning into a citation:
+
+- **It gates on the universe before fetching.** `sec_client.memoized` caches per ticker and caches
+  the empty result too, so an ungated tool would let arbitrary strings from a chat turn grow a
+  cache dict with no eviction.
+- **An empty result is reported as an empty result.** Seven filers in ten return nothing, and
+  "no segments could be read" is not "the company has one segment" — the single most misreadable
+  outcome here, so it carries an explicit `WARNING:` and states the coverage out loud.
+- **It reports per segment which measures came back.** A row survives the parser only if it has
+  revenue; segment profit is often absent. A SOTP values each part on a metric, so a revenue-only
+  suggestion silently picks a revenue multiple for the user. Those segments are named in a warning
+  rather than passed on quietly.
+- **The filing reference is material, not a citation.** `form`, `filingDate` and `url` come back so
+  the user can cite them; `_validate_sotp` still requires a `source` per segment and still refuses
+  the build without one, and no build path reads this tool. A test pins that last part, because it
+  is the whole guarantee.
 
 ### 3i. Debt capacity and covenant headroom
 

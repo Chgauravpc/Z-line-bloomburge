@@ -455,13 +455,21 @@ MERGER = ModelType(
 # renewables arm are not the same asset and the market does not price them as one.
 #
 # Segment figures are SUPPLIED, not sourced, and that is a deliberate call rather than a gap left
-# for later. The terminal's segment scraper reads a filing's R-file tables, and measured across ten
-# large filers it returned clean segments for one: NextEra came back as a single "Corporate And
-# Eliminations" line, Disney as revenue categories (theme park admissions, merchandise licensing)
-# rather than business segments, Caterpillar as a table header, and five returned nothing at all.
-# It also captures no segment profit. Feeding that into a model whose entire output is per-segment
-# value would produce a wrong valuation wearing the appearance of a sourced one -- so the segments
-# come from the user, each with the source they name.
+# for later. The terminal's segment scraper reads a filing's R-file tables, and it is a great deal
+# better than it was: report selection now picks the right table for 9 of 9 filers that publish
+# one, and the parser keeps segment profit as well as revenue. The measurement that matters is
+# still the coverage, and it is 3 of 10 large filers -- KO, PG and DIS usable, the other seven
+# returning nothing.
+#
+# That is the good failure rather than the old one: the seven return NOTHING instead of table
+# headers, eliminations rows and revenue categories dressed as businesses. A caller can trust that
+# a row it receives is a real segment; it cannot trust that it will receive rows at all. Three in
+# ten is not a foundation for a model whose entire output is per-segment value, so the segments
+# still come from the user, each with the source they name.
+#
+# What the scraper IS good enough for is suggesting segments the user confirms, which is what
+# model_copilot.get_segment_candidates does -- the pattern comps already uses for peers. A
+# confirmed suggestion is still a user-supplied segment: `source` below stays required.
 SOTP = ModelType(
     key="sotp",
     title="Sum of the Parts",

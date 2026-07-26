@@ -481,11 +481,11 @@ Do not reopen these without new information — each has a written argument behi
 | Item | State | Notes |
 | --- | --- | --- |
 | Issue #37 — Modeling Agent v2 | ✅ Delivered | 15 types, all reachable |
-| P0-a land `feat/statements-reachable-and-ebitda` | ⬜ Open | 7 commits ahead of `main`. Needs a human: it is a merge to `main` |
+| P0-a land `feat/statements-reachable-and-ebitda` | ⏳ PR #58 | Down to ONE commit (`619b5f2`) -- #53/#55/#56 landed the rest. Conflicts with `main` resolved, mergeable, CI green. Merging is a human's call |
 | P0-b interest decision written into `MODELING.md` | ✅ Done | `MODELING.md` §3b — the chain drawn edge by edge, plus the two cycle traps and the pre-interest trap |
 | P0-c interest-vs-tranches conflict rule | ✅ Done | Resolved by construction: the interest ROW is driven by the schedule rather than competing with it, so there are never two sources |
-| P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. 1005 tests |
+| P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. Reopened by sub-plan A, which supplied the missing liability driver |
 | C item 3 — three contradictory tool descriptions | ✅ Done | All three rewritten; `TOOL_IMPLS` added so the roster is checkable past `_tools`' lambdas, with pins that fail on each old text |
 | Sub-plan A — debt link into `three_statement` | ✅ Done | Four-sheet workbook, three links by role, debt tie-out reads 0, no cycle. `cash_available` required and pre-interest (option 1) |
 | Sub-plan B — capex / depreciation schedule | ✅ Done | PP&E rolls forward, method switchable from a cell via CHOOSE over both arms, `ppe`/`capex` roles, audit exercises the block |
-| Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |
+| Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it |
