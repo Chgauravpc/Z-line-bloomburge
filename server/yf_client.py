@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 
 import pandas as pd
 import yfinance as yf
@@ -177,6 +178,89 @@ def fetch_fundamentals(ticker: str) -> dict:
         "hi52": round(hi52, 2) if hi52 else None,
         "lo52": round(lo52, 2) if lo52 else None,
         "beta": round(beta, 2) if beta else None,
+    }
+
+
+def _est_cell(df, period: str, column: str):
+    """One cell out of a yfinance estimate frame, or None if it is absent or not a number."""
+    if df is None or getattr(df, "empty", True):
+        return None
+    try:
+        v = df.loc[period, column]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    # Coerced through float() rather than isinstance-checked: pandas hands back numpy scalars,
+    # which are not Python ints or floats, and an isinstance guard silently dropped every
+    # revenue estimate and every analyst count on the first live run.
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else v   # NaN
+
+
+def fetch_estimates(ticker: str) -> dict:
+    """Sell-side consensus for the CURRENT fiscal year: EPS, revenue, and how many analysts.
+
+    A forward multiple is the multiple people actually quote, and the engine had only trailing
+    ones. But consensus is a different KIND of figure from everything else the comps table
+    carries: not as-filed, not derivable from a filing, and revised weekly. So it comes back
+    with the fiscal year it applies to and the number of contributors attached, and the
+    workbook labels it an estimate at every point of use. A "forward P/E" over an unnamed period
+    from an unstated number of analysts is a number a reader cannot check, which is the one
+    thing this engine does not ship.
+
+    The CURRENT fiscal year ('0y'), not the next one. Yahoo's own `forwardPE` uses '+1y', which
+    for a December filer in July is an estimate seventeen months out -- further than "forward"
+    means to anyone reading a comps table. FY1 is the year in progress, and it is named on the
+    sheet rather than implied.
+
+    Everything is None when the ticker has no coverage, which is the honest answer for a small
+    cap and renders as n/m rather than as a multiple over a guess.
+    """
+    empty = {"fwdEps": None, "fwdRevenue": None, "fwdPeriodEnd": None,
+             "fwdEpsAnalysts": None, "fwdRevenueAnalysts": None}
+    try:
+        t = yf.Ticker(ticker)
+        eps_df, rev_df = t.earnings_estimate, t.revenue_estimate
+        info = t.get_info()
+    except YFRateLimitError:
+        raise
+    except Exception:
+        log.warning("estimates fetch failed for %s", ticker, exc_info=True)
+        return empty
+
+    # Consensus in a currency other than the filings is not comparable and must not be silently
+    # divided into a USD price. Dropped rather than converted: an FX rate is another figure
+    # nobody supplied.
+    for df in (eps_df, rev_df):
+        cur = None if df is None or getattr(df, "empty", True) else df.get("currency")
+        if cur is not None and "0y" in getattr(cur, "index", []) and cur.get("0y") not in (
+                None, "USD"):
+            log.info("%s: consensus is in %s, not USD -- dropping the estimates",
+                     ticker, cur.get("0y"))
+            return empty
+
+    end = info.get("nextFiscalYearEnd")
+    period_end = None
+    if isinstance(end, (int, float)) and not isinstance(end, bool):
+        period_end = datetime.fromtimestamp(end, tz=timezone.utc).date().isoformat()
+        # A fiscal year end already in the past means the info payload has not rolled, and
+        # labelling FY1 with a date that has been and gone would be worse than no label.
+        if period_end <= datetime.now(tz=timezone.utc).date().isoformat():
+            log.info("%s: nextFiscalYearEnd %s is in the past -- estimates left unlabelled",
+                     ticker, period_end)
+            period_end = None
+
+    rev = _est_cell(rev_df, "0y", "avg")
+    return {
+        "fwdEps": _est_cell(eps_df, "0y", "avg"),
+        "fwdRevenue": rev,
+        "fwdPeriodEnd": period_end,
+        "fwdEpsAnalysts": _est_cell(eps_df, "0y", "numberOfAnalysts"),
+        "fwdRevenueAnalysts": _est_cell(rev_df, "0y", "numberOfAnalysts"),
     }
 
 

@@ -23,10 +23,10 @@ from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from server import config, llm, llm_budget, modeling, sec_client
+from server import config, llm, llm_budget, modeling, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
-from server.modeling import schema, store, uploads
+from server.modeling import schema, store, templates, uploads
 
 log = logging.getLogger("zlcg.model_copilot")
 
@@ -80,7 +80,11 @@ SYSTEM_PROMPT = (
     "and writes every multiple as a formula. get_comps_financials is for showing figures to the "
     "user, never for feeding them back into a build. Never pass or state a multiple. If a "
     "metric is n/m for a company, explain why (e.g. banks do not report EBITDA's components "
-    "cleanly), do not fill it.\n\n"
+    "cleanly), do not fill it. The table carries FORWARD multiples (Fwd P/E, Fwd EV/Rev) beside "
+    "the trailing ones, off sell-side consensus for the current fiscal year. Say plainly that "
+    "those two are ESTIMATES, not as-filed figures -- the sheet names the fiscal year and the "
+    "analyst count for each row -- and note that a company with no analyst coverage reads n/m "
+    "there while its trailing multiples still stand.\n\n"
 
     "DCF. Gather RAW INPUTS (historical revenue as the user's own line items) and ASSUMPTIONS "
     "(growth, margins, tax rate, WACC, terminal growth or exit multiple, net debt, shares), "
@@ -370,6 +374,23 @@ def _get_peer_candidates(ticker: str) -> str:
     })
 
 
+def _memo_estimates(ticker: str) -> dict:
+    """Consensus for one ticker, cached per process. Never raises: a comps table that fails to
+    build because Yahoo throttled the estimates call would be a worse outcome than one whose
+    forward columns read n/m, and the trailing multiples do not depend on this at all."""
+    store = cache.get("estimates")
+    if not isinstance(store, dict):
+        store = {}
+        cache.set("estimates", store)
+    if ticker not in store:
+        try:
+            store[ticker] = yf_client.fetch_estimates(ticker)
+        except Exception:
+            log.info("estimates unavailable for %s -- forward multiples will read n/m", ticker)
+            return {}
+    return store[ticker] or {}
+
+
 def _comps_figures(ticker: str) -> dict:
     """Every comps driver for one ticker, in USD millions, with its filing provenance.
 
@@ -411,6 +432,11 @@ def _comps_figures(ticker: str) -> dict:
         return value
 
     mc_b = funds.get("mc")
+    # Sell-side consensus, memoised per ticker for the life of the process cache like SEC facts.
+    # A separate fetch rather than part of the fundamentals sweep: only comps needs it, it is the
+    # slowest call in the set, and an empty result is a perfectly good answer (a company with no
+    # analyst coverage renders n/m and says so).
+    est = _memo_estimates(t)
     return {
         "ticker": t,
         "name": meta[0] if meta else t,
@@ -438,6 +464,13 @@ def _comps_figures(ticker: str) -> dict:
         # for itself; `_comps_figures` never got the fix.
         "asOf": (src.get("revAnnual") or {}).get("end") or facts.get("asOf"),
         "basis": (src.get("revAnnual") or {}).get("basis"),
+        # Consensus, for the forward multiples. Revenue arrives absolute and is reconciled to
+        # USD millions with everything else on the row; EPS is already per share and stays so.
+        "fwdEps": est.get("fwdEps"),
+        "fwdRevenue": mm(est.get("fwdRevenue")),
+        "fwdPeriodEnd": est.get("fwdPeriodEnd"),
+        "fwdEpsAnalysts": est.get("fwdEpsAnalysts"),
+        "fwdRevenueAnalysts": est.get("fwdRevenueAnalysts"),
         "sources": {k: v for k, v in {
             "revenue": src.get("revAnnual") or src.get("rev"),
             "operatingIncome": src.get("operatingIncome"),
@@ -510,6 +543,7 @@ def _build_model(session: Session, spec) -> str:
         "usedInputs": summary["lineItems"],
         "usedAssumptions": summary["assumptions"],
         "periods": summary["periods"],
+        "scenarios": summary.get("scenarios") or {},
         "forecastPeriods": summary["forecastPeriods"],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
                  "the model computes to."),
@@ -586,20 +620,47 @@ def _build_comps(session: Session, target, tickers) -> str:
         if gaps:
             missing[c["ticker"]] = gaps
     log.info("built comps for %s (%d peers, %d bytes)", t, len(peers), len(data))
+    # Read off the sheet's own column table rather than restated here. The hand-written list this
+    # replaced went stale the moment the forward multiples were added, and a live run then had the
+    # model describing forward EBITDA, EBIT and free-cash-flow multiples that do not exist -- it
+    # had nothing truthful to read, so it filled the gap from memory.
+    estimates = {tk: _estimate_basis(c) for tk, c in
+                 ((c["ticker"], c) for c in [spec["target"], *spec["peers"]])
+                 if _estimate_basis(c)}
     return json.dumps({
         "status": "comps workbook built and ready to download",
         "target": t,
         "peers": peers,
-        "multiples": ["EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"],
-        "peerStatistics": "median, mean, min and max over the peer rows only",
+        "multiples": [label for _c, label, _m, _ev, _ps in templates._MULT_COLS],
+        "trailingMultiplesAreOn": "LTM where the filings support it, else the fiscal year; the "
+                                  "Income period column on each row says which",
+        "forwardMultiplesAreConsensusEstimates": estimates or
+            "no analyst coverage for any row -- the forward columns all read n/m",
+        "peerStatistics": "median, mean, min and max over the peer rows only, plus n -- how many "
+                          "peers each multiple actually covers",
         "driversMissingShownAsNM": missing,
         "summary": summary,
         "note": ("Every multiple is a live Excel formula; the Sources sheet and per-cell notes "
                  "trace each figure to its filing. Tell the user which drivers are n/m and why "
                  "-- e.g. banks do not report EBITDA's components cleanly, so their EV/EBITDA "
                  "and EV/EBIT show n/m. Never state a computed multiple yourself; the workbook "
-                 "computes them on open."),
+                 "computes them on open. Describe ONLY the multiples listed above: the workbook "
+                 "has no forward EBITDA, EBIT or free-cash-flow multiple, because no consensus "
+                 "for those is available here. Say plainly that the forward columns are "
+                 "estimates, and give the fiscal year END DATE and analyst count from the field "
+                 "above rather than calling it 'next year' -- FY1 is the year IN PROGRESS."),
     })
+
+
+def _estimate_basis(c: dict) -> str:
+    """What one row's consensus is on, for the tool result. Empty when the row has none."""
+    if not any(isinstance(c.get(k), (int, float)) for k in ("fwdEps", "fwdRevenue")):
+        return ""
+    counts = [int(c[f"{k}Analysts"]) for k in ("fwdEps", "fwdRevenue")
+              if isinstance(c.get(f"{k}Analysts"), (int, float))]
+    end = c.get("fwdPeriodEnd") or "period not stated"
+    n = f", {min(counts)}-{max(counts)} analysts" if counts else ", analyst count not stated"
+    return f"consensus for the fiscal year ending {end}{n}"
 
 
 # What build_model offers. Widened deliberately, one entry at a time, as each type is finished
@@ -878,6 +939,14 @@ TOOL_SCHEMAS = [
                 "assumptions (an object of assumption key to number; percentages "
                 "as decimals, so 8% is 0.08). Optional role on a row is one of "
                 f"{', '.join(schema.ROLES)} and links statements together.\n\n"
+                "Optional 'scenarios': an object of case name to the assumptions that case "
+                "changes, e.g. {'upside': {'revenue_growth': 0.12}, 'downside': "
+                "{'revenue_growth': 0.02}}. The base case is the 'assumptions' block itself, so "
+                "do not name a case 'base' and only list what differs. The workbook gets a case "
+                "selector and the whole model recomputes on it. Use this when the user asks for "
+                f"scenarios, cases, or an upside/downside -- at most "
+                f"{config.MODELING_MAX_SCENARIOS} beside the base. Never invent scenario values "
+                "the user did not give you.\n\n"
                 f"Model types:\n{_spec_doc()}\n(* = required section, ? = optional assumption)"
             ),
             "parameters": {

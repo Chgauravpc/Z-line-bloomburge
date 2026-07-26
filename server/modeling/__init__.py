@@ -128,6 +128,10 @@ def _summary(model, spec: dict) -> dict:
             for key, rows in sections.items() if rows
         },
         "assumptions": dict(spec.get("assumptions") or {}),
+        # Cases go back too, so the reply can name them. A workbook whose selector says
+        # "3=Downside" and a reply that never mentions a downside describe different files.
+        "scenarios": {k: dict(v) for k, v in (spec.get("scenarios") or {}).items()
+                      if isinstance(v, dict)},
         "omitted": omitted_blocks(model, spec),
     }
 

@@ -4,7 +4,7 @@ Read this first. It is the shared brief for every Claude conversation in this re
 system is, the rules that get a change reverted, and the plan for the large feature currently
 in flight. Update the ledger in §7 when you finish a piece of it.
 
-Audited at `main` @ `684b539` (2026-07-26). Every "absent" or "not wired" claim below was
+Audited at `main` @ `f1efec5` (2026-07-26, after #56 landed). Every "absent" or "not wired" claim below was
 checked against the code with a grep, not assumed. When you act on one, re-check it first —
 a stale gap analysis is worse than none, because it sends someone to build a thing that exists.
 
@@ -35,7 +35,7 @@ engine, 923 lines and the single most important document here), [DATA-CONTRACTS.
 ## 2. Commands
 
 ```bash
-# Tests — 1002 passing on main, fully offline, no secrets needed. Run before every commit.
+# Tests — 1085 passing on this branch, fully offline, no secrets needed. Run before every commit.
 .venv/Scripts/python.exe -m pytest -q          # Windows
 .venv/bin/python -m pytest -q                  # POSIX
 
@@ -110,8 +110,8 @@ These are not style preferences. Each one is a bug this repo already shipped and
 ### 5.1 Why this is next, and how it was chosen
 
 Issue #37 (Modeling Agent v2) is **delivered**: fifteen model types, all reachable, all building
-workbooks of live formulas, 1002 tests green. What follows is not a continuation of that roadmap —
-it is the three gaps that survived it, each verified by grep at `684b539`:
+workbooks of live formulas, and green throughout. What follows is not a continuation of that roadmap —
+it is the gaps that survived it, each re-verified by grep at `f1efec5`:
 
 | Gap | Evidence | Why it matters |
 | --- | --- | --- |
@@ -131,10 +131,11 @@ supplied figures and a model.
 
 ### 5.2 Prerequisites — do these before any sub-plan
 
-**P0-a · Land the in-flight branch.** `feat/statements-reachable-and-ebitda` carries seven commits
-not on `main` (Phase 5a/5b facilities, scenario cases, forward multiples, sweep reconciliation).
-Sub-plan A edits `_write_debt_block`, which those commits also edit. Merge first or resolve the
-same conflict twice.
+**P0-a · Land the in-flight branch.** ⏳ *Down to one commit, PR open.* PRs #53, #55 and #56 have
+landed the Phase 5/6 work, scenario cases and forward multiples. What remains is `619b5f2` (sweep
+waterfall reconciliation and the lost-revolver report) — **PR #58**, verified to merge cleanly into
+`main` with 1089 tests green. Sub-plan A edits `_write_debt_block`, which that commit also edits,
+so land #58 before starting A rather than resolving the same conflict twice.
 
 **P0-b · Decide the interest question, once, in writing.** Do not start A without it. The answer
 this repo's precedent gives — and the one the plan below assumes:
@@ -445,7 +446,7 @@ own regardless, since it is a live prompt bug affecting the copilot today.
 | --- | --- |
 | **An accidental circular reference in A.** The most likely failure, and the harness raises rather than silently converging — which is the good outcome. | Write the formula test first. If it raises, the link direction is wrong, not the harness. |
 | **A second sweep implementation.** `_write_debt_block` genuinely does not fit the composite as written (§5.3 step 2), and copying it is the path of least resistance at exactly the moment you find that out. | Refactor it, in its own commit, with the debt and LBO tests green and unchanged. Two sweeps is two places for the two caps that are the whole correctness of a sweep to drift apart — which is the reason the function was factored out in the first place. |
-| **Scenario cases silently stop working.** Cases arrive with P0-a (`builder.Cases`, `MODELING.md` §3m) and work only because every formula reaches its driver through an assumption *cell*. A new template that hardcodes a value breaks the toggle invisibly, and the reader cannot tell. | `test_every_model_type_either_takes_a_case_or_says_why_not` walks all fifteen types — it ships with P0-a, so land that branch before adding a sixteenth block, or the new one escapes the check. |
+| **Scenario cases silently stop working.** Cases (`builder.Cases`, `MODELING.md` §3m) are on `main` now, and work only because every formula reaches its driver through an assumption *cell*. A new template that hardcodes a value breaks the toggle invisibly, and the reader cannot tell. | `test_every_model_type_either_takes_a_case_or_says_why_not` walks all fifteen types. Keep any new block inside it. |
 | **A suggested segment read as a sourced one.** | §5.5 items 3 and 4. This is the exact objection `MODELING.md` §3h raises against sourcing segments at all. |
 | **Green tests on a broken agent.** | Drive the real LLM over HTTP and open the workbook. The free model in particular invents plausible fields beside real tool data. |
 
