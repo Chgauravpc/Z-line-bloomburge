@@ -267,6 +267,48 @@ def _months_apart(earlier: str, later: str) -> int:
     return (ly - ey) * 12 + (lm - em)
 
 
+def _flow_prov(annual_point: dict | None, tag: str | None, ltm: tuple[float, str] | None):
+    """Provenance for a flow that is trailing where possible and annual otherwise.
+
+    The basis and the period end are the whole point: "revenue" on a stale fiscal year and
+    "revenue" on a trailing twelve months are different claims, and a reader cannot tell them
+    apart from the number alone.
+    """
+    prov = _prov(annual_point, tag, basis="annual")
+    if not prov or ltm is None:
+        return prov
+    prov = dict(prov)
+    prov.update(basis="ltm", end=ltm[1],
+                note="trailing twelve months, summed from the filer's own quarters")
+    return prov
+
+
+def _pick_ltm(facts: dict, tags: tuple[str, ...], *, unit: str = "USD", synonyms: bool = True):
+    """A flow driver on a TRAILING TWELVE MONTH basis, falling back to the fiscal year.
+
+    This is what a comps table should quote. The provenance says which basis was used and the
+    period it runs to, because "revenue" on a stale fiscal year and "revenue" on a trailing twelve
+    months are different claims and a reader cannot tell them apart from the number.
+
+    Falls back rather than failing: a filer with too few tagged quarters still gets its annual
+    figure, labelled `annual` so the sheet can say so.
+    """
+    # Which tag to read is settled on the annual basis first, so a tag migration is resolved by
+    # the same ranking as everywhere else -- then LTM is built from that tag's own quarters.
+    annual_val, annual_src = _pick(facts, tags, instant=False, unit=unit, synonyms=synonyms)
+    if annual_val is None:
+        return None, None
+    tag = (annual_src or {}).get("tag")
+    ltm = _ltm(_concept_points(facts, (tag,), unit)) if tag else None
+    if ltm is None:
+        return annual_val, annual_src
+    value, end = ltm
+    src = dict(annual_src or {})
+    src.update(basis="ltm", end=end,
+               note="trailing twelve months, summed from the filer's own quarters")
+    return value, src
+
+
 def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD",
           synonyms: bool = True):
     """Best value across `tags`, with its provenance: freshest data wins, not first tag listed.
@@ -415,6 +457,60 @@ def _latest_flow(points: list[dict]):
     return _latest(_quarterly(points)) or _latest(points)
 
 
+# How far apart two consecutive quarter-ends may be and still count as contiguous. Fiscal quarters
+# run 13 weeks but 52/53-week calendars and month-end conventions move the boundary around.
+_QUARTER_GAP_DAYS = 110
+
+
+def _ltm(points: list[dict]) -> tuple[float, str] | None:
+    """Trailing twelve months, and the period end it runs to. None when it cannot be built.
+
+    This is the figure a comps table needs and the one the engine did not have. Every income
+    driver was the last completed FISCAL YEAR, so on 26 July a December filer was quoted on
+    FY2025 -- seven months stale -- and a June filer on figures thirteen months old, both against
+    a live share price and a current-quarter balance sheet. `epsTTM` claimed to be trailing and
+    was not: it returned the latest annual figure whenever one existed, which for a 10-K filer is
+    always.
+
+    Construction is the standard one, and it works around the fact that **filers do not tag a
+    standalone Q4**: they tag the full year. So each year's Q4 is DERIVED as
+    `FY - (Q1 + Q2 + Q3)`, the derived quarters are merged with the reported ones, and the last
+    four contiguous quarters are summed.
+
+    Returns None rather than guessing when the quarters do not line up -- a caller that cannot
+    have LTM should fall back to the fiscal year and SAY so, not receive a number assembled from
+    a gap.
+    """
+    quarters = {p["end"]: p for p in _quarterly(points) if isinstance(p.get("val"), (int, float))}
+
+    # Derive the missing Q4 of each fiscal year from the year less its first three quarters.
+    for year in _annual(points):
+        y_start, y_end = year.get("start"), year.get("end")
+        if not (y_start and y_end) or y_end in quarters:
+            continue
+        inside = [p for p in quarters.values()
+                  if p.get("start") and y_start <= p["start"] < y_end and p["end"] <= y_end]
+        if len(inside) != 3:
+            continue
+        q4_start = max(p["end"] for p in inside)
+        quarters[y_end] = {**year, "start": q4_start, "end": y_end,
+                           "val": year["val"] - sum(p["val"] for p in inside),
+                           "derived": "Q4 = fiscal year less Q1-Q3"}
+
+    ordered = sorted(quarters.values(), key=lambda p: p["end"])
+    if len(ordered) < 4:
+        return None
+    window = ordered[-4:]
+    for earlier, later in zip(window, window[1:]):
+        try:
+            gap = (date.fromisoformat(later["end"]) - date.fromisoformat(earlier["end"])).days
+        except ValueError:
+            return None
+        if gap > _QUARTER_GAP_DAYS:
+            return None
+    return sum(p["val"] for p in window), window[-1]["end"]
+
+
 def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
     if not ends:
         return []
@@ -471,8 +567,11 @@ def fetch_company_facts(ticker: str) -> dict:
     # Comps drivers, each with provenance. EBITDA and net debt are only formed when both of
     # their components are present -- a missing piece leaves the field None so comps can render
     # n/m rather than a fabricated multiple (banks, for instance, tag none of these cleanly).
-    op_inc, op_inc_src = _pick(facts, _OPINC_TAGS, instant=False)
-    da, da_src = _pick(facts, _DA_TAGS, instant=False)
+    # Comps quote a live price, so the income figures beside it must be TRAILING, not the last
+    # completed fiscal year. Each falls back to the year when the quarters do not support an
+    # LTM, and the provenance records which basis was used.
+    op_inc, op_inc_src = _pick_ltm(facts, _OPINC_TAGS)
+    da, da_src = _pick_ltm(facts, _DA_TAGS)
     # synonyms=False: these tuples hold DIFFERENT concepts, so tuple order must decide rather than
     # whichever tag the filer happened to update most recently.
     cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True, synonyms=False)
@@ -549,10 +648,16 @@ def fetch_company_facts(ticker: str) -> dict:
     # latest quarterly flow (what the terminal displays); pairing quarterly revenue with annual
     # EBITDA in a multiple would overstate EV/Revenue ~4x, so pull the latest full-year figures
     # from the same series for the comps drivers.
+    # revAnnual/netIncomeAnnual keep their names -- consumers depend on them -- but now carry
+    # the trailing figure where one can be built, with the basis stated in `sources`. Quoting
+    # a fiscal-year revenue against a live share price is the single least defensible thing a
+    # comps table can do, and it was doing it by up to thirteen months.
     rev_annual_p = _latest(_annual(rev_pts))
     ni_annual_p = _latest(_annual(ni_pts))
-    rev_annual = rev_annual_p["val"] if rev_annual_p else None
-    ni_annual = ni_annual_p["val"] if ni_annual_p else None
+    rev_ltm = _ltm(rev_pts)
+    ni_ltm = _ltm(ni_pts)
+    rev_annual = rev_ltm[0] if rev_ltm else (rev_annual_p["val"] if rev_annual_p else None)
+    ni_annual = ni_ltm[0] if ni_ltm else (ni_annual_p["val"] if ni_annual_p else None)
 
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
@@ -561,10 +666,10 @@ def fetch_company_facts(ticker: str) -> dict:
     # ROA denominators were in before -- present in the payload, absent from the audit trail.
     sources = {k: v for k, v in {
         "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis="quarterly"),
-        "revAnnual": _prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
-                           basis="annual"),
+        "revAnnual": _flow_prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
+                                rev_ltm),
         "netIncome": _prov(ni, "NetIncomeLoss", basis="quarterly"),
-        "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss", basis="annual"),
+        "netIncomeAnnual": _flow_prov(ni_annual_p, "NetIncomeLoss", ni_ltm),
         "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis="quarterly"),
         "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares), basis="instant"),
         "assets": _prov(assets, "Assets", basis="instant"),

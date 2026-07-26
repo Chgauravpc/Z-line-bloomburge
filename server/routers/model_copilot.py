@@ -374,9 +374,15 @@ def _comps_figures(ticker: str) -> dict:
     """Every comps driver for one ticker, in USD millions, with its filing provenance.
 
     Units are reconciled here because the two sources disagree: `fundamentals.mc` is in
-    billions and SEC facts are absolute USD. Revenue and net income come from the ANNUAL
-    fields -- the headline `rev`/`netIncome` are the latest quarter, and a quarterly revenue
-    against an annual EBITDA would overstate EV/Revenue roughly fourfold.
+    billions and SEC facts are absolute USD. Income figures are TRAILING TWELVE MONTHS where the
+    filer's quarters support one -- a live share price against a stale fiscal year is the least
+    defensible thing a comps table can do, and it was doing it by up to thirteen months.
+
+    A driver whose basis or period does not match the row's revenue is dropped to None, so the
+    multiple reads `n/m` instead of being computed. `_pick` falls back to the latest flow of any
+    duration when a filer tags no full year, so an operating income could silently be a single
+    QUARTER sitting beside an annual revenue -- a roughly fourfold error that reads on the page
+    as "expensive on EBITDA" rather than as a mistake.
     """
     t = ticker.upper().strip()
     facts = ((cache.get("sec:facts") or {}).get(t)
@@ -389,6 +395,21 @@ def _comps_figures(ticker: str) -> dict:
     def mm(x):
         return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
+    revenue_src = src.get("revAnnual") or {}
+    row_basis, row_end = revenue_src.get("basis"), revenue_src.get("end")
+
+    def flow(field: str, source_key: str):
+        """A flow driver, but only if it is on the same footing as the row's revenue."""
+        value = mm(facts.get(field))
+        if value is None or not row_basis:
+            return value
+        s = src.get(source_key) or {}
+        if s.get("basis") != row_basis or s.get("end") != row_end:
+            log.info("%s: dropping %s -- %s to %s against revenue %s to %s",
+                     t, field, s.get("basis"), s.get("end"), row_basis, row_end)
+            return None
+        return value
+
     mc_b = funds.get("mc")
     return {
         "ticker": t,
@@ -399,14 +420,23 @@ def _comps_figures(ticker: str) -> dict:
         "cash": mm(facts.get("cash")),
         "debt": mm(facts.get("totalDebt")),
         "revenue": mm(facts.get("revAnnual")),
-        "operatingIncome": mm(facts.get("operatingIncome")),
-        "da": mm(facts.get("da")),
-        "netIncome": mm(facts.get("netIncomeAnnual")),
+        "operatingIncome": flow("operatingIncome", "operatingIncome"),
+        "da": flow("da", "da"),
+        "netIncome": flow("netIncomeAnnual", "netIncomeAnnual"),
         # Total equity, not per share: every absolute figure in the spec is USD millions, so
         # P/B is market cap over total book value and the row stays internally consistent.
         "bookValue": mm(facts.get("equity")),
         "eps": facts.get("epsTTM") or facts.get("eps"),
-        "asOf": facts.get("asOf"),
+        "minorityInterest": mm(facts.get("minorityInterest")),
+        "preferredStock": mm(facts.get("preferredStock")),
+        # The period the INCOME figures run to, not the latest quarter tagged anywhere. The old
+        # value came from the quarterly revenue point, so a row of annual figures was stamped
+        # with a quarter end -- and the comps sheet then used that same date to label the live
+        # SHARE PRICE, telling a reader the valuation was struck at a fiscal quarter end when it
+        # was struck at whenever the quotes sweep last ran. `_build_ratios` fixed this same bug
+        # for itself; `_comps_figures` never got the fix.
+        "asOf": (src.get("revAnnual") or {}).get("end") or facts.get("asOf"),
+        "basis": (src.get("revAnnual") or {}).get("basis"),
         "sources": {k: v for k, v in {
             "revenue": src.get("revAnnual") or src.get("rev"),
             "operatingIncome": src.get("operatingIncome"),
@@ -415,6 +445,12 @@ def _comps_figures(ticker: str) -> dict:
             "debt": src.get("totalDebt"),
             "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
             "shares": src.get("shares"),
+            # Both were reaching the workbook with no provenance at all. Book value is the P/B
+            # denominator, and the Sources sheet was manufacturing a blank "SEC filing" row for
+            # it -- asserting a filing source while providing nothing checkable.
+            "bookValue": src.get("equity"),
+            "minorityInterest": src.get("minorityInterest"),
+            "preferredStock": src.get("preferredStock"),
         }.items() if v},
     }
 

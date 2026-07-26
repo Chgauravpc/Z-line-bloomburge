@@ -431,3 +431,62 @@ def test_short_term_investments_are_netted_alongside_cash():
     cash, _ = sec_client._pick(facts, sec_client._CASH_TAGS, instant=True, synonyms=False)
     sti, _ = sec_client._pick(facts, sec_client._STI_TAGS, instant=True)
     assert cash + sti == 5_000
+
+
+# --- trailing twelve months -------------------------------------------------------------------
+#
+# The single biggest credibility problem the engine had. Every income driver was the last
+# completed FISCAL YEAR, so on 26 July a December filer was quoted on figures seven months stale
+# and a June filer on thirteen -- both against a live share price and a current-quarter balance
+# sheet. And `epsTTM` claimed to be trailing while returning the latest annual figure, which for
+# a 10-K filer is always.
+
+def _q(val, year, q, fy=None):
+    """One fiscal quarter, on calendar quarter boundaries."""
+    bounds = {1: ("01-01", "03-31"), 2: ("04-01", "06-30"),
+              3: ("07-01", "09-30"), 4: ("10-01", "12-31")}
+    start, end = bounds[q]
+    return _pt(val, start=f"{year}-{start}", end=f"{year}-{end}", fy=fy or year, fp=f"Q{q}")
+
+
+def test_ltm_sums_the_last_four_reported_quarters():
+    points = [_q(100, 2025, 1), _q(110, 2025, 2), _q(120, 2025, 3), _q(130, 2025, 4),
+              _q(140, 2026, 1), _q(150, 2026, 2)]
+    assert sec_client._ltm(points) == (120 + 130 + 140 + 150, "2026-06-30")
+
+
+def test_ltm_derives_the_missing_q4_from_the_fiscal_year():
+    """Filers do not tag a standalone Q4 -- they tag the full year. Without deriving it, a
+    December filer has a hole every fourth quarter and LTM can never be built for it."""
+    points = [_q(100, 2025, 1), _q(110, 2025, 2), _q(120, 2025, 3),
+              _annual_pt(460, 2025),                       # Q4 = 460 - 330 = 130
+              _q(140, 2026, 1), _q(150, 2026, 2)]
+    total, end = sec_client._ltm(points)
+    assert total == 130 + 140 + 150 + 120
+    assert end == "2026-06-30"
+
+
+def test_ltm_is_none_rather_than_a_guess_when_the_quarters_do_not_line_up():
+    """A caller that cannot have LTM should fall back to the fiscal year and SAY so, not be
+    handed a number assembled across a gap."""
+    assert sec_client._ltm([_q(100, 2025, 1), _q(110, 2025, 2)]) is None
+    gapped = [_q(100, 2023, 1), _q(110, 2023, 2), _q(120, 2025, 3), _q(130, 2025, 4)]
+    assert sec_client._ltm(gapped) is None
+
+
+def test_a_flow_driver_reports_the_basis_it_was_built_on():
+    """'Revenue' on a stale fiscal year and 'revenue' on a trailing twelve months are different
+    claims, and a reader cannot tell them apart from the number."""
+    facts = _facts(Revenues=[_q(100, 2025, 1), _q(110, 2025, 2), _q(120, 2025, 3),
+                             _annual_pt(460, 2025), _q(140, 2026, 1), _q(150, 2026, 2)])
+    val, prov = sec_client._pick_ltm(facts, sec_client._REV_TAGS)
+    assert val == 540
+    assert prov["basis"] == "ltm"
+    assert prov["end"] == "2026-06-30"
+
+
+def test_a_flow_driver_falls_back_to_the_year_and_says_so():
+    facts = _facts(Revenues=[_annual_pt(460, 2025)])
+    val, prov = sec_client._pick_ltm(facts, sec_client._REV_TAGS)
+    assert val == 460
+    assert prov["basis"] == "annual"

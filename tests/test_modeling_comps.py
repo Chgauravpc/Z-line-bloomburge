@@ -339,3 +339,60 @@ def test_a_quarterly_driver_discloses_its_basis():
                         {"tag": "OperatingIncomeLoss", "form": "10-Q", "fy": 2025, "fp": "Q3",
                          "accn": "x", "basis": "quarterly"}, None)
     assert "Period basis: quarterly" in note
+
+
+# --- a row must be on one footing -------------------------------------------------------------
+
+def test_a_driver_on_a_different_basis_is_dropped_rather_than_divided():
+    """`_pick` falls back to the latest flow of any duration when a filer tags no full year, so an
+    operating income could silently be a single QUARTER sitting beside an annual revenue. That is
+    a roughly fourfold error, and on the page it reads as 'expensive on EBITDA' rather than as a
+    mistake -- so the driver is dropped and the multiple reads n/m."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "operatingIncome": 60e6, "da": 20e6, "netIncomeAnnual": 50e6,
+        "equity": 400e6, "cash": 10e6, "totalDebt": 100e6, "shares": 100e6,
+        "sources": {
+            "revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"},
+            # A quarter, and a different period end. Both disqualify it.
+            "operatingIncome": {"tag": "OperatingIncomeLoss", "basis": "quarterly",
+                                "end": "2026-03-31"},
+            "da": {"tag": "DepreciationDepletionAndAmortization", "basis": "ltm",
+                   "end": "2026-03-31"},
+            "netIncomeAnnual": {"tag": "NetIncomeLoss", "basis": "ltm", "end": "2026-03-31"},
+        },
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    figures = mc._comps_figures("ZZ")
+    assert figures["revenue"] == pytest.approx(1000.0), "revenue is the row's own footing"
+    assert figures["operatingIncome"] is None, "a quarterly figure must not sit beside an LTM row"
+    assert figures["da"] == pytest.approx(20.0), "matching basis and period survives"
+
+
+def test_the_row_is_dated_by_its_income_figures_not_by_a_stray_quarter():
+    """The row used to be stamped with the latest quarterly revenue end while carrying annual
+    figures -- and the comps sheet then used that same date to label the live SHARE PRICE,
+    telling a reader the valuation was struck at a fiscal quarter end."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "asOf": "2026-06-30",
+        "sources": {"revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"}},
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    figures = mc._comps_figures("ZZ")
+    assert figures["asOf"] == "2026-03-31"
+    assert figures["basis"] == "ltm"
+
+
+def test_book_value_reaches_the_sheet_with_provenance():
+    """It is the P/B denominator and it had none, so the Sources sheet manufactured a blank
+    'SEC filing' row -- asserting a filing source while providing nothing checkable."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "equity": 400e6,
+        "sources": {"revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"},
+                    "equity": {"tag": "StockholdersEquity", "form": "10-Q",
+                               "end": "2026-03-31"}},
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    assert mc._comps_figures("ZZ")["sources"]["bookValue"]["tag"] == "StockholdersEquity"
