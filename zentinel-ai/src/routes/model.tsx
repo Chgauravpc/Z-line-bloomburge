@@ -28,6 +28,8 @@ export const Route = createFileRoute("/model")({
 const MAX_TURNS = 10;
 
 const SUGGESTIONS = [
+  "Build a three-statement model for NSC from its SEC filings — ask me for the expense lines.",
+  "Build an income statement from these figures and reconcile it to EBITDA.",
   "Build a comps table for NSC against its rail peers.",
   "Run comparable companies for AAPL — suggest the peer set first.",
   "Build a DCF for NSC using its SEC financials — ask me for the assumptions.",
@@ -152,8 +154,8 @@ function ModelPage() {
             Formula-driven Excel models
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-            Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios · Credit
-            capacity · 13-week cash · Variance
+            Statements · Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios ·
+            Credit capacity · 13-week cash · Variance
           </p>
         </div>
 
@@ -161,8 +163,10 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Eleven auditable outputs: an <span className="text-foreground">IB comps table</span>,
-              a <span className="text-foreground">DCF</span>, a{" "}
+              Fifteen auditable outputs: the{" "}
+              <span className="text-foreground">three statements</span> (linked, with a balance
+              check that must read zero), an <span className="text-foreground">IB comps table</span>
+              , a <span className="text-foreground">DCF</span>, a{" "}
               <span className="text-foreground">debt schedule</span> with a cash sweep, a{" "}
               <span className="text-foreground">ratio analysis</span>, an{" "}
               <span className="text-foreground">LBO</span>,{" "}

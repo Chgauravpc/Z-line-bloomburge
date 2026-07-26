@@ -3,18 +3,25 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds eleven things:** an IB comparable-company analysis (comps), a DCF valuation, a
+**The agent builds fifteen things:** an income statement, a balance sheet, a cash-flow statement, a
+linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
 covenant-headroom analysis, a 13-week cash flow, and a budget variance. General market/finance
 questions are out of scope here and are redirected to the terminal AI console (⌘/Ctrl-J), which
 has the live-data tools.
 
-The advertised list is widened one entry at a time as each model type is finished and tested
+The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
-offer a model the moment it existed in the engine. The statement builders (income statement, balance
-sheet, cash flow, three-statement) remain in the engine and its tests but are **not advertised**;
-they are on the roadmap in issue #37.
+have offered a model the moment it existed in the engine. **That lock is now fully lifted:** every
+type the engine can build is reachable, through `build_model` or through a tool of its own (comps
+and ratios have their own, because they source their own figures rather than taking a spec of the
+user's rows). A test asserts nothing is stranded, so a type added to the engine and left unexposed
+fails the suite rather than quietly becoming dead weight a reader mistakes for a feature.
+
+The statement builders were the last to be advertised. They had been complete and tested since v1
+and held back by the comps+DCF scope lock, so nothing about them changed except that the copilot may
+now offer them — plus the EBITDA reconciliation described in §3l, which they had been missing.
 
 Code: `server/modeling/` (the engine), `server/routers/model_copilot.py` (the HTTP and LLM
 surface), `zentinel-ai/src/routes/model.tsx` (the tab).
@@ -133,7 +140,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `balance_sheet` | `assets*`, `liabilities*`, `equity*` | Presents supplied periods and proves they balance; does not forecast on its own (that needs working-capital and financing drivers this type does not ask for) |
 | `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
 | `three_statement` | all of the above | Three linked sheets — see §4 |
-| `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 WACC × terminal-growth sensitivity grid |
+| `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 sensitivity grid on WACC × whichever terminal method drives the bridge |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
 | `ratios` | — (driver map) | Profitability, liquidity, leverage and efficiency ratios — see §3c |
@@ -322,6 +329,30 @@ grid used to perturb the `wacc` assumption cell, which is empty on the derived p
 perturbed a rate the model no longer uses and still produced a table that looked like a sensitivity
 analysis.
 
+#### The sensitivity grid perturbs whichever method drives the bridge
+
+A 5×5 grid of implied value per share: WACC down the rows, and across the columns **terminal
+growth** when Gordon drives the valuation, or the **exit multiple** when that does. Each cell
+re-runs the entire valuation at its own pair of inputs as one formula — `SUMPRODUCT` over the FCF
+row, plus a discounted terminal value, less net debt, over shares — so the grid recomputes with the
+model instead of being a snapshot of it.
+
+Choosing the axis by *what drives the bridge* is what keeps the centre cell equal to the number
+printed above it, and a test asserts exactly that. When both methods are supplied, Gordon drives and
+the exit multiple is a cross-check, so growth stays the axis; a multiple axis would centre on a
+value the model never printed. An exit-multiple-only DCF used to get **no grid at all** — defensible,
+since a growth grid would have contradicted its own bridge, but it left the reader a single point
+estimate for the assumption most open to argument in the room.
+
+**Why not a native Excel two-variable Data Table.** openpyxl can write one (`DataTableFormula`), so
+this is a choice rather than a limitation. A Data Table's interior cells contain `{=TABLE(r,c)}` —
+a directive to Excel's what-if engine, not arithmetic. Two consequences, both disqualifying here:
+the test harness cannot evaluate `TABLE()`, so we would ship a grid no test could check (the same
+veto that rules out iterative circularity in §3b); and a reader clicking a cell would see nothing
+about how the number was reached. The `SUMPRODUCT` grid is the more *native-featured* thing to
+skip and the better artifact to keep — every cell shows its own working, which is what the rest of
+this engine is for.
+
 `get_cost_of_capital(ticker)` reports what the terminal holds — beta from fundamentals, the 10-year
 Treasury as a risk-free rate, market equity and debt, and a cost of debt implied by interest expense
 over total debt (an *average* rate, not a marginal one, and the tool says so). It is **read-only
@@ -394,6 +425,70 @@ That breakeven is also the model's own strongest test: feeding it back in as the
 land pro-forma EPS exactly on standalone EPS. The identity runs through the mix, the new shares, both
 interest lines and tax, so an error anywhere in the chain breaks it.
 
+#### Purchase price allocation
+
+Give the target's `book_equity` and the sheet allocates what the price actually bought:
+
+```
+Purchase price for the equity
+  less  target book equity
+Excess of purchase price over book value
+  less  write-up of tangible assets to fair value
+  less  identified intangible assets
+  plus  deferred tax on the step-up
+Goodwill created
+Check: allocation less purchase price (must be 0)
+```
+
+**The deferred tax increases goodwill.** Fair-value step-ups are not deductible, so they carry a
+DTL, and that liability is part of what the price bought. Omitting it understates goodwill by the
+tax on every write-up.
+
+**The reason to have this block is not the goodwill line — it is the amortisation.** Acquired
+intangibles amortise, and that charge is real against pro-forma earnings. A merger model that skips
+it reports every intangible-heavy deal as more accretive than it is. On the worked example in the
+tests the difference is not marginal: **11.5% accretive becomes 8.7%** once a 600m intangible over
+ten years is charged. So the amortisation feeds straight into pro-forma pre-tax income, and the
+breakeven round-trip now runs through it.
+
+The block is optional, and behaves the way everything else here does when a driver is missing. No
+book equity → no allocation at all, rather than a plausible-looking wrong goodwill. Intangibles but
+no useful life → no amortisation row, because an indefinite-lived intangible is not amortised and
+inventing a life would be a charge nobody chose. The agent is told to ask for these figures, and to
+say the accretion is stated *before purchase accounting* when the user does not have them, rather
+than quietly dropping the point.
+
+#### Pro-forma combined balance sheet
+
+Give both parties `assets` and `liabilities` as well, and the sheet combines them:
+
+```
+Pro-forma assets      = both sides' assets + write-up + intangibles + goodwill
+                        − cash paid − fees net of tax
+Pro-forma liabilities = both sides' liabilities + new debt + deferred tax
+Pro-forma equity      = acquirer equity + stock issued − fees net of tax
+Check: assets less liabilities and equity (must be 0)
+```
+
+The target's own equity is **not** carried forward — it is replaced by what was paid for it, which
+is the whole point of purchase accounting. A second check proves the equity implied by the target's
+totals equals the book equity the allocation consumed, so the two halves of the sheet cannot end up
+describing different companies. An inconsistency is *shown* rather than refused: a user may
+legitimately allocate against a different figure, and the row makes that visible instead of
+absorbing it.
+
+**That the balance sheet balances is the model's structural proof**, the counterpart to the
+breakeven round-trip on the earnings side. Goodwill and the deferred tax are exactly what make the
+two halves meet, so an error in the allocation, the consideration mix or the funding shows up here
+as a non-zero rather than as a plausible balance sheet. Tests hold it at zero for all-cash,
+all-stock and mixed deals.
+
+Transaction fees are netted to their after-tax amount on both sides. Fees are paid in cash but cost
+equity only net of the relief, and the difference is a deferred tax asset — netting is the same
+balance sheet with one row instead of two, and it keeps the identity exact. Both parties' totals
+plus the allocation are required; absent any of them the block does not appear, rather than one
+that balances only because something was plugged.
+
 ### 3h. Sum of the parts
 
 Each business valued on its own metric and multiple, then summed, less a conglomerate discount if
@@ -408,29 +503,43 @@ the company by exactly the cost they were trying to disclose.
 
 #### Why segments are supplied rather than sourced
 
-`sec_client.fetch_segments` exists, and it is **not good enough to build a valuation on**. Measured
-across ten large filers while building this model:
+`sec_client.fetch_segments` exists, and it is **still not good enough to build a valuation on** —
+though it is a great deal better than it was, and both structural causes recorded here are fixed.
 
-| Filer | Result |
+The original measurement across ten large filers was one clean result in ten and **no segment profit
+anywhere**: HON gave 5 segments mixed with a corporate line, GE real segments plus a table header
+and an eliminations row, NEE a single "Corporate And Eliminations", DIS 13 **revenue categories**
+("Theme park admissions") rather than businesses, CAT one row that was a table header, and MMM,
+JNJ, XOM, KO and PG nothing at all.
+
+Both causes were ours rather than the filings'. Report selection scored the **whole** ShortName, so
+"Business Segments and Geographic Information - Schedule of Geographical Information" read as a
+segment table on the strength of its prefix — and `disaggregat` scored *highest*, favouring
+revenue-by-product tables that are not segments at all. It now scores the **subject** (the part
+after the note title) and demotes disaggregation to a last resort: the right table is chosen for
+**9 of 9** filers that publish one. Separately the parser cleared its current segment on the first
+revenue-ish row, so segment profit was unreachable; it now collects revenue and profit both, and
+treats an aggregate heading as *clearing* the current member rather than becoming one.
+
+| Filer | Now |
 | --- | --- |
-| HON | 5 real segments (with a "Corporate and All Other" line) |
-| GE | real segments, plus a table header and an eliminations row |
-| NEE | a single **"Corporate And Eliminations"** line — none of the actual businesses |
-| DIS | 13 **revenue categories** ("Theme park admissions"), not business segments |
-| CAT | one row, and it was a table header |
-| MMM, JNJ, XOM, KO, PG | nothing at all |
+| KO | 5 segments, all with revenue and profit |
+| PG | 6 segments, all with revenue and profit |
+| DIS | 3 segments with profit — was 13 revenue categories |
+| HON | 1 row; the real segments sit under a second axis this flat parser cannot follow |
+| GE, NEE, CAT, MMM, JNJ, XOM | nothing |
 
-One clean result in ten, and **no segment profit anywhere**. Two structural causes, both ours rather
-than the filings': `_segment_report_url` scores "disaggregat" highest, which favours
-revenue-disaggregation tables — those split revenue by product or geography, not by segment — and
-`_parse_segment_table` takes the first revenue-ish row after a segment name, so it never reaches an
-operating-income line.
+Three in ten rather than one, and — the part that matters more — **the seven failures now return
+nothing instead of something wrong**. No table headers, no eliminations rows, no revenue categories
+dressed as segments. A caller can trust that a row it receives is a real segment; it cannot trust
+that it will receive rows at all.
 
-So SOTP takes its segments from the user, each naming its source, exactly as precedent transactions
-do. Feeding a mostly-wrong source into a model whose entire output is per-segment value would
-produce a wrong valuation wearing the appearance of a sourced one — which is the specific failure
-this engine exists to prevent. Fixing the report selection and the row parsing is worthwhile and is
-its own piece of work, recorded on `fetch_segments` and in issue #37.
+So SOTP still takes its segments from the user, each naming its source, exactly as precedent
+transactions do. Three filers in ten is not a foundation for a model whose entire output is
+per-segment value, and feeding it one anyway would produce a wrong valuation wearing the appearance
+of a sourced one — the specific failure this engine exists to prevent. What has changed is that
+`fetch_segments` is now good enough to **suggest** segments for the user to confirm, which is the
+pattern comps already uses for peers. That is the natural next step and is not wired up.
 
 ### 3i. Debt capacity and covenant headroom
 
@@ -495,6 +604,32 @@ cost line:     =IF(variance <= 0, "favourable", "unfavourable")
 list of lines — but the agent is told, in the system prompt and again in the spec doc, to set it on
 every expense row. Without it a department that overspent by 20% reads as favourable.
 
+### 3l. EBITDA on the income statement
+
+The P&L used to run Gross profit → EBIT with no EBITDA anywhere, which for a reference that treats
+EBITDA as a headline figure was a real hole. It is now a **reconciliation from EBIT**, not a
+subtotal above it:
+
+```
+Operating income (EBIT)
+Add back: depreciation and amortisation
+EBITDA
+```
+
+That ordering follows from the data we are given. D&A is a line the caller supplies *inside* a cost
+section and tags `role="da"`, so it is already deducted by the time EBIT is struck. Presenting
+EBITDA above EBIT would imply an operating-expense block that excludes it — which is not what the
+user handed us. Adding it back below, exactly as a non-GAAP reconciliation does in a filing, states
+the arithmetic honestly and leaves the user's own expense lines untouched.
+
+**No tagged D&A means no EBITDA row at all.** Not an EBITDA equal to EBIT. A reader who sees the
+label believes depreciation was accounted for, so a row that silently omitted it would be worse
+than its absence — and the agent is told to ask which line is D&A rather than guess.
+
+The add-back inherits its section's sign orientation, so D&A supplied as `50` and D&A supplied as
+`−50` both add back `+50`. Without that, one of the two conventions would have reported EBITDA a
+hundred adrift on a fifty-unit line.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
@@ -502,15 +637,24 @@ from the label, because the user names it whatever their company names it — "C
 equivalents", "Treasury float", "Cash & ST investments".
 
 So a row may carry an optional `role` from `schema.ROLES`
-(`cash`, `retained_earnings`, `debt`). The **label stays the user's**; the role
+(`cash`, `retained_earnings`, `debt`, `da`). The **label stays the user's**; the role
 is how the engine knows which relationship to enforce:
 
 - `role="cash"` → forecast columns take `='Cash Flow'!<ending cash>`
 - `role="retained_earnings"` → forecast columns roll forward with `'Income Statement'!<net income>`
+- `role="da"` → identifies the depreciation and amortisation line so the P&L can reconcile to
+  EBITDA (§3l). Only valid inside a **deduction** section, and validation refuses it elsewhere:
+  the row drives an add-back, so on revenue it would add back D&A that was never taken out.
 - `role="debt"` → declared but **not yet consumed**; it is the interface the debt schedule will
   read (issue #37, Phase 1). A `net_income` role also used to be offered and was never read — the
   linker reaches the income statement through the derived `net_income` row key, not a role — so it
   was removed rather than left to imply a link that never happened.
+
+Roles are registered when the sheet is **planned**, not when it is written. A derived row that
+`requires` a role could otherwise never see it: the `present` set is built before any row is
+written, so `role:da` would have appeared one pass too late and the EBITDA row would never have
+materialised. A role also inherits its section's sign orientation, which is what lets the add-back
+come out positive whether the user typed D&A as 50 or as −50.
 
 The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
@@ -520,19 +664,42 @@ to agree rather than asserted to.
 
 Three sources, in the order the copilot should reach for them:
 
-1. **`get_sec_financials(ticker)`** — as-filed headline totals from the terminal's own
-   `sec:facts` cache: revenue, net income, EPS, assets, liabilities, equity, shares, and a
-   quarterly revenue trend. This is a **seed, not a complete statement** — it carries no
-   line-item detail, so the tool says so in its own result to stop the model deriving missing
-   lines from it.
+1. **`get_sec_financials(ticker)`** — as-filed figures from the terminal's own `sec:facts` cache,
+   in **two separate blocks**: the latest *quarter* (revenue, net income, EPS) alongside
+   point-in-time balance-sheet totals, and a *full-year* income statement down to net income —
+   cost of revenue, gross profit, operating income, D&A, interest and tax. Keeping them apart is
+   not tidiness: pairing an annual cost against a quarterly revenue produces a margin wrong by
+   about four times, and a flat payload would not have told the model which basis it held.
+
+   Still a **seed, not a complete statement**. Operating expenses are not broken out — filers do
+   not tag them at this level — so the tool says so in its own result to stop the model backing
+   them out of the totals.
 
    This used to read "there is no cost or expense breakdown in SEC company facts", which
    overstated the limit: `CostOfRevenue`, `IncomeTaxExpenseBenefit`, `AssetsCurrent`,
    `InventoryNet` and the rest are all in the `companyfacts` JSON this module already downloads
-   whole — they simply were not pulled. The ratio layer (§3c) now pulls them. What is genuinely
-   unavailable is *dimensional* detail: anything reported on an axis (per-tranche debt terms,
-   per-segment operating income) is flattened out of `companyfacts` and has to come from the
-   filing's own tables instead.
+   whole — they simply were not pulled. The ratio layer (§3c) pulls them and the income statement
+   now surfaces them. What is genuinely unavailable is *dimensional* detail: anything reported on
+   an axis (per-tranche debt terms, per-segment operating income) is flattened out of
+   `companyfacts` and has to come from the filing's own tables instead.
+
+   **Two extraction defects, both found by probing real filers rather than by review, and neither
+   of which looked like an error.** `_pick` walked the tag list and took the first tag with *any*
+   data, so a filer that had migrated concepts served its old one forever: Microsoft reported
+   `CostOfRevenue` through FY2017 and `CostOfGoodsAndServicesSold` since, and we returned the
+   FY2017 figure of 34.3bn beside FY2025 revenue of 281.7bn — gross margin 28% too high, and
+   entirely plausible on the page. It now ranks candidates (annual before quarterly, then most
+   recent period, then tag order) so freshness wins while the tuple's preference still decides
+   between concepts reported for the *same* period.
+
+   Separately, a concept a filer has abandoned kept being served indefinitely. Caterpillar tagged
+   `GrossProfit` only quarterly and stopped in 2020, so the quarterly fallback offered a Q4-2020
+   figure against FY2025 revenue — a 4% gross margin where the real one is about 34%. Exxon's
+   `InventoryNet` stopped in 2012. Anything more than `_STALE_MONTHS` (24) behind the filer's own
+   most recent reporting is now dropped, because absent is the honest answer: a missing driver
+   becomes a question, and a stale number is a guess wearing a citation. Across a twelve-filer
+   probe this corrected 16 values and dropped 13 — every one of the drops verified as abandoned
+   data, several of them years old.
 2. **`get_uploaded_inputs()`** — an `.xlsx` or `.csv` the user dragged in. Expected shape is
    a label column then one column per period, first row a header. Accounting formats parse
    (`1,200.5`, `(45.0)` → −45.0, `$`/`€`/`£`, trailing `%` → decimal); anything that does
@@ -612,10 +779,16 @@ AI console.
 
 ## 10. Not built (deliberately)
 
-*(LBO and M&A were both listed here. Both exist now — see §3d and §3g. What the merger model does
-**not** yet do is produce pro-forma combined statements or a purchase-price allocation with
-goodwill and asset write-ups; it answers the EPS question, which is the one a deal is usually
-judged on first. Those remain follow-ons in issue #37.)*
+*(LBO and M&A were both listed here, and later the merger model's missing purchase-price
+allocation and pro-forma combined statements. All of it exists now — see §3d and §3g. Nothing on
+the issue #37 roadmap remains outstanding; what stays below is excluded on the merits.)*
+
+**A pro-forma combined income statement, line by line.** The merger model combines earnings at the
+pre-tax line and works down to EPS, which is the question a deal is judged on, and it combines the
+balance sheet in full because that is where the allocation has to prove itself. A line-by-line
+combined P&L would need both parties' full expense breakdowns — which filings do not tag (§5) — so
+it would be assembled almost entirely from figures the user typed twice. The EPS bridge answers the
+same question from data that exists.
 
 **Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
 model type does not collect. Forecast a balance sheet through `three_statement`, where the

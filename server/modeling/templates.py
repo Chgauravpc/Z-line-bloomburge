@@ -229,7 +229,11 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     for i in range(len(forecast)):
         c = fc0 + i
         cl = col(c)
-        sheet.ws.cell(r_year, c, i + 1).number_format = "0"
+        # A counter, not a driver -- but written as a formula after the first column so the row
+        # extends itself if someone adds a year, and so the one remaining literal on the sheet is
+        # a single 1 rather than a hand-typed sequence a reader has to check.
+        year = 1 if i == 0 else f"={col(c - 1)}{r_year}+1"
+        sheet.ws.cell(r_year, c, year).number_format = "0"
         _put(sheet, r_df, c, f"=1/(1+{wacc})^{cl}{r_year}", "0.0000")
         _put(sheet, r_pv, c, f"={cl}{rows['dcf_fcf']}*{cl}{r_df}")
 
@@ -266,8 +270,24 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     r_ps = _kv(sheet, "Implied value per share",
                f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
+    # The grid always perturbs the method that DRIVES the bridge, so its centre cell equals the
+    # model's own answer. When both methods are supplied Gordon drives and the exit multiple is a
+    # cross-check, so growth is the axis; when only the exit multiple was given it drives, and the
+    # multiple is. An exit-multiple DCF used to get no sensitivity at all -- correct, in that a
+    # Gordon grid would have contradicted the bridge above it, but it left the reader with a
+    # single point estimate for the assumption most open to argument.
+    last_fcf = f"${col(fcn)}${rows['dcf_fcf']}"
     if has_gordon:
-        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, r_ps, wacc)
+        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
+                     axis_label="terminal growth", axis_base=a("terminal_growth"),
+                     axis_steps=_GROWTH_STEPS, axis_fmt=FMT["pct"],
+                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})")
+    elif has_exit:
+        terminal_ebitda = f"(${col(fcn)}${rows['dcf_ebit']}+${col(fcn)}${rows['dcf_da']})"
+        _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
+                     axis_label="exit multiple", axis_base=a("exit_multiple"),
+                     axis_steps=_EXIT_STEPS, axis_fmt=FMT["x"],
+                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}")
 
     _footer(sheet)
     finish(wb)
@@ -291,36 +311,45 @@ def _kv(sheet: Sheet, label: str, formula: str, bold: bool = False,
 
 _WACC_STEPS = (-0.02, -0.01, 0.0, 0.01, 0.02)
 _GROWTH_STEPS = (-0.01, -0.005, 0.0, 0.005, 0.01)
+# Half a turn either side. A multiple is not a rate: an exit assumption argued in the room moves in
+# half and whole turns, and +-2.0x off a 6x would span a different business.
+_EXIT_STEPS = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
 
-def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
-                 a, base_ps_row: int, wacc: str) -> None:
-    """WACC x terminal growth grid. Each cell re-runs the whole valuation at its own pair of
-    inputs as a single formula -- SUMPRODUCT over the FCF row for the explicit period, plus a
-    discounted Gordon terminal value -- so the grid recomputes with the model instead of
-    being a snapshot of it."""
+def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, a, wacc: str, *,
+                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr) -> None:
+    """WACC against a second driver, as a grid of implied value per share.
+
+    Each cell re-runs the WHOLE valuation at its own pair of inputs, as one formula: SUMPRODUCT
+    over the FCF row for the explicit period, plus a discounted terminal value, less net debt,
+    over shares. So the grid recomputes with the model rather than being a snapshot of it.
+
+    `tv_expr(w, x)` supplies the terminal value for a given WACC cell `w` and second-axis cell
+    `x`, which is the only part that differs between the two methods. Deliberately NOT a native
+    Excel what-if Data Table -- see docs/MODELING.md section 3e for why a `TABLE()` cell would be
+    a worse artifact here, and one this suite could not check.
+    """
     sheet.blank(2)
     sheet.ws.cell(sheet.cursor, LABEL_COL,
                   "SENSITIVITY -- implied value per share").font = SECTION_FONT
     sheet.cursor += 1
     sheet.ws.cell(sheet.cursor, LABEL_COL,
-                  "rows: WACC   columns: terminal growth").font = SUB_FONT
+                  f"rows: WACC   columns: {axis_label}").font = SUB_FONT
     sheet.cursor += 1
 
     fcf_rng = f"${col(fc0)}${fcf_row}:${col(fcn)}${fcf_row}"
     yr_rng = f"${col(fc0)}${year_row}:${col(fcn)}${year_row}"
     n = f"${col(fcn)}${year_row}"
-    last_fcf = f"${col(fcn)}${fcf_row}"
 
     head = sheet.cursor
-    sheet.ws.cell(head, LABEL_COL, "WACC \\ g").font = TOTAL_FONT
-    g_cells = []
-    for j, dg in enumerate(_GROWTH_STEPS):
+    sheet.ws.cell(head, LABEL_COL, f"WACC \\ {axis_label}").font = TOTAL_FONT
+    axis_cells = []
+    for j, step in enumerate(axis_steps):
         c = FIRST_DATA_COL + j
-        cell = sheet.ws.cell(head, c, f"={a('terminal_growth')}{dg:+}")
-        cell.number_format = FMT["pct"]
+        cell = sheet.ws.cell(head, c, f"={axis_base}{step:+}")
+        cell.number_format = axis_fmt
         cell.font = TOTAL_FONT
-        g_cells.append(f"{col(c)}${head}")
+        axis_cells.append(f"{col(c)}${head}")
     sheet.cursor += 1
 
     for dw in _WACC_STEPS:
@@ -329,11 +358,11 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int,
         wcell.number_format = FMT["pct"]
         wcell.font = TOTAL_FONT
         w = f"$A${r}"
-        for j, g in enumerate(g_cells):
+        for j, x in enumerate(axis_cells):
             c = FIRST_DATA_COL + j
             formula = (
                 f"=(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
-                f"+{last_fcf}*(1+{g})/({w}-{g})*(1+{w})^-{n}"
+                f"+{tv_expr(w, x)}*(1+{w})^-{n}"
                 f"-{a('net_debt')})/{a('shares_outstanding')}"
             )
             cell = sheet.ws.cell(r, c, formula)
@@ -1395,6 +1424,40 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     r_pfsh = _kv(sheet, "Pro-forma shares outstanding",
                  f"={b}{ar['shares']}+{b}{r_newsh}", bold=True, fmt=FMT["num"])
 
+    # --- what the price actually buys ----------------------------------------------------
+    # Optional as a block: with no target book equity there is nothing to allocate against, so no
+    # goodwill is claimed rather than a plausible-looking wrong one shown.
+    asm = spec.get("assumptions") or {}
+    r_amort = None
+    r_ppa = None
+    if _is_num(tgt.get("book_equity")):
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, "PURCHASE PRICE ALLOCATION").font = SECTION_FONT
+        sheet.cursor += 1
+        r_bv = sheet.label_row("  Target book equity acquired")
+        ws.cell(r_bv, FIRST_DATA_COL, tgt["book_equity"]).number_format = MONEY
+        r_excess = _kv(sheet, "Excess of purchase price over book value",
+                       f"={b}{r_price}-{b}{r_bv}")
+        r_wu = _kv(sheet, "  Write-up of tangible assets to fair value",
+                   f"={a('asset_writeup')}" if _is_num(asm.get("asset_writeup")) else "=0")
+        r_intan = _kv(sheet, "  Identified intangible assets",
+                      f"={a('intangibles')}" if _is_num(asm.get("intangibles")) else "=0")
+        # Fair-value step-ups are not deductible, so they carry a deferred tax liability that
+        # increases goodwill. Leaving it out understates goodwill by the tax on every write-up.
+        r_dtl = _kv(sheet, "  Less: deferred tax on the step-up",
+                    f"=-({b}{r_wu}+{b}{r_intan})*{a('tax_rate')}")
+        r_gw = _kv(sheet, "Goodwill created",
+                   f"={b}{r_excess}-{b}{r_wu}-{b}{r_intan}-{b}{r_dtl}", bold=True)
+        _kv(sheet, "Check: allocation less purchase price (must be 0)",
+            f"={b}{r_bv}+{b}{r_wu}+{b}{r_intan}+{b}{r_dtl}+{b}{r_gw}-{b}{r_price}")
+        r_ppa = (r_gw, r_wu, r_intan, r_dtl, r_bv)
+        # The link that makes this more than a memo. New intangibles amortise, and that charge is
+        # real against pro-forma earnings -- omitting it makes every deal with meaningful
+        # intangibles look more accretive than it is.
+        if _is_num(asm.get("intangibles")) and _is_num(asm.get("intangible_life")):
+            r_amort = _kv(sheet, "Annual amortisation of the new intangibles",
+                          f"={b}{r_intan}/{a('intangible_life')}")
+
     # --- pro-forma earnings ------------------------------------------------------------
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
@@ -1410,8 +1473,14 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     r_foregone = _kv(sheet, "Less: interest foregone on cash used",
                      f"=-{b}{r_cash}*{a('interest_on_cash')}")
     r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
-    r_pfpre = _kv(sheet, "Pro-forma pre-tax income",
-                  f"={b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}")
+    r_amort_exp = None
+    if r_amort is not None:
+        r_amort_exp = _kv(sheet, "Less: amortisation of acquired intangibles",
+                          f"=-{b}{r_amort}")
+    pf_terms = f"{b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}"
+    if r_amort_exp is not None:
+        pf_terms += f"+{b}{r_amort_exp}"
+    r_pfpre = _kv(sheet, "Pro-forma pre-tax income", f"={pf_terms}")
     r_pfni = _kv(sheet, "Pro-forma net income",
                  f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
 
@@ -1440,6 +1509,49 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
         if _is_num((spec.get('assumptions') or {}).get('synergies'))
         else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+
+    # --- pro-forma combined balance sheet --------------------------------------------------
+    # Needs both sides' totals AND the allocation, since goodwill and the deferred tax are what
+    # make the two halves meet. Absent any of them the block does not appear, rather than a
+    # balance sheet that balances only because something was plugged.
+    if r_ppa is not None and all(_is_num(p.get(k)) for p in (acq, tgt)
+                                 for k in ("assets", "liabilities")):
+        r_gw, r_wu, r_intan, r_dtl, r_bv = r_ppa
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA BALANCE SHEET").font = SECTION_FONT
+        sheet.cursor += 1
+
+        rows_bs = {}
+        for side, party in (("acquirer", acq), ("target", tgt)):
+            for key, label in (("assets", "  Total assets"), ("liabilities", "  Total liabilities")):
+                r = sheet.label_row(f"{party.get('name') or side}{label}")
+                ws.cell(r, FIRST_DATA_COL, party[key]).number_format = MONEY
+                rows_bs[f"{side}_{key}"] = r
+        r_aeq = _kv(sheet, "Acquirer equity (assets less liabilities)",
+                    f"={b}{rows_bs['acquirer_assets']}-{b}{rows_bs['acquirer_liabilities']}")
+        # The target's own equity is not carried forward -- it is replaced by what was paid for
+        # it. Proving it ties to the book equity used in the allocation stops the two halves of
+        # this sheet quietly describing different companies.
+        _kv(sheet, "Check: target equity less the book equity allocated (must be 0)",
+            f"={b}{rows_bs['target_assets']}-{b}{rows_bs['target_liabilities']}-{b}{r_bv}")
+
+        # Fees are paid in cash but only cost equity net of the tax relief, and the difference is
+        # a deferred tax asset. Netting both sides to the after-tax number is the same balance
+        # sheet with one row instead of two, and it keeps the identity exact.
+        r_fees_net = _kv(sheet, "Transaction fees, net of tax",
+                         f"=-{b}{r_fees}*(1-{a('tax_rate')})")
+        r_pf_assets = _kv(
+            sheet, "Pro-forma total assets",
+            f"={b}{rows_bs['acquirer_assets']}+{b}{rows_bs['target_assets']}"
+            f"+{b}{r_wu}+{b}{r_intan}+{b}{r_gw}-{b}{r_cash}+{b}{r_fees_net}", bold=True)
+        r_pf_liab = _kv(
+            sheet, "Pro-forma total liabilities",
+            f"={b}{rows_bs['acquirer_liabilities']}+{b}{rows_bs['target_liabilities']}"
+            f"+{b}{r_newdebt}-{b}{r_dtl}", bold=True)
+        r_pf_eq = _kv(sheet, "Pro-forma equity",
+                      f"={b}{r_aeq}+{b}{r_stock}+{b}{r_fees_net}", bold=True)
+        _kv(sheet, "Check: assets less liabilities and equity (must be 0)",
+            f"={b}{r_pf_assets}-{b}{r_pf_liab}-{b}{r_pf_eq}")
 
     _ = r_prem  # laid out for the reader; nothing downstream needs it
     _footer(sheet)

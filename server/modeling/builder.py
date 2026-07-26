@@ -190,6 +190,16 @@ def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
         item_rows = []
         for item in rows:
             item_rows.append((item, row_at))
+            # Register role rows during PLANNING, not at write time. `present` below is built
+            # from sheet.rows, so a derived row that requires role:da could never see it if the
+            # key only appeared once _write_item ran in pass two. The role also inherits its
+            # section's orientation: a D&A line in a cost block supplied as negatives must still
+            # add back as a positive, and _sum_formula reads the sign from this map by row key.
+            role = item.get("role")
+            if role:
+                sheet.rows[f"role:{role}"] = row_at
+                if sec.key in sheet.orientations:
+                    sheet.orientations[f"role:{role}"] = sheet.orientations[sec.key]
             row_at += 1
         plan.append(("items", sec, item_rows))
         sheet.rows[sec.key] = row_at

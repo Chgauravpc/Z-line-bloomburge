@@ -274,3 +274,208 @@ def test_the_acquirer_needs_a_share_price_to_issue_stock_at():
     with pytest.raises(modeling.SpecIncomplete) as exc:
         modeling.build(spec(acquirer={k: v for k, v in ACQUIRER.items() if k != "price"}))
     assert any("acquirer's share price" in p for p in exc.value.problems)
+
+
+# --- purchase price allocation ------------------------------------------------------------
+#
+# Optional as a block, and the reason to have it is not the goodwill line: it is that acquired
+# intangibles AMORTISE, and that charge is real against pro-forma earnings. A merger model without
+# it reports every intangible-heavy deal as more accretive than it is.
+
+BOOK_EQUITY = 1_500.0
+WRITEUP, INTANGIBLES, LIFE = 300.0, 600.0, 10.0
+
+EXCESS = PRICE - BOOK_EQUITY                                        # 2500
+DTL = -(WRITEUP + INTANGIBLES) * ASSUMPTIONS["tax_rate"]            # -180
+GOODWILL = EXCESS - WRITEUP - INTANGIBLES - DTL                     # 1780
+AMORT = INTANGIBLES / LIFE                                          # 60
+
+
+def ppa_spec(**over):
+    tgt = dict(TARGET, book_equity=BOOK_EQUITY)
+    asm = {"asset_writeup": WRITEUP, "intangibles": INTANGIBLES, "intangible_life": LIFE}
+    asm.update(over.pop("assumptions", {}))
+    return spec(target=tgt, assumptions=asm, **over)
+
+
+def ppa_sheet(**over):
+    data, _ = modeling.build(ppa_spec(**over))
+    return evaluator(data)
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("Excess of purchase price over book value", EXCESS),
+    ("  Write-up of tangible assets to fair value", WRITEUP),
+    ("  Identified intangible assets", INTANGIBLES),
+    ("  Less: deferred tax on the step-up", DTL),
+    ("Goodwill created", GOODWILL),
+    ("Annual amortisation of the new intangibles", AMORT),
+])
+def test_the_allocation_computes_what_it_should(label, expected):
+    assert ppa_sheet().at(label) == pytest.approx(expected)
+
+
+def test_the_allocation_sums_back_to_the_purchase_price():
+    """The tie-out that proves the split is a split. Book equity plus the step-ups, less the
+    deferred tax they create, plus goodwill, must be exactly what was paid."""
+    assert ppa_sheet().at("Check: allocation less purchase price (must be 0)") == \
+        pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_deferred_tax_increases_goodwill_rather_than_being_ignored():
+    """Fair-value step-ups are not deductible, so they carry a DTL -- and that DTL is part of what
+    the price bought. Omitting it understates goodwill by the tax on every write-up."""
+    s = ppa_sheet()
+    without_dtl = EXCESS - WRITEUP - INTANGIBLES
+    assert s.at("Goodwill created") == pytest.approx(
+        without_dtl + (WRITEUP + INTANGIBLES) * ASSUMPTIONS["tax_rate"])
+    assert s.at("Goodwill created") > without_dtl
+
+
+def test_the_amortisation_is_charged_against_pro_forma_earnings():
+    """The link that makes the allocation more than a memo."""
+    s = ppa_sheet()
+    assert s.at("Less: amortisation of acquired intangibles") == pytest.approx(-AMORT)
+    assert s.at(L_PFPRE) == pytest.approx(PF_PRETAX - AMORT)
+
+
+def test_omitting_the_allocation_overstates_accretion():
+    """The whole argument for the block, stated as a test. Same deal, same everything else -- the
+    only difference is whether the intangible amortisation is charged."""
+    with_ppa = ppa_sheet().at(L_ACC_PCT)
+    without = evaluator(modeling.build(spec())[0]).at(L_ACC_PCT)
+    assert without > with_ppa
+    assert without - with_ppa == pytest.approx(
+        AMORT * (1 - ASSUMPTIONS["tax_rate"]) / PF_SHARES / SA_EPS)
+
+
+def test_no_book_equity_means_no_allocation_block_at_all():
+    """Nothing to allocate against, so no goodwill is claimed rather than a wrong one shown."""
+    ws, _data, _s = build()
+    assert "Goodwill created" not in labels(ws)
+    assert "Less: amortisation of acquired intangibles" not in labels(ws)
+
+
+def test_book_equity_without_write_ups_still_allocates():
+    """A deal can be all goodwill. The step-up rows read zero and goodwill is the whole excess."""
+    s = ppa_sheet(assumptions={"asset_writeup": None, "intangibles": None,
+                               "intangible_life": None})
+    assert s.at("Goodwill created") == pytest.approx(EXCESS)
+    assert s.at("Check: allocation less purchase price (must be 0)") == pytest.approx(0.0, abs=1e-9)
+
+
+def test_intangibles_without_a_life_recognise_no_amortisation():
+    """An indefinite-lived intangible is not amortised, and inventing a life to fill the row would
+    be a charge nobody chose. The goodwill still allocates."""
+    data, _ = modeling.build(ppa_spec(assumptions={"intangible_life": None}))
+    ws = openpyxl.load_workbook(io.BytesIO(data)).active
+    assert "Annual amortisation of the new intangibles" not in labels(ws)
+    assert "Less: amortisation of acquired intangibles" not in labels(ws)
+    assert evaluator(data).at("Goodwill created") == pytest.approx(GOODWILL)
+
+
+def test_the_breakeven_still_round_trips_with_the_allocation_in_place():
+    """The strongest test in this file, re-run through the longer chain: feed back the synergies
+    the sheet says are needed and pro-forma EPS must land on standalone EPS exactly. Amortisation
+    now sits inside that loop, so an error in it would break the identity."""
+    needed = ppa_sheet().at(L_BREAKEVEN)
+    s = ppa_sheet(assumptions={"synergies": needed})
+    assert s.at(L_PF_EPS) == pytest.approx(s.at(L_SA_EPS), abs=1e-9)
+
+
+# --- pro-forma combined balance sheet -------------------------------------------------------
+
+ACQ_ASSETS, ACQ_LIAB = 12_000.0, 7_000.0
+TGT_ASSETS, TGT_LIAB = 3_500.0, 2_000.0            # equity 1500, ties to BOOK_EQUITY
+FEES_NET = -FEES * (1 - ASSUMPTIONS["tax_rate"])   # -32
+
+PF_ASSETS = ACQ_ASSETS + TGT_ASSETS + WRITEUP + INTANGIBLES + GOODWILL + FEES_NET - CASH
+PF_LIAB = ACQ_LIAB + TGT_LIAB + NEW_DEBT + (WRITEUP + INTANGIBLES) * ASSUMPTIONS["tax_rate"]
+PF_EQUITY = (ACQ_ASSETS - ACQ_LIAB) + STOCK + FEES_NET
+
+
+def bs_spec(**over):
+    acq = over.pop("acquirer", dict(ACQUIRER, assets=ACQ_ASSETS, liabilities=ACQ_LIAB))
+    tgt = over.pop("target", dict(TARGET, book_equity=BOOK_EQUITY, assets=TGT_ASSETS,
+                                  liabilities=TGT_LIAB))
+    asm = {"asset_writeup": WRITEUP, "intangibles": INTANGIBLES, "intangible_life": LIFE}
+    asm.update(over.pop("assumptions", {}))
+    return spec(acquirer=acq, target=tgt, assumptions=asm, **over)
+
+
+def bs_sheet(**over):
+    return evaluator(modeling.build(bs_spec(**over))[0])
+
+
+@pytest.mark.parametrize("label,expected", [
+    ("Transaction fees, net of tax", FEES_NET),
+    ("Pro-forma total assets", PF_ASSETS),
+    ("Pro-forma total liabilities", PF_LIAB),
+    ("Pro-forma equity", PF_EQUITY),
+])
+def test_the_pro_forma_balance_sheet_computes_what_it_should(label, expected):
+    assert bs_sheet().at(label) == pytest.approx(expected)
+
+
+def test_the_pro_forma_balance_sheet_balances():
+    """The proof that the allocation and the funding describe the same transaction. Goodwill and
+    the deferred tax are exactly what make the two halves meet, and an error in either -- or in
+    the consideration mix -- shows up here as a non-zero."""
+    assert bs_sheet().at("Check: assets less liabilities and equity (must be 0)") == \
+        pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_targets_equity_is_tied_back_to_the_book_equity_allocated():
+    """Two halves of one sheet must describe one company: the equity implied by the target's
+    totals has to be the book equity the allocation consumed."""
+    assert bs_sheet().at(
+        "Check: target equity less the book equity allocated (must be 0)") == \
+        pytest.approx(0.0, abs=1e-9)
+
+
+def test_an_inconsistent_target_balance_sheet_shows_up_on_the_check_row():
+    """It is not refused -- a user may legitimately allocate against a different figure -- but it
+    is made visible rather than absorbed silently."""
+    s = bs_sheet(target=dict(TARGET, book_equity=BOOK_EQUITY, assets=TGT_ASSETS + 250.0,
+                             liabilities=TGT_LIAB))
+    assert s.at("Check: target equity less the book equity allocated (must be 0)") == \
+        pytest.approx(250.0)
+
+
+def test_the_deferred_tax_lands_in_liabilities_not_as_a_contra_asset():
+    """It is a liability, and putting it anywhere else would still balance while describing a
+    different company."""
+    s = bs_sheet()
+    dtl = (WRITEUP + INTANGIBLES) * ASSUMPTIONS["tax_rate"]
+    assert s.at("Pro-forma total liabilities") == pytest.approx(
+        ACQ_LIAB + TGT_LIAB + NEW_DEBT + dtl)
+
+
+def test_no_balance_sheet_without_both_sides_totals():
+    """Absent the totals the block does not appear, rather than one that balances only because
+    something was plugged."""
+    ws = openpyxl.load_workbook(io.BytesIO(modeling.build(ppa_spec())[0])).active
+    assert "Pro-forma total assets" not in labels(ws)
+
+
+def test_no_balance_sheet_without_the_allocation():
+    """Goodwill is what makes the halves meet; without it there is nothing to combine."""
+    acq = dict(ACQUIRER, assets=ACQ_ASSETS, liabilities=ACQ_LIAB)
+    tgt = dict(TARGET, assets=TGT_ASSETS, liabilities=TGT_LIAB)   # no book_equity
+    ws = openpyxl.load_workbook(
+        io.BytesIO(modeling.build(spec(acquirer=acq, target=tgt))[0])).active
+    assert "Pro-forma total assets" not in labels(ws)
+
+
+def test_an_all_stock_deal_still_balances():
+    """No cash out and no new debt: the funding lands entirely in equity, and the identity has to
+    hold there too."""
+    s = bs_sheet(assumptions={"cash_pct": 0.0, "stock_pct": 1.0, "debt_pct": 0.0})
+    assert s.at("Check: assets less liabilities and equity (must be 0)") == \
+        pytest.approx(0.0, abs=1e-9)
+
+
+def test_an_all_cash_deal_still_balances():
+    s = bs_sheet(assumptions={"cash_pct": 1.0, "stock_pct": 0.0, "debt_pct": 0.0})
+    assert s.at("Check: assets less liabilities and equity (must be 0)") == \
+        pytest.approx(0.0, abs=1e-9)

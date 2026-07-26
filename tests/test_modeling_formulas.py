@@ -474,6 +474,68 @@ def test_sensitivity_grid_moves_the_right_way(dcf):
     assert down == sorted(down, reverse=True), "value must fall as WACC rises"
 
 
+def _exit_dcf(**over):
+    a = {k: v for k, v in DCF_ASSUMPTIONS.items() if k != "terminal_growth"}
+    a["exit_multiple"] = 9.0
+    a.update(over)
+    data, _ = modeling.build({
+        "model_type": "dcf",
+        "company": "Northern Grid Co",
+        "periods": ["FY2023", "FY2024"],
+        "forecast_periods": ["FY2025", "FY2026", "FY2027"],
+        "sections": {"revenue": [{"label": "Turbine capacity payments",
+                                  "values": [400.0, 460.0]}]},
+        "assumptions": a,
+    })
+    return sheet(data)
+
+
+def _grid(s):
+    cells = [(c.row, c.column) for row in s.ws.iter_rows() for c in row
+             if isinstance(c.value, str) and c.value.startswith("=(SUMPRODUCT(")]
+    return sorted({r for r, _ in cells}), sorted({c for _, c in cells})
+
+
+def test_an_exit_multiple_dcf_gets_a_sensitivity_of_its_own():
+    """It used to get none at all. That was defensible -- a WACC x growth grid would have
+    contradicted a bridge built on an exit multiple -- but it left the reader a single point
+    estimate for the assumption most open to argument in the room."""
+    s = _exit_dcf()
+    rows, cols = _grid(s)
+    assert (len(rows), len(cols)) == (5, 5)
+    label = s.ws.cell(rows[0] - 1, 1).value
+    assert "exit multiple" in label and "WACC" in label
+
+
+def test_the_exit_multiple_grid_centres_on_the_model():
+    """The property that makes a grid trustworthy: perturbing by zero must reproduce the answer
+    printed above it. It holds because the grid always perturbs whichever method DRIVES the
+    bridge, never the cross-check sitting beside it."""
+    s = _exit_dcf()
+    rows, cols = _grid(s)
+    centre = s.value(s.ws.cell(rows[2], cols[2]).coordinate)
+    assert centre == pytest.approx(s.at("Implied value per share"), abs=1e-9)
+
+
+def test_the_exit_multiple_grid_moves_the_right_way():
+    s = _exit_dcf()
+    rows, cols = _grid(s)
+    across = [s.value(s.ws.cell(rows[2], c).coordinate) for c in cols]
+    down = [s.value(s.ws.cell(r, cols[2]).coordinate) for r in rows]
+    assert across == sorted(across), "value must rise with the exit multiple"
+    assert down == sorted(down, reverse=True), "value must fall as WACC rises"
+
+
+def test_gordon_still_drives_the_grid_when_both_methods_are_supplied():
+    """Gordon drives the bridge in that case and the exit multiple is a cross-check, so growth
+    has to be the axis -- a multiple axis would centre on a number the model never printed."""
+    s = _exit_dcf(terminal_growth=0.02)
+    rows, cols = _grid(s)
+    assert "terminal growth" in s.ws.cell(rows[0] - 1, 1).value
+    centre = s.value(s.ws.cell(rows[2], cols[2]).coordinate)
+    assert centre == pytest.approx(s.at("Implied value per share"), abs=1e-9)
+
+
 def test_income_statement_arithmetic_ties_out():
     data, _ = modeling.build({
         "model_type": "income_statement",

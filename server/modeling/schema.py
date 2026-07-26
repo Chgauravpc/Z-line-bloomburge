@@ -34,7 +34,7 @@ from server import config
 # `debt` is still declared but not yet consumed. It is kept deliberately, as the interface the
 # debt schedule will read (roadmap issue #37, Phase 1); until then it is inert, and that is
 # recorded here rather than left for the next reader to discover.
-ROLES = ("cash", "retained_earnings", "debt")
+ROLES = ("cash", "retained_earnings", "debt", "da")
 
 
 @dataclass(frozen=True)
@@ -125,6 +125,19 @@ INCOME_STATEMENT = ModelType(
         Derived("ebit", "Operating income (EBIT)",
                 ((1, "revenue"), (-1, "operating_expenses")),
                 excludes=("gross_profit",), emphasis=True),
+        # EBITDA as a reconciliation FROM EBIT, not as a subtotal above it. D&A is a line the
+        # caller supplies inside a cost section and tags role='da', so it is already deducted by
+        # the time EBIT is struck -- presenting EBITDA above EBIT would imply an operating-expense
+        # block that excludes it, which is not the data we were given. Adding it back below,
+        # exactly as a non-GAAP reconciliation does in a filing, states the arithmetic honestly.
+        #
+        # Both rows require role:da: with no D&A identified there is no EBITDA row at all, rather
+        # than an "EBITDA" equal to EBIT. That distinction matters -- a reader who sees the label
+        # believes D&A was accounted for.
+        Derived("da_addback", "Add back: depreciation and amortisation",
+                ((1, "role:da"),), requires=("role:da",)),
+        Derived("ebitda", "EBITDA", ((1, "ebit"), (1, "da_addback")),
+                requires=("role:da",), emphasis=True),
         Derived("pretax_income", "Pre-tax income",
                 ((1, "ebit"), (1, "other_income_expense"))),
         Derived("tax_expense", "Income tax expense", ((1, "pretax_income"),),
@@ -379,11 +392,22 @@ MERGER = ModelType(
         Assumption("synergies", "Pre-tax annual synergies", "money", optional=True),
         Assumption("transaction_fee_pct", "Transaction fees (% of purchase price)", "pct",
                    optional=True),
+        # Purchase price allocation. Optional as a block: with no target book equity there is
+        # nothing to allocate against, so no goodwill is claimed rather than a wrong one shown.
+        Assumption("asset_writeup", "Write-up of acquired tangible assets to fair value", "money",
+                   optional=True),
+        Assumption("intangibles", "Identified intangible assets recognised", "money",
+                   optional=True),
+        Assumption("intangible_life", "Useful life of the identified intangibles (years)", "num",
+                   optional=True),
     ),
     note=("Pro-forma EPS against the acquirer standalone, so the answer is accretion or dilution "
           "rather than a bare number. Cash costs foregone interest, new debt costs interest, and "
           "stock costs shares -- the three are not interchangeable, and the sheet also solves for "
-          "the synergies that would make the deal EPS-neutral."),
+          "the synergies that would make the deal EPS-neutral. Give the target's book equity and "
+          "the sheet also allocates the purchase price: write-ups, the deferred tax they create, "
+          "and the goodwill that falls out -- and it charges the resulting intangible "
+          "amortisation against pro-forma earnings, which omitting overstates accretion."),
 )
 
 # Sum of the parts: value each business separately and add them up. The case for it is that a
@@ -489,7 +513,7 @@ MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
 
 # The two parties' standalone figures. Both sides need earnings and a share count, or there is no
 # EPS to compare.
-MERGER_PARTY_FIELDS = ("name", "net_income", "shares", "price", "pretax_income")
+MERGER_PARTY_FIELDS = ("name", "net_income", "shares", "price", "pretax_income", "book_equity")
 
 # A precedent set is a judgement like a peer set: two deals is not a data set, and twenty stops
 # being comparable to anything.
@@ -981,6 +1005,15 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                 role = row.get("role")
                 if role is not None and role not in ROLES:
                     problems.append(f"role '{role}' is not one of {', '.join(ROLES)}")
+                    break
+                # role='da' drives an add-back, so it only means anything on a line that was
+                # deducted. Tagged on revenue it would add D&A to EBIT that was never taken out,
+                # overstating EBITDA -- silently, and in the direction that flatters.
+                if role == "da" and not sec.deduction:
+                    problems.append(
+                        f"role 'da' on '{row.get('label')}' in section '{sec.key}': mark the "
+                        f"depreciation and amortisation line inside a cost section, since the "
+                        f"EBITDA row adds it back to EBIT and only a deducted line can be")
                     break
             else:
                 problems += _section_problems(sec, rows)

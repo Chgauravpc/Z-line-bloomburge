@@ -37,18 +37,28 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly eleven "
-    "kinds: an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly fifteen "
+    "kinds: an income statement, a balance sheet, a cash-flow statement, a linked three-statement "
+    "model, an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
     "with a cash sweep, a ratio analysis, a leveraged buyout, a precedent-transactions analysis, "
     "a merger model, a sum-of-the-parts, a debt-capacity and covenant-headroom analysis, a "
     "13-week cash flow, and a budget variance. That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
-    "news, macro, 'what is a good WACC', 'how did the stock do' -- and you do not build income "
-    "statements, balance sheets or cash-flow statements as standalone deliverables. For "
-    "anything outside those eleven models, tell the user to ask the terminal AI Console "
-    "(the Cmd/Ctrl-J slide-over), which has the live-data tools, and stop. Do not answer it "
-    "from memory.\n\n"
+    "news, macro, 'what is a good WACC', 'how did the stock do'. For anything outside those "
+    "fifteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
+    "which has the live-data tools, and stop. Do not answer it from memory.\n\n"
+
+    "STATEMENTS. income_statement, balance_sheet and cash_flow each stand alone; "
+    "three_statement links them, so net income flows to retained earnings and ending cash to "
+    "the balance sheet, and the balance check must read zero. The engine sets no line items of "
+    "its own: sections are the USER'S rows, in their words, so ask what they have rather than "
+    "imposing a chart of accounts. Two things to get right. Costs may be given as positives or "
+    "as negatives and the engine reads the convention off the data, so do NOT flip signs to "
+    "'help' -- pass the figures as the user stated them. And to get an EBITDA row, tag the "
+    "depreciation and amortisation line with role='da' inside whichever cost section holds it; "
+    "without that tag there is no EBITDA row at all, which is correct, because an EBITDA that "
+    "silently equalled EBIT would be a lie. Never guess which line is D&A -- ask.\n\n"
 
     "HOW THE WORKBOOK IS PRODUCED. You never write numbers into cells. A deterministic engine "
     "lays out sourced inputs and writes every derived cell as a live Excel formula -- "
@@ -80,7 +90,14 @@ SYSTEM_PROMPT = (
     "so a deal can be accretive on one mix and dilutive on another; if the user has not said how it "
     "is funded, ask rather than assuming all cash. Report the breakeven synergies alongside the "
     "accretion: 'this needs 180m of synergies to break even' is a claim they can test, where '3.4% "
-    "accretive' invites agreement. Never state the accretion yourself.\n\n"
+    "accretive' invites agreement. Never state the accretion yourself. Ask for the target's "
+    "BOOK EQUITY, and for any write-up of tangible assets, identified intangibles and their "
+    "useful life. Given book equity the sheet allocates the purchase price and shows the "
+    "goodwill; given intangibles and a life it also charges their amortisation against pro-forma "
+    "earnings. That charge is real, and a model that leaves it out reports every "
+    "intangible-heavy deal as more accretive than it is -- so if the user does not have the "
+    "figures, say the accretion is stated BEFORE purchase accounting rather than quietly "
+    "dropping it.\n\n"
 
     "CORPORATE FINANCE. Three smaller models. credit_capacity answers how much more a company "
     "could borrow before it trips a covenant. It reports capacity under the leverage test and "
@@ -220,11 +237,28 @@ def _get_sec_financials(ticker: str) -> str:
                               ("liabilities", facts.get("liabilities")),
                               ("equity", facts.get("equity"))) if v is not None
         },
+        # Annual-basis income-statement drivers. Kept in their own block, and labelled annual,
+        # because the headline figures above are the latest QUARTER: pairing an annual cost
+        # against a quarterly revenue silently produces a margin that is wrong by about 4x, and
+        # nothing in a flat payload would have told the model which basis it was holding.
+        "annualIncomeStatement": {
+            k: v for k, v in (("revenue", facts.get("revAnnual")),
+                              ("costOfRevenue", facts.get("cogs")),
+                              ("grossProfit", facts.get("grossProfit")),
+                              ("operatingIncome", facts.get("operatingIncome")),
+                              ("depreciationAndAmortisation", facts.get("da")),
+                              ("interestExpense", facts.get("interestExpense")),
+                              ("pretaxIncome", facts.get("pretaxIncome")),
+                              ("taxExpense", facts.get("taxExpense")),
+                              ("netIncome", facts.get("netIncomeAnnual"))) if v is not None
+        },
         "sharesOutstanding": facts.get("shares"),
         "quarterlyRevenueTrend": facts.get("trend") or [],
-        "note": ("These are as-filed headline totals, NOT a full statement -- there is no "
-                 "cost or expense breakdown here. Treat them as a seed and ask the user for "
-                 "anything else the model needs. Do not derive missing lines from them."),
+        "note": ("As-filed figures, NOT a complete statement. The headline block is the latest "
+                 "QUARTER; annualIncomeStatement is FULL-YEAR -- never mix the two in one model. "
+                 "Operating expenses are not broken out by filers at this level, so ask the user "
+                 "for their expense lines rather than backing them out. Anything absent here is "
+                 "absent from the filing: ask for it. Do not derive missing lines."),
     }
     return str({k: v for k, v in out.items() if v not in (None, {}, [])})
 
@@ -370,7 +404,8 @@ def _build_model(session: Session, spec) -> str:
                         "url": f"/api/model/download/{token}"}
     log.info("built %s for %s (%d bytes)", summary["modelType"],
              summary["company"] or "?", len(data))
-    return str({
+    omitted = summary.get("omitted") or []
+    result = {
         "status": "workbook built and ready to download",
         "usedInputs": summary["lineItems"],
         "usedAssumptions": summary["assumptions"],
@@ -378,7 +413,17 @@ def _build_model(session: Session, spec) -> str:
         "forecastPeriods": summary["forecastPeriods"],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
                  "the model computes to."),
-    })
+    }
+    if omitted:
+        # The workbook is real but LESS than the user may have asked for, and nothing in the file
+        # says so. Left unreported this is the same failure as a wrong figure: the reader cannot
+        # tell. So it comes back as an instruction, not a footnote.
+        result["omittedBlocks"] = omitted
+        result["youMustTellTheUser"] = (
+            "The workbook is missing the blocks listed in omittedBlocks. Say so plainly in your "
+            "reply, name what each one needs, and offer to rebuild once the user supplies it. Do "
+            "NOT describe the model as complete.")
+    return str(result)
 
 
 _COMPS_DRIVERS = ("mktCap", "revenue", "operatingIncome", "da", "cash", "debt", "netIncome",
@@ -454,7 +499,8 @@ def _build_comps(session: Session, target, tickers) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
-_ADVERTISED = ("dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
+_ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statement",
+               "dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
                "credit_capacity", "cash_13week", "variance")
 
 
@@ -599,6 +645,14 @@ def _spec_doc() -> str:
                  "cost_of_debt, interest_on_cash, tax_rate, synergies?, transaction_fee_pct?}. The "
                  "three consideration shares MUST sum to 1. Do not supply pro-forma EPS or the "
                  "accretion; both are derived.")
+    lines.append("- merger also allocates the purchase price when you give target.book_equity, "
+                 "with optional assumptions {asset_writeup, intangibles, intangible_life}. Ask "
+                 "for these: without them the model omits intangible amortisation and reports "
+                 "the deal as MORE accretive than it is. Goodwill and the deferred tax are "
+                 "derived -- never supply either.")
+    lines.append("- merger adds a pro-forma combined balance sheet when BOTH parties also carry "
+                 "`assets` and `liabilities` and the allocation is present. Equity is derived "
+                 "from the totals, never supplied, and the sheet proves it balances.")
     lines.append("- credit_capacity is point-in-time and takes no periods: assumptions {ebitda, "
                  "ebit, existing_debt, existing_interest, cash, marginal_rate, max_leverage, "
                  "min_coverage}. It reports capacity under each covenant and the binding one.")
@@ -628,10 +682,12 @@ TOOL_SCHEMAS = [
             "name": "get_sec_financials",
             "description": (
                 "Look up a company's as-filed SEC headline financials to seed a model: "
-                "latest revenue, net income, EPS, total assets, liabilities, equity, shares "
-                "outstanding, and a quarterly revenue trend. Returns only what the terminal "
-                "holds -- there is no cost or expense breakdown, so this is a starting point "
-                "and never a complete statement. Call it when the user names a ticker."
+                "latest-quarter revenue, net income and EPS; total assets, liabilities, equity "
+                "and shares outstanding; a quarterly revenue trend; and a full-year income "
+                "statement down to net income, including cost of revenue, gross profit, "
+                "operating income, D&A, interest and tax. Operating expenses are NOT broken out "
+                "-- filers do not tag them at this level -- so this seeds a model and is never a "
+                "complete statement. Call it when the user names a ticker."
             ),
             "parameters": {
                 "type": "object",
@@ -886,11 +942,31 @@ def chat(body: ChatBody):
 
     try:
         answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+        # A turn that produces neither text nor a workbook is a failure, not an answer, and it
+        # reached the user as a blank chat bubble. Measured against the live model it happened on
+        # roughly two first attempts in five, and a single retry cleared every one of them -- so
+        # retry once here rather than making the user resend and wonder what they did wrong. Only
+        # fires on the unambiguous nothing-at-all case, so it costs nothing on a normal turn.
+        if not (answer or "").strip() and not session.download:
+            log.info("model returned nothing and built nothing -- retrying once")
+            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
     except llm.LLMRateLimitError:
         return {"answer": "MODELING BUSY: rate limited upstream. Try again shortly."}
 
     if answer is None:
         return {"answer": "MODELING ERROR: the model call failed. Check server logs."}
+
+    # Empty is not the same as failed: the model can complete its tool calls and then return no
+    # text. `run_tools` reports that as "" and it used to pass straight through.
+    if not answer.strip():
+        if session.download:
+            # Describe the file, never its contents. The same rule the model works under: the
+            # figures live in the workbook, where they can be seen being computed.
+            answer = (f"Built {session.download['filename']}. Every derived cell is a live "
+                      f"formula, so open it to see the figures and the working behind them.")
+        else:
+            answer = ("MODELING ERROR: the model returned nothing, twice. Try again, or restate "
+                      "what you want built and the figures you have.")
 
     out: dict = {"answer": answer}
     if session.download:

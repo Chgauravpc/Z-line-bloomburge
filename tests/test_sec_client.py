@@ -164,3 +164,191 @@ def test_derived_provenance_names_its_inputs_instead_of_a_filing_line():
     assert prov["derived"] == "operating income + D&A"
     assert prov["from"] == ["operatingIncome", "da"]
     assert "tag" not in prov, "a computed figure must not claim a filing line"
+
+
+# --- _pick: freshest wins, and abandoned concepts are dropped -------------------------------
+#
+# Both defects below were found by probing real filers while wiring the income statement into the
+# modelling agent, not by review, and neither showed as an error -- each produced a plausible
+# number of the right order of magnitude sitting beside current figures.
+
+def _annual_pt(val, year, tag_end="12-31"):
+    return _pt(val, start=f"{year}-01-01", end=f"{year}-{tag_end}", fy=year)
+
+
+def _rev_anchor(latest_year):
+    """Revenue is the yardstick _latest_end measures staleness against."""
+    return [_annual_pt(1_000, y) for y in range(latest_year - 3, latest_year + 1)]
+
+
+def test_pick_takes_the_freshest_tag_not_the_first_one_listed():
+    """Microsoft reported CostOfRevenue through FY2017 and CostOfGoodsAndServicesSold since. A
+    first-match loop returned the FY2017 figure beside FY2025 revenue -- gross margin 28% too
+    high, and nothing in the payload said the two were eight years apart."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(34_261, 2017)],
+        CostOfGoodsAndServicesSold=[_annual_pt(87_831, 2025)],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 87_831
+    assert prov["tag"] == "CostOfGoodsAndServicesSold"
+
+
+def test_tag_order_still_decides_between_tags_of_the_same_vintage():
+    """Freshness outranks tag order; it does not replace it. Where a filer reports both concepts
+    for the SAME period, the tuple's preference is what the tuple was written to express."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(500, 2025)],
+        CostOfGoodsAndServicesSold=[_annual_pt(900, 2025)],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 500, "CostOfRevenue is listed first and is equally current"
+    assert prov["tag"] == "CostOfRevenue"
+
+
+def test_an_annual_figure_outranks_a_more_recent_quarter():
+    """A quarter is not a better answer for being newer -- pairing it with annual revenue is the
+    fourfold-margin error the basis flag exists to warn about. Prefer the year, and say so."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(4_000, 2024)],
+        CostOfGoodsAndServicesSold=[_pt(1_100, start="2025-07-01", end="2025-09-30", fp="Q3")],
+    )
+    val, prov = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 4_000
+    assert prov["basis"] == "annual"
+
+
+def test_an_abandoned_concept_is_dropped_rather_than_served():
+    """Caterpillar tagged GrossProfit only QUARTERLY and stopped in 2020, so the quarterly
+    fallback offered a Q4-2020 figure beside FY2025 revenue: a 4% gross margin against a real
+    ~34%. Exxon's InventoryNet stopped in 2012. Absent is the honest answer -- a missing driver
+    becomes a question, and a stale number is a guess wearing a citation."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        GrossProfit=[_pt(2_786, start="2020-10-01", end="2020-12-31", fy=2020, fp="Q4")],
+    )
+    val, prov = sec_client._pick(facts, ("GrossProfit",), instant=False)
+    assert val is None and prov is None
+
+
+def test_a_merely_lagging_figure_is_still_served():
+    """The target is abandoned data, not lagging data. A full year plus filing lag must survive,
+    or every filer loses its annual drivers for the months before the next 10-K."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        GrossProfit=[_annual_pt(5_200, 2024)],
+    )
+    val, _ = sec_client._pick(facts, ("GrossProfit",), instant=False)
+    assert val == 5_200
+
+
+def test_staleness_has_a_yardstick_even_when_revenue_tags_do_not_match():
+    """A guard that quietly stops guarding is worse than no guard: the payload looks identically
+    trustworthy either way. Assets is the backstop anchor."""
+    facts = _facts(
+        Assets=[_pt(90_000, end="2025-12-31")],
+        InventoryNet=[_pt(15_160, end="2012-06-30", fy=2012)],
+    )
+    assert sec_client._latest_end(facts) == "2025-12-31"
+    val, _ = sec_client._pick(facts, ("InventoryNet",), instant=True)
+    assert val is None, "the 2012 inventory must not be offered as current"
+
+
+# --- segment scraping: report selection and the two-measure parser ---------------------------
+
+def test_the_subject_is_scored_not_the_whole_report_name():
+    """Filers name an R-file "<NOTE> - <table> (Details)". Scoring the whole string read a
+    geography table as a segment table on the strength of its note prefix."""
+    assert sec_client._seg_subject(
+        "Business Segments and Geographic Information - Schedule of Geographical Information "
+        "(Details)") == "Schedule of Geographical Information"
+    assert sec_client._seg_subject("Segment information (Details)") == "Segment information"
+    # A short tail is a suffix, not a table name -- fall back rather than score a fragment.
+    assert sec_client._seg_subject("Segment Information - Detail") == "Segment Information - Detail"
+
+
+def test_a_geography_table_is_rejected_despite_segment_in_its_prefix():
+    subject = sec_client._seg_subject(
+        "Business Segments and Geographic Information - Schedule of Geographical Information "
+        "(Details)")
+    assert sec_client._SEG_REJECT_RE.search(subject)
+
+
+def test_disaggregated_revenue_no_longer_outscores_a_segment_table():
+    """It used to score highest, and was the single biggest cause of the wrong table: a revenue
+    disaggregation splits revenue by product or geography, which is not a segment."""
+    def score(name):
+        s = sec_client._seg_subject(name)
+        if sec_client._SEG_REJECT_RE.search(s):
+            return -1
+        return next((v for pat, v in sec_client._SEG_SCORE if pat.search(s)), 0)
+
+    assert score("SEGMENT FINANCIAL DATA - Schedule of Segment Information (Details)") > \
+        score("Segment information - Disaggregation of revenue (Details)")
+    assert score("OPERATING SEGMENTS - Information about Operating Segments (Details)") > \
+        score("REVENUE RECOGNITION - Schedule of Disaggregated Revenue (Details)")
+
+
+def _seg_html(*rows, scale="$ in Millions"):
+    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    return f"<table><tr><td>Segment Results (Details) {scale}</td></tr>{body}</table>"
+
+
+def test_the_parser_collects_segment_profit_not_only_revenue():
+    """It used to clear the current segment on the first revenue-ish row, so profit -- the figure
+    a sum-of-the-parts values on -- could never be reached, whichever table was chosen."""
+    html = _seg_html(
+        ["Beauty"],
+        ["Net sales", "14,964", "14,000"],
+        ["Operating income (loss)", "3,454", "3,200"],
+        ["Grooming"],
+        ["Net sales", "6,662", "6,500"],
+        ["Operating income (loss)", "1,952", "1,900"],
+    )
+    out = sec_client._parse_segment_table(html)
+    by = {r["segment"]: r for r in out["rows"]}
+    assert set(by) == {"Beauty", "Grooming"}
+    assert by["Beauty"]["values"][0] == 14_964e6
+    assert by["Beauty"]["profit"][0] == 3_454e6
+    assert by["Grooming"]["profit"][0] == 1_952e6
+
+
+def test_an_aggregate_heading_clears_the_segment_rather_than_becoming_one():
+    """3M stacks "Operating Segments" then "Business Segment Information" before the real
+    members. Letting a heading win filed the consolidated totals under its name; worse, without
+    clearing, those totals would be misattributed to whichever real segment came before."""
+    html = _seg_html(
+        ["Safety and Industrial"],
+        ["Net sales", "10,000"],
+        ["Operating income (loss)", "2,000"],
+        ["Operating Segments"],
+        ["Business Segment Information"],
+        ["Net sales", "24,948"],
+        ["Operating income (loss)", "4,629"],
+    )
+    out = sec_client._parse_segment_table(html)
+    assert [r["segment"] for r in out["rows"]] == ["Safety and Industrial"]
+    assert out["rows"][0]["values"][0] == 10_000e6, "the consolidated total must not land here"
+
+
+def test_eliminations_and_totals_are_dropped_but_corporate_is_kept():
+    """A negative corporate overhead segment is real and dropping it overstates the company by
+    exactly the cost it discloses -- the same reasoning the SOTP model applies."""
+    html = _seg_html(
+        ["North America"], ["Net sales", "19,579"], ["Operating income (loss)", "5,070"],
+        ["Corporate and All Other"], ["Net sales", "30"], ["Operating income (loss)", "(545)"],
+        ["Consolidation, Eliminations"], ["Net sales", "0"], ["Operating income (loss)", "0"],
+        ["Total"], ["Net sales", "19,609"], ["Operating income (loss)", "4,525"],
+    )
+    names = [r["segment"] for r in sec_client._parse_segment_table(html)["rows"]]
+    assert names == ["North America", "Corporate and All Other"]
+
+
+def test_a_segment_with_no_revenue_row_is_not_emitted():
+    """Half a segment is not a segment: a sum-of-the-parts needs something to apply a multiple
+    to, and a profit-only row would silently value on a metric the caller did not choose."""
+    html = _seg_html(["Ghost Division"], ["Operating income (loss)", "1,000"])
+    assert sec_client._parse_segment_table(html)["rows"] == []
