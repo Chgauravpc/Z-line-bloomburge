@@ -963,6 +963,46 @@ def _validate_ratios(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_composite_debt(spec: dict) -> list[str]:
+    """What a three-statement model needs before a debt schedule can be linked into it.
+
+    The load-bearing one is `cash_available`, and it is required rather than read off the cash
+    flow statement on purpose. The sweep waterfall deducts interest ITSELF -- the LBO honours
+    that by building CFADS as EBITDA + tax + capex + NWC with its own interest row excluded --
+    so the figure handed to it has to be stated PRE-interest. This engine's cash flow is not an
+    indirect-method reconciliation; `operating` is whatever rows the caller typed, and whether
+    they are struck before or after interest is not knowable from the spec. Reading it anyway
+    would charge interest twice, make every repayment too small, and leave a deleveraging
+    profile that looks entirely reasonable on the page. So it is asked for, on the one basis
+    the schedule can state in its own label.
+
+    One figure per column, historical and forecast alike: the schedule spans the whole model,
+    and a blank column would sweep against zero cash rather than skip.
+    """
+    problems: list[str] = []
+    rows = (spec.get("sections") or {}).get("cash_available") or []
+    if not rows:
+        return ["section 'cash_available': cash available for debt service in each period, "
+                "stated BEFORE interest -- the sweep deducts interest itself, so a figure "
+                "already net of it would charge interest twice and understate every repayment"]
+
+    want = len(spec.get("periods") or []) + len(spec.get("forecast_periods") or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        got = len(row.get("values") or [])
+        if want and got != want:
+            problems.append(
+                f"'{row.get('label')}' in 'cash_available' has {got} figure(s) but the model "
+                f"has {want} period(s) -- the debt schedule runs across every column, "
+                f"forecast ones included, so it needs a figure for each")
+    for key in ("minimum_cash", "sweep_pct"):
+        v = (spec.get("assumptions") or {}).get(key)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            problems.append(f"assumption '{key}' (the debt schedule needs it)")
+    return problems
+
+
 def _validate_tranches(spec: dict) -> list[str]:
     """Each tranche needs a label, an opening balance and a rate; the rest have defaults.
 
@@ -1105,6 +1145,12 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     tranche_problems = (_validate_tranches(spec)
                         if model.key in ("debt_schedule", "lbo") else [])
 
+    # A three-statement model gains a debt schedule when, and only when, it is given tranches.
+    # Opt-in rather than always-on: a company with no debt should not be made to describe one.
+    if model.key == "three_statement" and (spec.get("tranches") or []):
+        tranche_problems = list(tranche_problems) + _validate_tranches(spec)
+        tranche_problems += _validate_composite_debt(spec)
+
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
     # live run produced -- and a TypeError deep in validation would surface as an opaque
@@ -1176,14 +1222,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                         f"depreciation and amortisation line inside a cost section, since the "
                         f"EBITDA row adds it back to EBIT and only a deducted line can be")
                     break
-                # Same reasoning as 'da', one statement over. The interest line is REPLACED by a
-                # link to the debt schedule's total interest, so it has to sit where an interest
-                # charge belongs. On revenue the link would add the interest to income.
-                if role == "interest" and not sec.deduction:
+                # Same reasoning as 'da', one statement over: the row is REPLACED by a link to
+                # the schedule's total interest, so it has to sit where a charge against
+                # earnings belongs. Deliberately NOT a `deduction` test -- interest most
+                # naturally goes in 'Other income / (expense)', which is ADDED to EBIT with the
+                # caller supplying a negative, and that is every bit as valid as a deducted cost
+                # section. What is never valid is tagging it on revenue, where the link would
+                # raise income by the interest bill.
+                if role == "interest" and sec.key == "revenue":
                     problems.append(
-                        f"role 'interest' on '{row.get('label')}' in section '{sec.key}': put "
-                        f"the interest line in a section that is deducted, since the debt "
-                        f"schedule drives it as a charge")
+                        f"role 'interest' on '{row.get('label')}' in section 'revenue': the "
+                        f"debt schedule drives this row as a charge against earnings, so put "
+                        f"it in other_income_expense or a cost section, not in revenue")
                     break
                 if role == "debt_repayment" and sec.key != "financing":
                     problems.append(
