@@ -654,6 +654,13 @@ def _build_ratios(session: Session, ticker) -> str:
         "equity": mm(facts.get("equity")),
         "totalDebt": mm(facts.get("totalDebt")),
         "cash": mm(facts.get("cash")),
+        "capex": mm(facts.get("capex")),
+        # Prior-year balances, so the return ratios divide by an AVERAGE rather than a closing
+        # figure. Absent them the sheet falls back to period-end and says so in the row label.
+        "assetsPrior": mm(facts.get("assetsPrior")),
+        "equityPrior": mm(facts.get("equityPrior")),
+        "totalDebtPrior": mm(facts.get("totalDebtPrior")),
+        "cashPrior": mm(facts.get("cashPrior")),
     }.items() if v is not None}
 
     # Label the column with the period the ANNUAL figures cover, not facts["asOf"] -- that is the

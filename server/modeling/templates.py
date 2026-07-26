@@ -1050,6 +1050,14 @@ _RATIO_INPUT_ROWS = (
     ("totalDebt", "Total debt"),
     ("cash", "Cash and equivalents"),
     ("equity", "Total equity"),
+    # Prior-year balances, so a return ratio can divide a full year of income by an AVERAGE
+    # balance rather than by the closing one. Apple's equity moved 62% in a single year on a live
+    # probe -- on a closing denominator that understates ROE by about a quarter.
+    ("capex", "Capital expenditure"),
+    ("assetsPrior", "Total assets, prior year"),
+    ("equityPrior", "Total equity, prior year"),
+    ("totalDebtPrior", "Total debt, prior year"),
+    ("cashPrior", "Cash and equivalents, prior year"),
 )
 
 # (key, label, format, needs, guard, formula). `formula` receives a resolver that turns a driver or
@@ -1075,10 +1083,20 @@ _RATIO_GROUPS = (
          lambda r: f"{r('ebitda')}/{r('revenue')}"),
         ("net_margin", "Net margin", "pct", ("netIncome", "revenue"), "revenue",
          lambda r: f"{r('netIncome')}/{r('revenue')}"),
-        ("roe", "Return on equity (ROE)", "pct", ("netIncome", "equity"), "equity",
-         lambda r: f"{r('netIncome')}/{r('equity')}"),
-        ("roa", "Return on assets (ROA)", "pct", ("netIncome", "assets"), "assets",
-         lambda r: f"{r('netIncome')}/{r('assets')}"),
+        # A return ratio pairs a FLOW earned across the year with a STOCK measured at one
+        # instant, so the denominator belongs on an AVERAGE balance. The average variants are
+        # listed first and win wherever a prior-year balance exists; the period-end forms below
+        # are the fallback, and their labels say so rather than leaving the reader to assume.
+        ("roe", "Return on equity (ROE, average equity)", "pct",
+         ("netIncome", "equity", "equityPrior"), "equity",
+         lambda r: f"{r('netIncome')}/(({r('equity')}+{r('equityPrior')})/2)"),
+        ("roe", "Return on equity (ROE, period-end equity)", "pct", ("netIncome", "equity"),
+         "equity", lambda r: f"{r('netIncome')}/{r('equity')}"),
+        ("roa", "Return on assets (ROA, average assets)", "pct",
+         ("netIncome", "assets", "assetsPrior"), "assets",
+         lambda r: f"{r('netIncome')}/(({r('assets')}+{r('assetsPrior')})/2)"),
+        ("roa", "Return on assets (ROA, period-end assets)", "pct", ("netIncome", "assets"),
+         "assets", lambda r: f"{r('netIncome')}/{r('assets')}"),
         # ROIC's intermediate steps are rows of their own. Folding them into one expression would
         # hide an effective tax rate that a reader has every reason to want to see.
         ("effective_tax", "Effective tax rate", "pct", ("taxExpense", "pretaxIncome"),
@@ -1089,8 +1107,15 @@ _RATIO_GROUPS = (
         ("invested_capital", "Invested capital (debt + equity - cash)", "money",
          ("totalDebt", "equity", "cash"), None,
          lambda r: f"{r('totalDebt')}+{r('equity')}-{r('cash')}"),
-        ("roic", "Return on invested capital (ROIC)", "pct", ("nopat", "invested_capital"),
-         "invested_capital", lambda r: f"{r('nopat')}/{r('invested_capital')}"),
+        ("invested_capital_prior", "Invested capital, prior year", "money",
+         ("totalDebtPrior", "equityPrior", "cashPrior"), None,
+         lambda r: f"{r('totalDebtPrior')}+{r('equityPrior')}-{r('cashPrior')}"),
+        ("roic", "Return on invested capital (ROIC, average capital)", "pct",
+         ("nopat", "invested_capital", "invested_capital_prior"), "invested_capital",
+         lambda r: f"{r('nopat')}/(({r('invested_capital')}+{r('invested_capital_prior')})/2)"),
+        ("roic", "Return on invested capital (ROIC, period-end capital)", "pct",
+         ("nopat", "invested_capital"), "invested_capital",
+         lambda r: f"{r('nopat')}/{r('invested_capital')}"),
     )),
     ("LIQUIDITY", (
         ("current_ratio", "Current ratio", "x", ("currentAssets", "currentLiabilities"),
@@ -1100,14 +1125,36 @@ _RATIO_GROUPS = (
          lambda r: f"({r('currentAssets')}-{r('inventory')})/{r('currentLiabilities')}"),
     )),
     ("LEVERAGE", (
-        ("debt_ebitda", "Debt / EBITDA", "x", ("totalDebt", "ebitda"), "ebitda",
+        ("debt_ebitda", "Gross debt / EBITDA", "x", ("totalDebt", "ebitda"), "ebitda",
          lambda r: f"{r('totalDebt')}/{r('ebitda')}"),
+        # NET leverage is the ratio every credit committee, every covenant and every rating
+        # agency actually quotes. Gross alone reads a full turn or two higher for a cash-rich
+        # issuer than the number in their own credit deck -- and `cash` was already a driver on
+        # this sheet, used two rows above for invested capital.
+        ("net_debt_ebitda", "Net debt / EBITDA", "x", ("totalDebt", "cash", "ebitda"), "ebitda",
+         lambda r: f"({r('totalDebt')}-{r('cash')})/{r('ebitda')}"),
         ("debt_equity", "Debt / equity", "x", ("totalDebt", "equity"), "equity",
          lambda r: f"{r('totalDebt')}/{r('equity')}"),
         # A company with no debt reports no interest expense, so this guard fires in practice.
+        # ABS on the denominator because filers tag interest expense with inconsistent sign: a
+        # negatively-tagged expense produced a NEGATIVE coverage ratio, which is meaningless and
+        # reads as a broken model rather than as a sign convention.
         ("interest_cover", "Interest coverage (EBIT / interest)", "x",
          ("operatingIncome", "interestExpense"), "interestExpense",
-         lambda r: f"{r('operatingIncome')}/{r('interestExpense')}"),
+         lambda r: f"{r('operatingIncome')}/ABS({r('interestExpense')})"),
+        # What a credit page leads with, and neither was here. EBITDA-less-capex coverage is the
+        # cash test -- a capital-intensive borrower can cover interest comfortably on EBITDA and
+        # not at all once it has funded its maintenance capex.
+        ("ebitda_less_capex_cover", "EBITDA less capex / interest", "x",
+         ("ebitda", "capex", "interestExpense"), "interestExpense",
+         lambda r: f"({r('ebitda')}-ABS({r('capex')}))/ABS({r('interestExpense')})"),
+        # Fixed-charge coverage: the test that actually binds in most middle-market and
+        # sponsor-backed credits, because it charges the borrower for its amortisation and its
+        # cash taxes rather than only its interest.
+        ("fccr", "Fixed-charge coverage (EBITDA less capex and cash tax / interest)", "x",
+         ("ebitda", "capex", "taxExpense", "interestExpense"), "interestExpense",
+         lambda r: f"({r('ebitda')}-ABS({r('capex')})-ABS({r('taxExpense')}))"
+                   f"/ABS({r('interestExpense')})"),
     )),
     ("EFFICIENCY", (
         ("dso", "Days sales outstanding (DSO)", "num", ("receivables", "revenue"), "revenue",
@@ -1918,19 +1965,45 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
     a = sheet.assumption
     b = col(FIRST_DATA_COL)
 
+    asm = spec.get("assumptions") or {}
+    # The agreement's definitions, not this model's assumptions. Both default to the conservative
+    # reading, and the sheet names which was used so a reader can check it against the document.
+    net_basis = asm.get("leverage_on_net_debt")
+    net_basis = True if net_basis is None else bool(net_basis)
+    cover_on_ebitda = bool(asm.get("coverage_on_ebitda"))
+    cover_metric = a("ebitda") if cover_on_ebitda else a("ebit")
+    cover_name = "EBITDA" if cover_on_ebitda else "EBIT"
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "COVENANT DEFINITIONS USED").font = SECTION_FONT
+    sheet.cursor += 1
+    ws.cell(sheet.label_row("  Leverage tested on"), FIRST_DATA_COL,
+            "net debt" if net_basis else "total debt").font = SUB_FONT
+    ws.cell(sheet.label_row("  Coverage tested on"), FIRST_DATA_COL,
+            f"{cover_name} / interest").font = SUB_FONT
+
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "WHERE THE COVENANTS STAND TODAY").font = SECTION_FONT
     sheet.cursor += 1
-    r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
-                    f"={a('existing_debt')}-{a('cash')}")
+    if not net_basis:
+        r_netdebt = _kv(sheet, "Total debt (the covenant does not permit netting)",
+                        f"={a('existing_debt')}")
+    elif _is_num(asm.get("max_cash_netting")):
+        # Netting was unconditional. Where an agreement permits it at all it usually caps it, and
+        # applying uncapped netting to a capped covenant overstates capacity by the excess cash.
+        r_netdebt = _kv(sheet, "Net debt (cash netted, up to the covenant cap)",
+                        f"={a('existing_debt')}-MIN({a('cash')},{a('max_cash_netting')})")
+    else:
+        r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
+                        f"={a('existing_debt')}-{a('cash')}")
     # Guarded, like the ratio sheet. A debt-free company reports no interest expense -- and "how
     # much more can we borrow?" is exactly the question such a company asks -- so zero here is
     # ordinary, not exotic. Unguarded it put #DIV/0! in three cells and propagated into the
     # binding-covenant and total-debt rows.
     r_lev = _kv(sheet, "Net debt / EBITDA",
                 _guarded(f"{b}{r_netdebt}/{a('ebitda')}", a('ebitda')), fmt=FMT["x"])
-    r_cov = _kv(sheet, "EBIT / interest",
-                _guarded(f"{a('ebit')}/{a('existing_interest')}", a('existing_interest')),
+    r_cov = _kv(sheet, f"{cover_name} / interest",
+                _guarded(f"{cover_metric}/{a('existing_interest')}", a('existing_interest')),
                 fmt=FMT["x"])
     _kv(sheet, "Headroom on the leverage covenant (turns)",
         _guarded(f"{a('max_leverage')}-{b}{r_lev}", a('ebitda')), fmt=FMT["x"])
@@ -1942,13 +2015,13 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.cursor += 1
     # Leverage: net debt may reach cap x EBITDA, so the incremental amount is that less what is
     # already drawn.
-    r_maxlev = _kv(sheet, "Maximum net debt at the leverage covenant",
-                   f"={a('max_leverage')}*{a('ebitda')}")
+    r_maxlev = _kv(sheet, f"Maximum {'net' if net_basis else 'total'} debt at the leverage "
+                          f"covenant", f"={a('max_leverage')}*{a('ebitda')}")
     r_caplev = _kv(sheet, "  incremental debt available", f"={b}{r_maxlev}-{b}{r_netdebt}")
     # Coverage: interest may rise until EBIT/interest hits the floor. The room left, divided by the
     # rate on new money, is how much more can be borrowed.
     r_maxint = _kv(sheet, "Maximum interest at the coverage covenant",
-                   _guarded(f"{a('ebit')}/{a('min_coverage')}", a('min_coverage')))
+                   _guarded(f"{cover_metric}/{a('min_coverage')}", a('min_coverage')))
     r_capcov = _kv(sheet, "  incremental debt available",
                    _guarded(f"({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}",
                             a('marginal_rate')))

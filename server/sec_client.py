@@ -283,6 +283,34 @@ def _months_apart(earlier: str, later: str) -> int:
     return (ly - ey) * 12 + (lm - em)
 
 
+def _prior_instant(facts: dict, tags: tuple[str, ...], *, synonyms: bool = True,
+                   unit: str = "USD"):
+    """The same balance a year earlier, for averaging.
+
+    A return ratio pairs a FLOW earned across the year with a STOCK measured at one instant, so
+    the denominator belongs on an AVERAGE balance -- every CFA text, every credit committee, every
+    bank's ratio page. Using the closing balance understates ROE for a company that grew its book
+    value and overstates it for one that bought back stock, by 5-15% in ordinary cases and far
+    more after a large buyback.
+
+    Returns None when no balance roughly a year back exists, so the caller can fall back to
+    period-end and SAY so rather than silently averaging against a figure from the wrong date.
+    """
+    latest_val, latest_src = _pick(facts, tags, instant=True, unit=unit, synonyms=synonyms)
+    if latest_val is None or not (latest_src or {}).get("end"):
+        return None, None
+    tag, latest_end = latest_src.get("tag"), latest_src["end"]
+    points = _concept_points(facts, (tag,), unit) if tag else []
+    # 9 to 15 months back: wide enough for a 52/53-week calendar and a shifted quarter end,
+    # narrow enough that it cannot pick up the year before that.
+    candidates = [p for p in points
+                  if p.get("end") and 9 <= _months_apart(p["end"], latest_end) <= 15]
+    if not candidates:
+        return None, None
+    prior = max(candidates, key=lambda p: p["end"])
+    return prior.get("val"), _prov(prior, tag, basis="instant")
+
+
 def _flow_prov(annual_point: dict | None, tag: str | None, ltm: tuple[float, str] | None):
     """Provenance for a flow that is trailing where possible and annual otherwise.
 
@@ -590,6 +618,12 @@ def fetch_company_facts(ticker: str) -> dict:
     assets = _latest(_concept_points(facts, ("Assets",), "USD"))
     liab = _latest(_concept_points(facts, ("Liabilities",), "USD"))
     equity = _latest(_concept_points(facts, ("StockholdersEquity",), "USD"))
+    # A year-earlier balance for each stock a return ratio divides by, so the denominator can be
+    # an AVERAGE rather than a point-in-time closing figure.
+    equity_prior, equity_prior_src = _prior_instant(facts, ("StockholdersEquity",))
+    assets_prior, assets_prior_src = _prior_instant(facts, ("Assets",))
+    debt_prior, _debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
+    cash_prior, _cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
 
     rev, ni, eps = _latest_flow(rev_pts), _latest_flow(ni_pts), _latest_flow(eps_pts)
     shares = _latest(share_pts)
@@ -705,6 +739,8 @@ def fetch_company_facts(ticker: str) -> dict:
         "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares),
                         basis="instant"),
         "dilutedShares": diluted_src,
+        "equityPrior": equity_prior_src,
+        "assetsPrior": assets_prior_src,
         "assets": _prov(assets, "Assets", basis="instant"),
         "liabilities": _prov(liab, "Liabilities", basis="instant"),
         "equity": _prov(equity, "StockholdersEquity", basis="instant"),
@@ -747,6 +783,10 @@ def fetch_company_facts(ticker: str) -> dict:
         "epsTTM": _eps_ttm(eps_pts),
         "shares": shares["val"] if shares else None,
         "dilutedShares": diluted_shares,
+        "equityPrior": equity_prior,
+        "assetsPrior": assets_prior,
+        "totalDebtPrior": debt_prior,
+        "cashPrior": cash_prior,
         "assets": assets["val"] if assets else None,
         "liabilities": liab["val"] if liab else None,
         "equity": equity["val"] if equity else None,
