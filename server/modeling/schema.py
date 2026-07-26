@@ -764,6 +764,25 @@ def _validate_sotp(spec: dict) -> tuple[ModelType, list[str]]:
                 f"a source for {who} -- where the segment figures came from (a 10-K segment "
                 f"footnote, the user's own model, an analyst note). The terminal cannot read "
                 f"segment financials out of filings reliably, so they must not be invented")
+
+    # `_validate_sotp` returns before the generic assumption loop, and that loop skips optionals
+    # anyway -- so the discount had no gate at all. `conglomerate_discount: 25`, meaning 25%,
+    # built cleanly and produced an equity value of roughly minus twenty-four times enterprise
+    # value. It is a FRACTION, like every other pct assumption here.
+    assumptions = spec.get("assumptions") or {}
+    disc = assumptions.get("conglomerate_discount")
+    if isinstance(disc, (int, float)) and not isinstance(disc, bool) and not 0 <= disc < 1:
+        problems.append(
+            f"a conglomerate discount between 0 and 1 -- it is a fraction, so 25% is 0.25 "
+            f"(got {disc}). At {disc} the sheet would take {disc:.0%} off the net asset value")
+
+    # Both are declared non-optional, but this validator short-circuits before the generic
+    # required-assumption loop, so a spec without them used to build a workbook that simply
+    # STOPPED at the segment total -- no equity value, no per-share figure, and nothing said so.
+    for key, why in (("net_debt", "there is no bridge from segment value to equity"),
+                     ("shares_outstanding", "there is no per-share figure")):
+        if not isinstance(assumptions.get(key), (int, float)):
+            problems.append(f"assumption '{key}' -- without it {why}")
     return model, problems
 
 

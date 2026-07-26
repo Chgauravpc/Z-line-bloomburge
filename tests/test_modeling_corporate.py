@@ -292,14 +292,35 @@ def test_the_percentage_divides_by_the_magnitude_of_the_budget():
     assert ev.value(f"E{head + 1}") == pytest.approx(-0.5)
 
 
-def test_the_totals_sum_the_columns():
+def test_the_totals_subtotal_by_sign_rather_than_adding_revenue_to_costs():
+    """A single "Total" summed revenue and costs together, so on a pack where costs are positive
+    magnitudes it read revenue PLUS payroll PLUS rent -- not a subtotal of anything. It also
+    carried no variance % and no verdict, so the one row a reader looks at first had nothing
+    to say."""
     ws, data = build(var_spec())
     ev = evaluator(data)
-    total = next(c.row for c in ws["A"] if c.value == "Total")
-    assert ev.value(f"B{total}") == pytest.approx(sum(x["actual"] for x in LINES))
-    assert ev.value(f"C{total}") == pytest.approx(sum(x["budget"] for x in LINES))
-    assert ev.value(f"D{total}") == pytest.approx(
-        sum(x["actual"] - x["budget"] for x in LINES))
+    income = [x for x in LINES if not x.get("is_cost")]
+    costs = [x for x in LINES if x.get("is_cost")]
+
+    def at(label, column):
+        row = next(c.row for c in ws["A"] if c.value == label)
+        return ev.value(f"{column}{row}")
+
+    assert at("Total income", "B") == pytest.approx(sum(x["actual"] for x in income))
+    assert at("Total costs", "B") == pytest.approx(sum(x["actual"] for x in costs))
+    # Net is income LESS costs -- the figure the pack is actually about.
+    assert at("Net", "B") == pytest.approx(
+        sum(x["actual"] for x in income) - sum(x["actual"] for x in costs))
+    assert at("Net", "C") == pytest.approx(
+        sum(x["budget"] for x in income) - sum(x["budget"] for x in costs))
+    assert at("Net", "D") == pytest.approx(at("Net", "B") - at("Net", "C"))
+
+
+def test_the_net_row_carries_a_verdict():
+    """It is the row a reader looks at first."""
+    ws, data = build(var_spec())
+    row = next(c.row for c in ws["A"] if c.value == "Net")
+    assert evaluator(data).value(f"F{row}") in ("favourable", "unfavourable")
 
 
 def test_the_supplied_figures_are_the_only_literals():

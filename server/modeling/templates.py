@@ -6,6 +6,8 @@ The DCF is the one place with a fixed row list, and those rows are a valuation M
 Its revenue lines still come from the caller.
 """
 
+import re
+
 from openpyxl import Workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment
@@ -16,7 +18,7 @@ from server.modeling.builder import (
 )
 from server.modeling.builder import (
     ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
-    TOTAL_FONT, prepared_line,
+    TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
 # Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
@@ -882,7 +884,8 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
-def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) -> dict:
+def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
+                      opening_refs: list[str] | None = None) -> dict:
     """The tranche schedule and sweep waterfall, shared by the standalone schedule and the LBO.
 
     Returns the rows a caller may need to reference: `interest`, `mandatory`, `pool`, `swept`,
@@ -954,7 +957,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
         cl = col(c)
         prev = col(c - 1) if ci else None
 
-        for t, rows in blocks:
+        for bi, (t, rows) in enumerate(blocks):
             rate_ref = f"${b}${rows['rate']}"
             amort_ref = f"${b}${rows['amort_pct']}"
             # The original principal IS the first period's opening balance, so the amortisation
@@ -962,8 +965,19 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
             # CURRENT balance would slow as the loan repaid, which is not how a term loan works.
             orig_ref = f"${b}${rows['opening']}"
             if ci == 0:
-                # The only literal in the schedule proper: the balance the caller started with.
-                ws.cell(rows["opening"], c, t.get("opening")).number_format = MONEY
+                # The balance the caller started with -- as a REFERENCE when one was supplied,
+                # and only as a literal when the schedule stands alone.
+                #
+                # The LBO writes each tranche into sources & uses and the schedule wrote the same
+                # number again, unlinked. Change the debt in sources and the schedule, the
+                # interest, the sweep, the exit and the IRR all kept the old figure while the
+                # "sources less uses" check still read zero -- the one place a reviewer's edit
+                # produced a silently inconsistent model, in a workbook whose stated premise is
+                # that everything is a live formula.
+                ref = opening_refs[bi] if opening_refs and bi < len(opening_refs) else None
+                cell = (ws.cell(rows["opening"], c, f"={ref}") if ref
+                        else ws.cell(rows["opening"], c, t.get("opening")))
+                cell.number_format = MONEY
             else:
                 _put(sheet, rows["opening"], c, f"={prev}{rows['closing']}")
             _put(sheet, rows["interest"], c, f"={cl}{rows['opening']}*{rate_ref}")
@@ -1344,7 +1358,8 @@ def build_lbo(model: schema.ModelType, spec: dict) -> Workbook:
         proj[key] = sheet.label_row(label, TOTAL_FONT if key in ("ebitda", "cfads") else None)
 
     # --- debt schedule, sharing the standalone model's block -----------------------------
-    debt = _write_debt_block(sheet, spec, hold, proj["cfads"])
+    debt = _write_debt_block(sheet, spec, hold, proj["cfads"],
+                             opening_refs=[f"${b}${r}" for r in src_rows])
 
     # --- projection formulas (written now that the interest rows exist) ------------------
     for i, c in enumerate(hold):
@@ -1825,9 +1840,28 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
 
 # --- sum of the parts ---------------------------------------------------------------------
 
-_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT, _SOTP_SRC = range(1, 8)
-_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Enterprise value",
-                 "% of total", "Source"]
+_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT = range(1, 7)
+_SOTP_BASIS, _SOTP_SRC = 7, 8
+_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Segment value",
+                 "% of total", "Basis", "Source"]
+
+# Metrics whose multiple produces an EQUITY value rather than an enterprise value. A segment on
+# one of these must not be charged consolidated net debt a second time.
+_SOTP_EQUITY_METRICS = re.compile(
+    r"net income|earnings|p/e\b|book value|p/b\b|nav|equity|market value|dividend", re.I)
+
+
+def _sotp_is_equity(segment: dict) -> bool:
+    """Whether this segment's multiple yields equity value.
+
+    Read off the metric the caller named, unless they say outright. `basis: 'equity'` is the
+    explicit escape hatch, because no keyword list covers every way a desk labels a captive
+    finance arm.
+    """
+    stated = str(segment.get("basis") or "").strip().lower()
+    if stated in ("equity", "enterprise"):
+        return stated == "equity"
+    return bool(_SOTP_EQUITY_METRICS.search(str(segment.get("metric") or "")))
 
 
 def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
@@ -1893,11 +1927,19 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
         ws.cell(rr, _SOTP_MULT, s.get("multiple")).number_format = FMT["x"]
         ws.cell(rr, _SOTP_EV,
                 f"={col(_SOTP_VALUE)}{rr}*{col(_SOTP_MULT)}{rr}").number_format = MONEY
+        # A conglomerate SOTP almost always contains a segment valued on an EQUITY metric -- a
+        # captive finance arm at P/E, an insurance sub at P/BV, a listed stake at market. Summing
+        # that into "enterprise value" and then deducting consolidated net debt charges the
+        # segment's leverage twice, and finance arms are the most levered piece of the group. The
+        # comps sheet already makes this distinction via `ev_based`; SOTP had no equivalent.
+        ws.cell(rr, _SOTP_BASIS, "equity" if _sotp_is_equity(s) else "enterprise")
         ws.cell(rr, _SOTP_SRC, str(s.get("source") or ""))
     last = first + len(segments) - 1
+    ev_rows = [first + i for i, s in enumerate(segments) if not _sotp_is_equity(s)]
+    eq_rows = [first + i for i, s in enumerate(segments) if _sotp_is_equity(s)]
 
     r = last + 1
-    ws.cell(r, _SOTP_NAME, "Total enterprise value").font = TOTAL_FONT
+    ws.cell(r, _SOTP_NAME, "Total segment value").font = TOTAL_FONT
     total_ev = r
     cell = ws.cell(r, _SOTP_EV, f"=SUM({col(_SOTP_EV)}{first}:{col(_SOTP_EV)}{last})")
     cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
@@ -1913,26 +1955,60 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     r += 2
     ws.cell(r, _SOTP_NAME, "TO EQUITY").font = SECTION_FONT
     r += 1
-    prior = f"{col(_SOTP_EV)}{total_ev}"
-    if "conglomerate_discount" in sheet_rows:
-        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount")
+
+    # Net debt comes off the ENTERPRISE-value segments only. An equity-metric segment already
+    # nets its own leverage, so charging it consolidated net debt too double-counts the most
+    # levered piece of the group.
+    def total_of(rows):
+        return "+".join(f"{col(_SOTP_EV)}{x}" for x in rows) if rows else "0"
+
+    if eq_rows:
+        ws.cell(r, _SOTP_NAME, "Segments valued on an enterprise metric")
+        ws.cell(r, 2, f"={total_of(ev_rows)}").number_format = MONEY
+        ev_sub = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Segments valued on an equity metric (net debt already inside)")
+        ws.cell(r, 2, f"={total_of(eq_rows)}").number_format = MONEY
+        eq_sub = r
+        r += 1
+    else:
+        ev_sub, eq_sub = None, None
+
+    ev_base = f"{b}{ev_sub}" if ev_sub else f"{col(_SOTP_EV)}{total_ev}"
+    if "net_debt" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: net debt")
+        ws.cell(r, 2, f"=-{b}{sheet_rows['net_debt']}").number_format = MONEY
+        nd_row = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Net asset value before any discount").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={ev_base}+{b}{nd_row}"
+                             + (f"+{b}{eq_sub}" if eq_sub else ""))
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        prior = f"{b}{r}"
+        nav_row = r
+        r += 1
+    else:
+        prior = ev_base if not eq_sub else f"{ev_base}+{b}{eq_sub}"
+        nav_row = None
+
+    eq_row = nav_row
+    # THE DISCOUNT APPLIES TO NAV, NOT TO ENTERPRISE VALUE. A holdco or conglomerate discount is
+    # a discount to net asset value; taking it off EV first and then deducting the full net debt
+    # is materially more aggressive. On EV 1,000, net debt 200 and a 10% discount that is 700
+    # against the conventional 720, always understating equity, and it was never labelled as a
+    # choice.
+    if "conglomerate_discount" in sheet_rows and nav_row:
+        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount (applied to NAV)")
         ws.cell(r, 2, f"=-{prior}*{b}{sheet_rows['conglomerate_discount']}"
                 ).number_format = MONEY
         disc_row = r
         r += 1
-        ws.cell(r, _SOTP_NAME, "Enterprise value after discount").font = TOTAL_FONT
+        ws.cell(r, _SOTP_NAME, "Equity value after discount").font = TOTAL_FONT
         cell = ws.cell(r, 2, f"={prior}+{b}{disc_row}")
-        cell.number_format, cell.font = MONEY, TOTAL_FONT
-        prior = f"{b}{r}"
-        r += 1
-
-    eq_row = None
-    if "net_debt" in sheet_rows:
-        ws.cell(r, _SOTP_NAME, "Less: net debt -> equity value").font = TOTAL_FONT
-        cell = ws.cell(r, 2, f"={prior}-{b}{sheet_rows['net_debt']}")
         cell.number_format, cell.font = MONEY, TOTAL_FONT
         eq_row = r
         r += 1
+
     if eq_row and "shares_outstanding" in sheet_rows:
         ws.cell(r, _SOTP_NAME, "Implied value per share").font = TOTAL_FONT
         cell = ws.cell(r, 2, f"={b}{eq_row}/{b}{sheet_rows['shares_outstanding']}")
@@ -1945,7 +2021,9 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(r + 2, _SOTP_NAME, DISCLAIMER).font = SUB_FONT
     ws.cell(r + 3, _SOTP_NAME, FONT_LEGEND).font = SUB_FONT
     finish(wb)
-    for i, width in ((_SOTP_NAME, 34), (_SOTP_METRIC, 14), (_SOTP_SRC, 34)):
+    # The label column keeps whatever `finish` sized it to from its own contents -- pinning it to
+    # a fixed width here undid that and truncated the longer bridge rows.
+    for i, width in ((_SOTP_METRIC, 14), (_SOTP_BASIS, 12), (_SOTP_SRC, 34)):
         ws.column_dimensions[col(i)].width = width
     return wb
 
@@ -2167,11 +2245,48 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
                 f'=IF({col(_VAR_VAR)}{r}{test},"favourable","unfavourable")')
     last = first + len(lines) - 1
 
+    # SUBTOTAL BY SIGN, then a real bottom line. A single "Total" summed revenue and costs
+    # together, so on a pack where costs are positive magnitudes it read revenue PLUS payroll
+    # PLUS rent -- not a subtotal of anything. It also carried no variance % and no verdict, so
+    # the one row a reader looks at first was the one row with nothing to say.
+    income_rows = [first + i for i, ln in enumerate(lines) if not bool(ln.get("is_cost"))]
+    cost_rows = [first + i for i, ln in enumerate(lines) if bool(ln.get("is_cost"))]
+
+    def subtotal(label, rows_, r, *, bold=True):
+        ws.cell(r, _VAR_LABEL, label).font = TOTAL_FONT if bold else None
+        for c in (_VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR):
+            body = "+".join(f"{col(c)}{x}" for x in rows_) if rows_ else "0"
+            cell = ws.cell(r, c, f"={body}")
+            cell.number_format = MONEY
+            if bold:
+                cell.font, cell.border = TOTAL_FONT, TOP_BORDER
+        return r
+
     r = last + 1
-    ws.cell(r, _VAR_LABEL, "Total").font = TOTAL_FONT
+    if income_rows and cost_rows:
+        subtotal("Total income", income_rows, r, bold=False)
+        r += 1
+        subtotal("Total costs", cost_rows, r, bold=False)
+        r += 1
+
+    # Net = income less costs, which is the figure the pack is actually about. Costs may arrive
+    # as positive magnitudes or as negatives, so the sign is read off the data the same way the
+    # statements read a deduction block -- summing blind would flip it for one of the two.
+    costs_positive = all((ln.get("actual") or 0) >= 0 for ln in lines if ln.get("is_cost"))
+    sign = "-" if (cost_rows and costs_positive) else "+"
+    ws.cell(r, _VAR_LABEL, "Net" if cost_rows else "Total").font = TOTAL_FONT
     for c in (_VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR):
-        cell = ws.cell(r, c, f"=SUM({col(c)}{first}:{col(c)}{last})")
-        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+        inc = "+".join(f"{col(c)}{x}" for x in income_rows) or "0"
+        cst = "+".join(f"{col(c)}{x}" for x in cost_rows)
+        body = f"{inc}{sign}({cst})" if cst else inc
+        cell = ws.cell(r, c, f"={body}")
+        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOPBOT_BORDER
+    ws.cell(r, _VAR_PCT,
+            f'=IF({col(_VAR_BUDGET)}{r}=0,"n/m",'
+            f'{col(_VAR_VAR)}{r}/ABS({col(_VAR_BUDGET)}{r}))').number_format = FMT["pct"]
+    # A net result BETTER than budget is favourable whichever way the lines were signed.
+    ws.cell(r, _VAR_FLAG,
+            f'=IF({col(_VAR_VAR)}{r}>=0,"favourable","unfavourable")').font = TOTAL_FONT
 
     ws.cell(r + 2, _VAR_LABEL, DISCLAIMER).font = SUB_FONT
     ws.cell(r + 3, _VAR_LABEL, FONT_LEGEND).font = SUB_FONT
