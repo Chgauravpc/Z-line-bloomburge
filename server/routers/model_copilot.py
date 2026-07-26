@@ -510,6 +510,7 @@ def _build_model(session: Session, spec) -> str:
         "usedInputs": summary["lineItems"],
         "usedAssumptions": summary["assumptions"],
         "periods": summary["periods"],
+        "scenarios": summary.get("scenarios") or {},
         "forecastPeriods": summary["forecastPeriods"],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
                  "the model computes to."),
@@ -878,6 +879,14 @@ TOOL_SCHEMAS = [
                 "assumptions (an object of assumption key to number; percentages "
                 "as decimals, so 8% is 0.08). Optional role on a row is one of "
                 f"{', '.join(schema.ROLES)} and links statements together.\n\n"
+                "Optional 'scenarios': an object of case name to the assumptions that case "
+                "changes, e.g. {'upside': {'revenue_growth': 0.12}, 'downside': "
+                "{'revenue_growth': 0.02}}. The base case is the 'assumptions' block itself, so "
+                "do not name a case 'base' and only list what differs. The workbook gets a case "
+                "selector and the whole model recomputes on it. Use this when the user asks for "
+                f"scenarios, cases, or an upside/downside -- at most "
+                f"{config.MODELING_MAX_SCENARIOS} beside the base. Never invent scenario values "
+                "the user did not give you.\n\n"
                 f"Model types:\n{_spec_doc()}\n(* = required section, ? = optional assumption)"
             ),
             "parameters": {

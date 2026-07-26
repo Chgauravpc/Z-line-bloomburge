@@ -9,16 +9,17 @@ Its revenue lines still come from the caller.
 import re
 
 from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment
 
 from server.modeling import schema
 from server.modeling.builder import (
-    FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
+    FIRST_DATA_COL, LABEL_COL, MONEY, Cases, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
     ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
-    TOPBOT_BORDER, TOTAL_FONT, prepared_line,
+    HEAD_FILL_RGB, TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
 # Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
@@ -53,7 +54,8 @@ def _new_sheet(wb, model, spec, title=None, first=False):
     sheet.title(f"{company} -- {model.title}",
                 f"Units: {units}" if units else UNITS_UNSTATED)
     sheet.note(model.note)
-    sheet.assumptions_block(model, spec.get("assumptions") or {})
+    sheet.assumptions_block(model, spec.get("assumptions") or {},
+                            spec.get("scenarios"))
     sheet.period_header()
     return sheet
 
@@ -538,7 +540,13 @@ _MULT_COLS = [
 ]
 
 # Peer statistics, per #35's spec: over exactly the peer range, never including the target.
-_COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX"))
+# `n` last, and it is not decoration. Excel's MEDIAN steps over the literal "n/m" this sheet
+# writes for a multiple a company cannot support -- which is right -- but it means a median over
+# TWO of seven peers is formatted and presented identically to a median over seven. For
+# EV/EBITDA in particular that happens routinely, because banks and any filer without a clean D&A
+# tag drop out. "Peer median 9.4x" that is the average of two names is a diligence finding.
+_COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX"),
+                ("n (peers with the multiple)", "COUNT"))
 
 
 def _is_num(v) -> bool:
@@ -735,7 +743,7 @@ def _comps_stats(ws, peer_first: int, peer_last: int) -> dict[str, int]:
         for mult_col, _h, _metric, _ev in _MULT_COLS:
             rng = f"{col(mult_col)}{peer_first}:{col(mult_col)}{peer_last}"
             cell = ws.cell(rr, mult_col, f"={fn}({rng})")
-            cell.number_format = FMT["x"]
+            cell.number_format = FMT["num"] if fn == "COUNT" else FMT["x"]
             cell.font = TOTAL_FONT
             if i == 0:
                 cell.border = TOP_BORDER
@@ -795,6 +803,75 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
             vc.font = TOTAL_FONT
             r += 1
         r += 1
+
+    # --- the range, and the chart of it ---------------------------------------------------
+    # The deliverable a client expects is a RANGE, not a point estimate. Every input already
+    # existed: the statistics block computes MIN, MEAN and MAX and the implied block used only
+    # the median. A single number invites agreement; a football field invites the argument the
+    # valuation is actually about.
+    if not (shares_row and stat_rows.get("MIN") and stat_rows.get("MAX")):
+        return
+    _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_debt_ok, ebitda_ok)
+
+
+def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_debt_ok,
+                          ebitda_ok) -> None:
+    """Low / median / high implied value per share by method, and a floating-bar chart of it."""
+    b = col(FIRST_DATA_COL)
+    r += 1
+    ws.cell(r, LABEL_COL, "VALUATION RANGE (implied value per share)").font = SECTION_FONT
+    r += 1
+    head = r
+    for i, h in enumerate(("Method", "Low", "Median", "High", "Span")):
+        cell = ws.cell(head, LABEL_COL + i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+    r += 1
+
+    first_row = r
+    for mult_col, label, metric_col, ev_based in _MULT_COLS:
+        metric_key = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome",
+                      _BV: "bookValue"}.get(metric_col)
+        ok = ebitda_ok if metric_col == _EBITDA else (
+            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+        if not ok or (ev_based and not net_debt_ok):
+            continue
+        ws.cell(r, LABEL_COL, label)
+        for i, stat in enumerate(("MIN", "MEDIAN", "MAX")):
+            bridge = f"-{col(_NETD)}{target_row}" if ev_based else ""
+            cell = ws.cell(r, LABEL_COL + 1 + i,
+                           f"=({col(mult_col)}{stat_rows[stat]}*{col(metric_col)}{target_row}"
+                           f"{bridge})/{b}{shares_row}")
+            cell.number_format = "#,##0.00"
+        # The span is what the floating bar is drawn from: an invisible bar up to the low, then a
+        # visible one across the range. openpyxl has no native floating-bar type, and this is the
+        # standard construction rather than a workaround.
+        ws.cell(r, LABEL_COL + 4,
+                f"={col(LABEL_COL + 3)}{r}-{col(LABEL_COL + 1)}{r}").number_format = "#,##0.00"
+        r += 1
+    last_row = r - 1
+    if last_row < first_row:
+        return
+
+    chart = BarChart()
+    chart.type = "bar"           # horizontal bars, which is how a football field is read
+    chart.grouping = "stacked"
+    chart.overlap = 100
+    chart.title = "Valuation range by method (per share)"
+    chart.y_axis.title = None
+    chart.x_axis.title = "Implied value per share"
+    chart.height, chart.width = 1.6 * (last_row - first_row + 1) + 3, 18
+    base = Reference(ws, min_col=LABEL_COL + 1, min_row=head, max_row=last_row)
+    span = Reference(ws, min_col=LABEL_COL + 4, min_row=head, max_row=last_row)
+    chart.add_data(base, titles_from_data=True)
+    chart.add_data(span, titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=LABEL_COL, min_row=first_row, max_row=last_row))
+    # The first series is the distance from zero to the low, and it is not part of the range --
+    # so it is drawn with no fill and no outline, leaving only the bar between low and high.
+    chart.series[0].graphicalProperties.noFill = True
+    chart.series[0].graphicalProperties.line.noFill = True
+    chart.series[1].graphicalProperties.solidFill = HEAD_FILL_RGB
+    chart.legend = None
+    ws.add_chart(chart, f"{col(LABEL_COL + 6)}{head}")
 
 
 def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
@@ -1983,16 +2060,22 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(r, _SOTP_NAME, "ASSUMPTIONS").font = HEAD_FONT
     ws.cell(r, _SOTP_NAME).fill = HEAD_FILL
     ws.cell(r, 2).fill = HEAD_FILL
+    # This template lays out its own assumption block, so it has to opt into cases explicitly --
+    # see builder.Cases. Without this a validated scenario spec built a workbook with no cases in
+    # it and nothing on the sheet or in the reply said so.
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
     r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
     assumptions = spec.get("assumptions") or {}
     for key, label, fmt in (("net_debt", "Net debt", MONEY),
                             ("shares_outstanding", "Shares outstanding", FMT["num"]),
                             ("conglomerate_discount", "Conglomerate discount", FMT["pct"])):
         if _is_num(assumptions.get(key)):
             ws.cell(r, _SOTP_NAME, label)
-            cell = ws.cell(r, 2, assumptions[key])
-            cell.number_format = fmt
-            cell.fill = ASSUM_FILL
+            cases.put(r, key, assumptions[key], fmt)
             sheet_rows[key] = r
             r += 1
 

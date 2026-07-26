@@ -630,6 +630,49 @@ The add-back inherits its section's sign orientation, so D&A supplied as `50` an
 `−50` both add back `+50`. Without that, one of the two conventions would have reported EBITDA a
 hundred adrift on a fifty-unit line.
 
+### 3m. Scenario cases
+
+Any model with an assumption block takes an optional `scenarios` field — a case name mapped to the
+assumptions that case changes:
+
+```json
+"assumptions": {"revenue_growth": 0.06, "ebit_margin": 0.19, "wacc": 0.08},
+"scenarios": {"upside":   {"revenue_growth": 0.10, "ebit_margin": 0.24},
+              "downside": {"revenue_growth": 0.02, "wacc": 0.11}}
+```
+
+The base case **is** the `assumptions` block, so a case lists only what differs and may not be
+called `base`. The workbook grows a `CASE` selector cell and a column per case, and each varied
+assumption becomes `=CHOOSE($B$8, base, upside, downside)`. Change the one cell and the whole model
+follows.
+
+That works for one reason, and it is the reason the rest of this design exists: no cell downstream
+holds a number, every formula reaches its driver through the assumption **cell**. So the FCF
+bridge, the sweep waterfall, the returns, the accretion and the sensitivity grid all recompute on
+the toggle without any of them knowing cases exist. Nothing in `templates.py` was changed to
+support this beyond one line per hand-built assumption block.
+
+Three things are deliberate:
+
+- **Only varied assumptions become a choice.** An assumption no case touches stays an ordinary
+  editable input. Wrapping all of them would imply variation that is not there.
+- **A case that does not vary a driver repeats the base value** rather than leaving the cell
+  blank. Each column has to be a complete, editable set of inputs on its own — a reader compares
+  the three side by side, and half a column is not a case.
+- **Every case is validated, not just the base.** The Gordon constraint is the reason: a downside
+  that raises WACC and an upside that raises `g` can cross `g ≥ WACC` in a combination the base
+  case never shows, and the reader would discover it by toggling to case 3 and reading a negative
+  value per share. Validation refuses the spec naming the offending case.
+
+`builder.Cases` is a separate object rather than a method on `Sheet` because five templates lay out
+their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
+accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
+failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
+walks all fifteen types and requires each to either emit a `CHOOSE` or refuse the spec.
+
+The case index itself is the one number in the block nobody supplied. It is a selector, like a
+column heading, not financial data, and the no-fabrication audit exempts it by label.
+
 ## 4. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that

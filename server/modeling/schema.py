@@ -972,6 +972,68 @@ def _validate_tranches(spec: dict) -> list[str]:
     return problems
 
 
+def assumption_keys(model: ModelType) -> tuple[str, ...]:
+    """Every assumption key the model accepts, across its parts if it is a composite."""
+    keys: list[str] = []
+    for part in _parts(model):
+        keys += [a.key for a in part.assumptions]
+    return tuple(dict.fromkeys(keys))
+
+
+def _validate_scenarios(model: ModelType, spec: dict) -> list[str]:
+    """Optional base/upside/downside cases over the assumption block.
+
+    Checked strictly rather than filtered, because a scenario the builder silently drops is
+    worse than one refused: the workbook would carry a case selector that visibly does nothing
+    to the driver the caller meant to flex, and the reader has no way to tell it was ignored.
+    """
+    scenarios = spec.get("scenarios")
+    if scenarios is None:
+        return []
+    if not isinstance(scenarios, dict):
+        return ["scenarios must be a dict of case name -> {assumption: value}, e.g. "
+                f"{{'upside': {{'revenue_growth': 0.12}}}} (got {type(scenarios).__name__})"]
+    if not scenarios:
+        return []
+
+    known = assumption_keys(model)
+    if not known:
+        return [f"the '{model.key}' model has no assumption block, so there is nothing for a "
+                f"scenario to vary -- drop 'scenarios'"]
+
+    problems: list[str] = []
+    if len(scenarios) > config.MODELING_MAX_SCENARIOS:
+        problems.append(f"at most {config.MODELING_MAX_SCENARIOS} scenarios beside the base case "
+                        f"(got {len(scenarios)})")
+    supplied = spec.get("assumptions") or {}
+    for name, overrides in scenarios.items():
+        if not str(name).strip():
+            problems.append("a name for every scenario, e.g. 'upside'")
+            continue
+        if str(name).strip().lower() == "base":
+            problems.append("scenarios must not include a 'base' case -- the base IS the "
+                            "'assumptions' block, and the cases are the overrides on it")
+            continue
+        if not isinstance(overrides, dict) or not overrides:
+            problems.append(f"scenario '{name}' needs the assumptions it changes, e.g. "
+                            f"{{'revenue_growth': 0.12}}")
+            continue
+        for key, val in overrides.items():
+            if key not in known:
+                problems.append(f"scenario '{name}' varies '{key}', which is not an assumption "
+                                f"of the {model.key} model -- valid keys are: "
+                                f"{', '.join(known)}")
+            elif not isinstance(val, (int, float)) or isinstance(val, bool):
+                problems.append(f"scenario '{name}' must give a number for '{key}', got {val!r}")
+            elif supplied.get(key) is None:
+                # The base cell is what every downstream formula reads; without a base value
+                # there is no row to hang the CHOOSE on and the override would vanish.
+                problems.append(f"a base-case value for '{key}' in 'assumptions' -- scenario "
+                                f"'{name}' varies it, and a case can only override something "
+                                f"the base case states")
+    return problems
+
+
 def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     """Check a spec against its model type. Returns (model, problems).
 
@@ -982,20 +1044,17 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     model = get(spec.get("model_type", ""))
     if model is None:
         return None, [f"unknown model_type -- valid types are: {', '.join(MODEL_TYPES)}"]
+    # Ahead of the per-type branches below, all of which return early: a scenario block on a
+    # model that never builds an assumption block would otherwise be accepted and ignored.
+    scenario_problems = _validate_scenarios(model, spec)
     # Comps is cross-sectional and assembled server-side, so it skips the statement shape
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
-    if model.key == "comps":
-        return _validate_comps(spec)
-    if model.key == "ratios":
-        return _validate_ratios(spec)
-    if model.key == "precedents":
-        return _validate_precedents(spec)
-    if model.key == "merger":
-        return _validate_merger(spec)
-    if model.key == "sotp":
-        return _validate_sotp(spec)
-    if model.key == "variance":
-        return _validate_variance(spec)
+    for key, checker in (("comps", _validate_comps), ("ratios", _validate_ratios),
+                         ("precedents", _validate_precedents), ("merger", _validate_merger),
+                         ("sotp", _validate_sotp), ("variance", _validate_variance)):
+        if model.key == key:
+            found, problems = checker(spec)
+            return found, scenario_problems + problems
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
@@ -1006,7 +1065,7 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
     # live run produced -- and a TypeError deep in validation would surface as an opaque
     # build error instead of a correction the model can act on.
-    problems: list[str] = list(tranche_problems)
+    problems: list[str] = scenario_problems + list(tranche_problems)
     periods = spec.get("periods") or []
     forecast = spec.get("forecast_periods") or []
     sections = spec.get("sections") or {}
@@ -1116,14 +1175,26 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         # g above the discount rate built happily and returned a NEGATIVE value per share -- a
         # nonsense valuation delivered with no warning. Only enforceable here when both are
         # literal inputs; on the derived-WACC path the sheet carries a check row instead.
-        g = assumptions.get("terminal_growth")
-        w = assumptions.get("wacc")
-        if has_gordon and isinstance(w, (int, float)) and g >= w:
-            problems.append(
-                f"a terminal growth rate below the discount rate -- Gordon growth needs g < WACC "
-                f"and you gave g={g} against WACC={w}. Above it the perpetuity is undefined and "
-                f"the model would return a negative value per share. Either lower the growth "
-                f"rate, raise the discount rate, or use 'exit_multiple' instead")
+        #
+        # Every CASE is checked too, and this is the whole reason cases need checking: a downside
+        # that cuts growth is harmless, but one that raises WACC while an upside raises g can
+        # cross the boundary in a combination the base case never shows. The reader toggles to
+        # case 3 and gets a negative valuation.
+        cases = [("", assumptions)] + [
+            (f" in scenario '{n}'", {**assumptions, **o})
+            for n, o in (spec.get("scenarios") or {}).items() if isinstance(o, dict)]
+        for where, case in cases:
+            g = case.get("terminal_growth")
+            w = case.get("wacc")
+            if not isinstance(g, (int, float)) or isinstance(g, bool):
+                continue
+            if isinstance(w, (int, float)) and not isinstance(w, bool) and g >= w:
+                problems.append(
+                    f"a terminal growth rate below the discount rate{where} -- Gordon growth "
+                    f"needs g < WACC and you gave g={g} against WACC={w}. Above it the perpetuity "
+                    f"is undefined and the model would return a negative value per share. Either "
+                    f"lower the growth rate, raise the discount rate, or use 'exit_multiple' "
+                    f"instead")
 
     if model.key == "lbo":
         if not forecast:

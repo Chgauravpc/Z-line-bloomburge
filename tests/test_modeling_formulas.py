@@ -126,6 +126,12 @@ def MAX(*args):
     return max(_require(_numbers(*args), "MAX"))
 
 
+def COUNT(*args):
+    """Excel's COUNT: numeric cells only, so the "n/m" a company cannot support drops out --
+    which is exactly what makes the count worth printing beside the median."""
+    return len(_numbers(*args))
+
+
 def SUMPRODUCT(*args):
     lists = [a if isinstance(a, list) else [a] for a in args]
     return sum(_product(vals) for vals in zip(*lists))
