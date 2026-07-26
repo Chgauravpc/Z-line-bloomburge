@@ -242,6 +242,11 @@ def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> s
 # the target is abandoned data, not merely lagging data.
 _STALE_MONTHS = 24
 
+# The same test against the calendar. A live filer is never near this -- it exists to stop a
+# company that stopped filing from serving its last-ever figures as though they were current.
+# Wider than the relative window because a slow annual filer can legitimately be well behind.
+_ABSOLUTE_STALE_MONTHS = 30
+
 
 def _latest_end(facts: dict) -> str | None:
     """The most recent period this filer reported anything for: the yardstick for staleness.
@@ -379,6 +384,12 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
     # guess, and a stale number is a guess wearing a citation.
     ref, end = _latest_end(facts), best[0][1]
     if ref and end and _months_apart(end, ref) > _STALE_MONTHS:
+        return None, None
+    # And against TODAY, not only against the filer. Measuring staleness relative to a company's
+    # own last report means a company that was acquired, delisted or went dark in 2019 has all of
+    # its 2018-2019 figures within two years of ITSELF -- so they pass cleanly and get served
+    # against a 2026 share price with full provenance and no warning.
+    if end and _months_apart(end, date.today().isoformat()) > _ABSOLUTE_STALE_MONTHS:
         return None, None
     return best[1], best[2]
 
@@ -523,15 +534,23 @@ def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
 
 
 def _eps_ttm(points: list[dict]) -> float | None:
+    """EPS on a genuinely trailing basis, falling back to the latest annual figure.
+
+    This used to check for an annual point FIRST and return it, so for any 10-K filer -- which is
+    every operating company in the universe -- `epsTTM` was simply the last fiscal year. The name
+    asserted trailing and the value was not, which is worse than not having the field: a reviewer
+    reading the payload stops looking.
+
+    `_ltm` derives the untagged Q4 from the fiscal year, so a December filer can now produce a
+    real trailing figure rather than falling straight through to the annual one.
+    """
     if not points:
         return None
+    ltm = _ltm(points)
+    if ltm is not None:
+        return ltm[0]
     annual = _annual(points)
-    if annual:
-        return annual[-1].get("val")
-    quarters = _quarterly(points)
-    if len(quarters) >= 4:
-        return sum(p["val"] for p in quarters[-4:])
-    return None
+    return annual[-1].get("val") if annual else None
 
 
 def fetch_company_facts(ticker: str) -> dict:
@@ -699,8 +718,12 @@ def fetch_company_facts(ticker: str) -> dict:
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
                     if net_debt is not None else None),
-        "epsTTM": (_derived_prov(("eps",), "latest annual EPS, else the last four quarters summed")
-                   if _eps_ttm(eps_pts) is not None else None),
+        "epsTTM": (_derived_prov(
+            ("eps",),
+            "trailing twelve months, summed from the filer's own quarters with Q4 derived from "
+            "the fiscal year; falls back to the latest annual EPS when the quarters do not "
+            "support one")
+            if _eps_ttm(eps_pts) is not None else None),
     }.items() if v}
 
     out = {

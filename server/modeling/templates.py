@@ -449,6 +449,10 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
 _PRICE, _SHARES, _MC, _CASH, _DEBT, _MI, _PREF, _NETD, _EV = range(2, 11)
 _REV, _OPI, _DA, _EBITDA, _NI, _BV = range(11, 17)
 _EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
+# A comps table that puts a September, a June and a December year-end side by side and calls
+# the median a peer multiple is comparing four non-overlapping periods. Naming the period each
+# row is on is the standard footnote, and the data was already captured and discarded.
+_PERIOD = 23
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -471,7 +475,8 @@ _COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
                   "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
                   "Book Value",
-                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"]
+                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B",
+                  "Income period"]
 
 # The multiples, and the metric each one implies a value from. `metric` is the denominator
 # column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
@@ -515,7 +520,15 @@ def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | No
 
 def _prov_parts(src: dict) -> list[str]:
     parts = [f"Source: {src.get('form') or 'SEC filing'}"]
-    if src.get("fy"):
+    # The FACT's own period, not the filing's fiscal-year frame. Labelling an annual revenue
+    # "FY2025 Q3" because it appeared in a Q3 filing is worse than saying nothing, and `end` was
+    # already being captured in `_prov` and then thrown away here.
+    if src.get("end"):
+        basis = src.get("basis")
+        label = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
+                 "instant": "as at"}.get(basis, "period to")
+        parts.append(f"{label} {src['end']}")
+    elif src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
     if src.get("tag"):
         parts.append(f"XBRL {src['tag']}")
@@ -582,6 +595,17 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         label.font = TOTAL_FONT
 
     src = c.get("sources") or {}
+
+    # What period this row's income figures are on, so a reader can see at a glance that the
+    # table mixes fiscal year ends -- or, once everything is trailing, that it does not.
+    basis = c.get("basis")
+    as_of = c.get("asOf")
+    if as_of:
+        period = ws.cell(row, _PERIOD,
+                         f"{'LTM' if basis == 'ltm' else 'FY'} to {as_of}")
+        period.font = SUB_FONT
+        period.alignment = Alignment(horizontal="right")
+
     have = {}
     for ci, key, _h, is_mkt in _COMPS_INPUTS:
         v = c.get(key)
