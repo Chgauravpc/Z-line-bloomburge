@@ -115,7 +115,7 @@ it is the three gaps that survived it, each verified by grep at `684b539`:
 
 | Gap | Evidence | Why it matters |
 | --- | --- | --- |
-| **`role="debt"` is dead code** | `ROLES` at `schema.py:37` includes it; `schema.validate` rejects anything outside that tuple; **zero** consumers in `builder.py` or `templates.py` | A caller can set it and nothing happens. Issue #37 flagged this in January and it is still true. |
+| **`role="debt"` is dead code** | `ROLES` at `schema.py:37` includes it; `schema.validate` rejects anything outside that tuple; **zero** consumers in `builder.py` or `templates.py` | A caller can set it and nothing happens. Issue #37 flagged this in January and it is still true. It is also only a third of what the link needs — see §5.3 step 1. |
 | **The debt schedule is not wired into `three_statement`** | `templates.build_three_statement` links cash and retained earnings only; its `linker()` has no debt branch | `schema.py`'s own comment on `DEBT_SCHEDULE` says it exists "before either consumer" and "gives three-statement interest its circularity". One consumer (LBO) arrived; the other never did. The schema currently promises a link the code does not make. |
 | **No capex / depreciation schedule** | **zero** occurrences of `SLN(`, `DDB(`, `IPMT(`, `PPMT(`, `INDEX(` in `templates.py` | The formula harness already supports all of them (`MODELING.md` §Tests). The prerequisite is met; only the templates never used it. A three-statement model whose D&A is a single supplied row cannot roll forward PP&E. |
 | **Segment suggestion is not wired to SOTP** | `fetch_segments` appears in `routers/copilot.py:257` and **not once** in `model_copilot.py` | `MODELING.md` §3h ends: "good enough to **suggest** segments for the user to confirm, which is the pattern comps already uses for peers. That is the natural next step and is not wired up." |
@@ -161,30 +161,58 @@ it is usually a module-level `def` in `tests/test_modeling_formulas.py`.
 
 *The keystone. B and C both read better once this exists; neither blocks on it.*
 
-1. **Give the debt schedule a sheet inside the composite.** When a `three_statement` spec carries
-   `tranches`, `build_three_statement` builds a fourth sheet by calling the existing
-   `_write_debt_block` rather than a second implementation of it. Reuse is the whole point — a
-   parallel sweep implementation is a second thing to keep correct.
-2. **Link three rows, by role and by derived key, never by label:**
-   - P&L interest expense ← `='Debt Schedule'!<total interest>`
-   - Cash flow financing ← `='Debt Schedule'!<total debt repaid>`, signed as an outflow
+**Read `builder.write_statement` and `templates._write_debt_block` before you start.** The five
+steps below are shaped by four mechanics in those two functions that are not obvious from the
+outside, and each one moves work that would otherwise be discovered halfway through:
+
+- `linker(sheet, role, c)` is consulted **only for rows that carry a `role`**, and **only for
+  forecast columns** (`builder._write_item`). Supplied actuals are never overwritten — which is
+  the behaviour you want, but it means a link is expressible only where a role exists.
+- `_write_debt_block` writes into the sheet it is handed, at that sheet's cursor, and references
+  its cash row as a bare `{col}{row}` with **no sheet qualifier**. Both existing call sites
+  (`build_debt_schedule`, `build_lbo`) pass a row on the same sheet.
+- It reaches `minimum_cash` and `sweep_pct` through `sheet.assumption(...)`, which returns an
+  unqualified `$B$<row>` — so those assumptions must live on whichever sheet the block lands on.
+- `schema.DEBT_SCHEDULE` is `supports_forecast=False` and makes `cash_available` a **required**
+  section.
+
+1. **Add the roles the links actually need.** This sub-plan is not only "consume `role="debt"`" —
+   that role covers the balance-sheet row alone. The P&L interest line and the cash-flow repayment
+   line are ordinary caller-supplied items, so the linker cannot reach them without a role of their
+   own. Add `interest` and `debt_repayment` to `ROLES`, and validate each the way `da` is
+   validated — `interest` only inside a deduction section, `debt_repayment` only inside `financing`.
+2. **Re-signature `_write_debt_block` to take a qualified cash reference.** Change `cash_row: int`
+   to a reference *string* the caller builds (`'Cash Flow'!B14` in the composite, plain `B14` from
+   the two existing callers). This is a required refactor, not an optional tidy: without it the
+   block cannot sit on its own sheet and read CFO from another. Do it as its own commit with the
+   existing debt and LBO tests green before anything else changes.
+3. **Give the schedule a sheet inside the composite.** When a `three_statement` spec carries
+   `tranches`, `build_three_statement` adds a fourth sheet and calls the re-signatured
+   `_write_debt_block`. Three consequences to handle: the sheet needs its own assumptions block
+   carrying `minimum_cash` and `sweep_pct`; the block must span the **forecast** columns, so it
+   cannot inherit `supports_forecast=False` unchanged; and `cash_available` must stop being
+   required when CFO supplies it, which is a conditional in `schema.validate` of the same kind
+   `credit_capacity` already needed for periods.
+4. **Then link the three rows, by role, never by label** (forecast columns only):
+   - P&L `role="interest"` ← `='Debt Schedule'!<total interest>`
+   - Cash flow `role="debt_repayment"` ← `='Debt Schedule'!<total debt repaid>`, signed as an outflow
    - Balance sheet `role="debt"` ← `='Debt Schedule'!<total closing debt>`
-3. **Close the loop the other way.** The schedule's cash-available row reads the cash flow
-   statement's CFO instead of taking a supplied `cash_available` section. This is the step that
-   makes it a model; it is also the step where an accidental cycle would appear, so add the
-   formula-harness test *before* the template code.
-4. **Extend the tie-out.** The balance sheet already proves cash agrees with the cash flow. Add
-   the same visible proof for debt: `balance-sheet debt − schedule closing debt`, must read 0.
-5. **Delete `role="debt"` from `ROLES` if you do not finish this.** A declared-and-unread role is
-   a promise to a caller that nothing keeps. Issue #37 said "either wire them or drop them" and
-   the third option — leave it — has now been taken twice.
+5. **Extend the tie-out.** The balance sheet already proves cash agrees with the cash flow
+   (`templates._tie_out`). Add the same visible proof for debt: `balance-sheet debt − schedule
+   closing debt`, must read 0.
+
+**Delete `role="debt"` from `ROLES` if you do not finish this.** A declared-and-unread role is a
+promise to a caller that nothing keeps. Issue #37 said "either wire them or drop them" and the
+third option — leave it — has now been taken twice.
 
 **Touches:** `templates.build_three_statement`, `templates._write_debt_block`,
-`schema.THREE_STATEMENT`, `model_copilot._spec_doc()`. (Cited by symbol, not line — P0-a moves
-both functions several hundred lines.)
-**Tests:** extend `test_modeling_debt.py` and `test_modeling_formulas.py`; a new
-`test_three_statement_debt_link` asserting the three links resolve, the debt tie-out reads 0, and
-the harness completes without raising `circular reference through …`.
+`templates._tie_out`, `schema.ROLES`, `schema.THREE_STATEMENT`, `schema.validate`,
+`model_copilot._spec_doc()`. (Cited by symbol, not line — P0-a moves several of these a few
+hundred lines.)
+**Tests:** step 2 must leave `test_modeling_debt.py` and `test_modeling_lbo.py` green unchanged —
+that is what proves the refactor was behaviour-preserving. Then a new `test_three_statement_debt_link`
+asserting the three links resolve, the debt tie-out reads 0, and `test_modeling_formulas.py`
+completes without raising `circular reference through …`.
 
 **Done when:** a spec with `tranches` and a `role="debt"` row produces a four-sheet workbook whose
 interest, repayment and closing debt are cross-sheet formulas; both tie-out rows read 0; the
@@ -198,7 +226,10 @@ no-fabrication audit still passes; and toggling a scenario case still moves ever
 2. Depreciation as `SLN` (straight line) or `DDB` (declining balance), the method an **input cell**
    and not a number baked into a formula — same rule the debt schedule's rates follow.
 3. Feed it into the model that needs it: depreciation → the P&L's D&A add-back (`role="da"`, §3l),
-   capex → the cash flow's investing section, closing PP&E → the balance sheet.
+   capex → the cash flow's investing section, closing PP&E → the balance sheet. **The same role
+   constraint as §5.3 step 1 applies** — `da` already exists, but the capex and PP&E rows are
+   caller-supplied items the linker cannot reach, so this adds `capex` and `ppe` to `ROLES`. Once A
+   has landed, that pattern is established rather than invented.
 4. **Follow the existing skip rule.** No capex block supplied → no schedule, and the D&A row stays
    whatever the user gave. Never a depreciation line the user did not choose.
 
@@ -245,7 +276,7 @@ is the right thing to hand a second conversation.
 | Risk | Mitigation |
 | --- | --- |
 | **An accidental circular reference in A.** The most likely failure, and the harness raises rather than silently converging — which is the good outcome. | Write the formula test first. If it raises, the link direction is wrong, not the harness. |
-| **A second sweep implementation.** Tempting when `_write_debt_block` does not quite fit the composite. | Refactor it to fit. Two sweeps is two things to keep correct and one of them will drift. |
+| **A second sweep implementation.** `_write_debt_block` genuinely does not fit the composite as written (§5.3 step 2), and copying it is the path of least resistance at exactly the moment you find that out. | Refactor it, in its own commit, with the debt and LBO tests green and unchanged. Two sweeps is two places for the two caps that are the whole correctness of a sweep to drift apart — which is the reason the function was factored out in the first place. |
 | **Scenario cases silently stop working.** Cases arrive with P0-a (`builder.Cases`, `MODELING.md` §3m) and work only because every formula reaches its driver through an assumption *cell*. A new template that hardcodes a value breaks the toggle invisibly, and the reader cannot tell. | `test_every_model_type_either_takes_a_case_or_says_why_not` walks all fifteen types — it ships with P0-a, so land that branch before adding a sixteenth block, or the new one escapes the check. |
 | **A suggested segment read as a sourced one.** | §5.5 items 3 and 4. This is the exact objection `MODELING.md` §3h raises against sourcing segments at all. |
 | **Green tests on a broken agent.** | Drive the real LLM over HTTP and open the workbook. The free model in particular invents plausible fields beside real tool data. |
