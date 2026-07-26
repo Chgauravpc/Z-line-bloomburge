@@ -144,6 +144,16 @@ this repo's precedent gives — and the one the plan below assumes:
 > `closing_n`. Every arrow points forward. **There is no cycle**, so the three-statement link is
 > buildable and testable under rule §3.5 without iterative calculation.
 
+Traced explicitly, because "it must be circular" is the objection you will get and a hand-wave
+will not settle it. `opening_n = closing_{n−1}` → `interest_n = opening_n × rate` → P&L interest
+← that → `net income_n` → `CFO_n` → `pool_n` → `sweep_n` → `closing_n` → balance-sheet debt, and
+cash-flow financing ← `mandatory_n + sweep_n`. Every edge points forward or to *n−1*. The two
+places a cycle would actually appear, both avoidable: the pool must read the **operating**
+subtotal, never `ending_cash` or net change in cash (those include financing, which depends on
+the sweep); and the schedule's opening cash must read the cash flow's **beginning** cash, not its
+ending cash. Both are covered in §5.3 3a/3b. The harness raises on a genuine cycle, so write the
+formula test first and let it arbitrate.
+
 Write that reasoning into `MODELING.md` before the code, not after. The next reader's first
 instinct will be that linking a debt schedule into a P&L must be circular, and they will be wrong
 for a reason that takes twenty minutes to re-derive.
@@ -180,9 +190,13 @@ model type exists to prove. The cash tie-out *does* read 0 there — because it 
 empty cell against that same empty cell. A check passing for that reason is the case
 `test_modeling_formulas.py` already warns about: a check that cannot fail proves nothing.
 
-Why the suite is green: `test_three_statement_cash_tie_out_evaluates_to_zero` evaluates `col=2`,
-the historical column. `test_three_statement_links_by_role_not_by_label` asserts the formula
-*string* at `col=3` and never evaluates it. Both assertions are true and neither reaches the bug.
+Why the suite is green, three independent near-misses:
+`test_three_statement_cash_tie_out_evaluates_to_zero` evaluates `col=2`, the historical column.
+`test_three_statement_links_by_role_not_by_label` asserts the formula *string* at `col=3` and never
+evaluates it. And `SPECS["three_statement"]` in `tests/model_specs.py` carries only
+`periods`/`sections`/`assumptions` — **no `forecast_periods`** — so the no-fabrication audit never
+builds a forecast column at all. Every assertion is true; none reaches the bug. Adding
+`forecast_periods` to that spec is the cheapest way to keep it caught.
 
 **The fix is a design decision, not a flag flip.** Setting `supports_forecast=True` for the cash
 flow in the composite makes the derived rows write, but the operating/investing/financing sections
@@ -230,6 +244,29 @@ outside, and each one moves work that would otherwise be discovered halfway thro
    cannot inherit `supports_forecast=False` unchanged; and `cash_available` must stop being
    required when CFO supplies it, which is a conditional in `schema.validate` of the same kind
    `credit_capacity` already needed for periods.
+
+   **3a · The cash figure you feed it must be PRE-interest, and a cash-flow CFO is not.** This is
+   the step most likely to ship a wrong number that looks right. `_write_debt_block`'s pool is
+   `MAX(0,(cash_open + cash_row − interest − mandatory − min_cash) × sweep_pct)` — it deducts
+   interest **itself**. The LBO respects this: `proj["cfads"] = ebitda + tax + capex + nwc`, with
+   the `interest` row deliberately excluded and a comment saying deducting it twice would
+   "understate every repayment" (`MODELING.md` §3d says the same). Wire a post-interest operating
+   figure into `cash_row` and interest is charged twice, every repayment is too small, and the
+   deleveraging is entirely plausible on the page. Either link a **pre-interest** figure or add
+   interest back on a visible row on the schedule — do not do it silently. Note the engine's cash
+   flow takes *caller-supplied* operating rows rather than an indirect-method reconciliation, so
+   the basis is whatever the user typed: this has to be **specified and asked for**, not inferred.
+
+   **3b · Decide which cash balance is authoritative. Today there would be two.** The schedule
+   keeps its own: `r_cash_open` seeded from the `minimum_cash` assumption, then prior close, with
+   `r_cash_close = cash_open + cash_row − interest − swept`. The cash flow statement independently
+   rolls `beginning_cash` (from the `opening_cash` assumption) to `ending_cash`, and the balance
+   sheet's `role="cash"` ties to *that* one. Left alone the composite has two cash balances with
+   different seeds that will disagree, the sweep runs against a balance the balance sheet never
+   shows, and the existing cash tie-out still reads 0 because it never looks at the schedule.
+   Point the schedule's `r_cash_open` at the cash flow's `beginning_cash` and let the cash flow
+   own the roll-forward. That stays acyclic — `beginning_cash_n` is `ending_cash_{n−1}`, which is
+   backward-looking.
 4. **Then link the three rows, by role, never by label** (forecast columns only):
    - P&L `role="interest"` ← `='Debt Schedule'!<total interest>`
    - Cash flow `role="debt_repayment"` ← `='Debt Schedule'!<total debt repaid>`, signed as an outflow
@@ -266,12 +303,26 @@ no-fabrication audit still passes; and toggling a scenario case still moves ever
    emit unqualified same-sheet refs.
 2. Depreciation as `SLN` (straight line) or `DDB` (declining balance), the method an **input cell**
    and not a number baked into a formula — same rule the debt schedule's rates follow.
-   **Every input the block needs must arrive as a caller assumption**, including salvage value,
-   useful life and the method selector. `tests/test_modeling_no_fabrication.py` walks all fifteen
-   types and asserts every numeric cell traces to a supplied figure, against a single documented
-   exemption — `_COUNTER_SEED = {("dcf", "Discount period (years)", 1.0)}`, matched on model key,
-   row label *and* value. A hardcoded salvage of 0 or a default life fails that audit, and it
-   should: a depreciation charge nobody chose is a fabricated figure.
+
+   **You cannot switch a function name from a cell, so this is `CHOOSE`/`IF` over both arms.**
+   The naive implementation branches in Python and emits only the chosen function, which bakes the
+   method into the formula and fails the "switchable from a cell" criterion silently — the
+   workbook looks right and the selector does nothing. Verified working in the harness:
+   `=CHOOSE($B$5,SLN($B$1,$B$2,$B$3),DDB($B$1,$B$2,$B$3,B4))` and the `IF` equivalent both
+   evaluate to `240.0` on cost 1000 / salvage 100 / life 5 / period 2. Both arms are always
+   computed, which is fine here because neither can divide by zero — unlike the `n/m` guards,
+   which is why those use `IF` (the harness expands `IF` textually so only the taken arm runs).
+
+   **`DDB` takes a `period` argument `SLN` does not**, so the block needs an asset-age counter row.
+   That means a literal seed of `1` in the first column with `=prior+1` after it — exactly the DCF
+   discount-period situation. `tests/test_modeling_no_fabrication.py` allows one exemption,
+   `_COUNTER_SEED = {("dcf", "Discount period (years)", 1.0)}`, matched on model key, row label
+   *and* value, so the counter needs its own entry **per model type the block appears in**. Keep
+   the label distinct from the DCF's so the exemption stays narrow.
+
+   Everything else the block needs must arrive as a caller assumption — salvage, life, the method
+   selector. A hardcoded salvage of 0 or a default life fails the audit, and it should: a
+   depreciation charge nobody chose is a fabricated figure.
 3. Feed it into the model that needs it: depreciation → the P&L's D&A add-back (`role="da"`, §3l),
    capex → the cash flow's investing section, closing PP&E → the balance sheet. **The same role
    constraint as §5.3 step 1 applies** — `da` already exists, but the capex and PP&E rows are
@@ -290,8 +341,16 @@ forecast cell whose section was supplied as negatives gets its sign flipped, and
 wrong by twice D&A with nothing on the sheet to show it. Match the link's sign to the section's
 detected orientation, and test both conventions.
 
-**Done when:** PP&E rolls forward as formulas, the depreciation method is switchable from a cell,
-and a three-statement model with a capex block still balances.
+**Extend the audit's own specs, or the block is not audited at all.**
+`test_the_audit_covers_every_model_type` asserts `set(SPECS) == set(schema.MODEL_TYPES)`, so a new
+model *type* needs an entry in `tests/model_specs.py`. A capex *block* inside existing types needs
+no new entry — which is the trap: the existing `three_statement` and `income_statement` specs carry
+no capex input, so the block never builds under the audit and the guarantee silently stops covering
+it. Add the capex inputs to those specs in the same change.
+
+**Done when:** PP&E rolls forward as formulas, toggling the method cell actually changes the
+depreciation figure (assert both values, not just that a `CHOOSE` was emitted), a three-statement
+model with a capex block still balances, and the no-fabrication audit exercises the block.
 
 ### 5.5 Sub-plan C — sourced segments for SOTP
 
@@ -315,9 +374,20 @@ the obvious implementation would miss:
    not an input path, and `build_model` does not read it. Source from `sec_client.fetch_segments`
    via `sec_client.memoized("sec:segments", …)`, the same call `copilot.py:257` makes.
 2. **The honesty requirement is the feature, not a caveat on it.** Coverage is 3 of 10 large filers.
-   Put that in the `note`, with a `WARNING:` branch when the fetch returns nothing. `schema.validate`
-   requires a `source` on every segment and must keep doing so — a suggested segment the user
-   confirmed is still a user-supplied segment. Do not let a suggestion become a citation.
+   Put that in the `note`, with a `WARNING:` branch when the fetch returns nothing.
+   `schema._validate_sotp` requires a non-empty `source` per segment and already refuses with the
+   right reasoning ("the terminal cannot read segment financials out of filings reliably, so they
+   must not be invented"). Keep it — a suggested segment the user confirmed is still a
+   user-supplied segment. Do not let a suggestion become a citation.
+
+   **Report per-segment what you actually got, because profit is optional.** `_parse_segment_table`
+   builds rows as `{"segment": name, "values": [...], "profit": [...]}` and keeps a row only
+   `if measures.get("values")` — so **revenue is required and segment profit may be absent**. SOTP
+   values each part on a metric, and a revenue-only suggestion silently pushes the user onto a
+   revenue multiple. Say per segment which measures came back rather than returning a bare list of
+   names. `fetch_segments` also returns `form`, `filingDate` and `url`, which are what the user
+   needs in order to *name* a source — offer them as material for the user's own citation, never
+   as the citation itself.
 3. **Fix the tool roster before adding to it.** `tests/test_copilot_tools.py` iterates
    `copilot.TOOL_SCHEMAS` **only** — `model_copilot.TOOL_SCHEMAS` is unguarded, and three of its
    eight descriptions now contradict their implementations. These are prompt text, so each is a
@@ -327,7 +397,7 @@ the obvious implementation would miss:
    | --- | --- | --- |
    | `get_peer_candidates` | "same GICS sector, ranked by market-cap proximity" | SIC industry first, market cap only *within* a tier. The docstring documents sector+size ranking as the discarded approach that gave Norfolk Southern a peer set of Honeywell and Northrop. |
    | `build_model` | opens "Build a **DCF** valuation workbook (model_type 'dcf')" | reaches all 13 advertised types; the rest of its own description lists them. A leftover from the v1 scope lock, which is documented as fully lifted. |
-   | `get_comps_financials` | "for use as comps model inputs" | the docstring says read-only, "NOT for feeding back into a build". The description invites exactly the use the guardrail forbids. |
+   | `get_comps_financials` | "for use as comps model inputs" | the docstring says read-only, "NOT for feeding back into a build". The description invites exactly the use the guardrail forbids. **Bounded**, in fairness: `build_comps` re-reads every figure server-side, so nothing the model retypes can reach a cell. The cost is wasted rounds and a guardrail whose prompt text argues against itself — not a fabricated number. Fix it, but rank it below the other two. |
 
    `build_model`'s description also advertises `role` "one of cash, retained_earnings, debt, da and
    links statements together" — so `role="debt"` is not merely dead, it is **promised to the model
