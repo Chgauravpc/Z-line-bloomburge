@@ -117,10 +117,17 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
     write_statement(sheets["cash_flow"], cf_model, spec)
     _footer(sheets["cash_flow"])
 
+    is_sheet, cf_sheet = sheets["income_statement"], sheets["cash_flow"]
+
+    # The debt schedule, when the caller gave tranches. Built BEFORE the balance sheet so its
+    # rows exist for the linker, and its interest and repayment are pushed back into the two
+    # statements already written -- see _link_debt_into_statements.
+    debt_sheet, debt = _debt_schedule_sheet(wb, spec)
+    if debt_sheet:
+        _link_debt_into_statements(is_sheet, cf_sheet, debt_sheet, debt, spec)
+
     bs_model = parts["balance_sheet"]
     bs = _new_sheet(wb, bs_model, spec)
-
-    is_sheet, cf_sheet = sheets["income_statement"], sheets["cash_flow"]
 
     def linker(sheet: Sheet, role: str, c: int) -> str | None:
         if role == "cash":
@@ -131,6 +138,10 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
             prior = f"{col(c - 1)}{sheet.rows.get('role:retained_earnings', 0)}"
             if ni and sheet.rows.get("role:retained_earnings"):
                 return f"={prior}+'{is_sheet.ws.title}'!{ni}"
+        if role == "debt" and debt_sheet:
+            # The closing balance the schedule actually arrived at, not a figure re-derived
+            # here. Two derivations of one number is two things to keep in step.
+            return f"='{debt_sheet.ws.title}'!{col(c)}{debt['closing']}"
         return None
 
     # The balance sheet does not forecast on its own (schema.BALANCE_SHEET.supports_forecast
@@ -151,9 +162,106 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
     write_statement(bs, linked, spec, linker=linker, totals_through=totals_through)
 
     _tie_out(bs, cf_sheet, totals_through=totals_through)
+    if debt_sheet:
+        _debt_tie_out(bs, debt_sheet, debt, totals_through=totals_through)
     _footer(bs)
     finish(wb)
     return wb
+
+
+def _debt_schedule_sheet(wb, spec: dict):
+    """A fourth sheet carrying the tranche schedule, or (None, None) when there are no tranches.
+
+    Every column is a data column here, forecast included. The schedule runs the length of the
+    model -- a tranche does not stop amortising because the column heading says 2027 -- and
+    `cash_available` is required for each of them (schema._validate_composite_debt), so there is
+    nothing to project and no forecast half to distinguish. Building the sheet against a spec
+    whose periods are ALL the periods is what expresses that, and it keeps the column letters
+    aligned with the other three sheets, which is what makes the cross-sheet links work.
+    """
+    if not (spec.get("tranches") or []):
+        return None, None
+    ds_model = schema.MODEL_TYPES["debt_schedule"]
+    flat = dict(spec,
+                periods=list(spec.get("periods") or []) + list(spec.get("forecast_periods") or []),
+                forecast_periods=[])
+    ds = _new_sheet(wb, ds_model, flat)
+    write_statement(ds, ds_model, flat)
+    # Same sheet, so no qualifier: cash_available was written above by write_statement, and
+    # requiring it (rather than reading the cash flow's operating rows) is what guarantees it is
+    # stated pre-interest. See schema._validate_composite_debt.
+    rows = _write_debt_block(ds, flat, list(ds.data_cols()), ds.rows["cash_available"])
+    _footer(ds)
+    return ds, rows
+
+
+def _link_debt_into_statements(is_sheet: Sheet, cf_sheet: Sheet, ds: Sheet, debt: dict,
+                               spec: dict) -> None:
+    """Point the P&L's interest line and the cash flow's repayment line at the schedule.
+
+    Written as a pass afterwards rather than through `write_statement`'s linker, because the
+    linker only reaches FORECAST columns -- it exists to leave supplied actuals alone. Here the
+    schedule is authoritative for every column: it computed interest off the opening balance the
+    caller gave it, and a historical column showing the caller's own interest beside a schedule
+    that disagrees is the two-sources-for-one-figure problem the link exists to remove.
+
+    The sign is DERIVED, never assumed, because the same magnitude has to arrive with opposite
+    signs depending on where the caller put the row. The schedule reports interest and repayment
+    as positive magnitudes; what each row must contain is whatever makes them REDUCE the thing
+    they belong to. Work it out from how the section reaches its subtotal:
+
+      contribution = (-1 if the section is deducted else +1) x the section's sign orientation
+
+    so the cell wants `-magnitude / contribution`. Interest in a cost block supplied as positives
+    is subtracted, so it goes in positive; the same line in 'Other income / (expense)', which is
+    ADDED to EBIT, goes in negative; and in a cost block the caller supplied as negatives it
+    goes in negative again. Financing is added into the change in cash, so a repayment is
+    negative there. Assuming any one of those would have been right a third of the time.
+    """
+    title = ds.ws.title
+    for sheet, role, src in ((is_sheet, "role:interest", debt["interest"]),
+                             (cf_sheet, "role:debt_repayment", debt["swept"])):
+        row = sheet.rows.get(role)
+        if not row:
+            continue
+        sec = _section_of_role(spec, role.split(":", 1)[1])
+        contribution = (-1 if (sec and sec.deduction) else 1)
+        contribution *= sheet.orientations.get(role, 1)
+        sign = "" if contribution < 0 else "-"
+        for c in sheet.data_cols():
+            _put(sheet, row, c, f"={sign}'{title}'!{col(c)}{src}")
+
+
+def _section_of_role(spec: dict, role: str) -> schema.Section | None:
+    """Which section the caller put a role-tagged row in. The sign depends on it."""
+    sections = spec.get("sections") or {}
+    for part in ("income_statement", "cash_flow", "balance_sheet"):
+        for sec in schema.MODEL_TYPES[part].sections:
+            for row in sections.get(sec.key) or []:
+                if isinstance(row, dict) and row.get("role") == role:
+                    return sec
+    return None
+
+
+def _debt_tie_out(bs: Sheet, ds: Sheet, debt: dict, *, totals_through: int | None = None) -> None:
+    """The counterpart to the cash tie-out: balance-sheet debt against the schedule's close.
+
+    The cash row has been proved against the cash flow since v1; debt was asserted and not
+    shown. Bounded to the same columns as the balance sheet's own totals, for the reason
+    recorded on _tie_out -- a check written where neither side has a value reads 0 and proves
+    nothing.
+    """
+    debt_row = bs.rows.get("role:debt")
+    if not debt_row:
+        return
+    bs.blank()
+    r = bs.label_row("Check: balance-sheet debt - debt schedule closing debt (must be 0)")
+    for c in bs.data_cols():
+        if totals_through is not None and c > totals_through:
+            continue
+        cell = bs.ws.cell(r, c,
+                          f"={col(c)}{debt_row}-'{ds.ws.title}'!{col(c)}{debt['closing']}")
+        cell.number_format = MONEY
 
 
 def _tie_out(bs: Sheet, cf: Sheet, *, totals_through: int | None = None) -> None:
@@ -1073,7 +1181,8 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
 
 
 def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
-                      opening_refs: list[str] | None = None) -> dict:
+                      opening_refs: list[str] | None = None,
+                      cash_sheet: str | None = None) -> dict:
     """The tranche schedule and sweep waterfall, shared by the standalone schedule and the LBO.
 
     Returns the rows a caller may need to reference: `interest`, `mandatory`, `pool`, `swept`,
@@ -1081,7 +1190,22 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
 
     Factored out rather than copied because the two caps below are the whole correctness of a
     sweep, and a second copy is a second place for them to drift apart.
+
+    `cash_row` is the row supplying cash available for debt service, and `cash_sheet` names the
+    sheet it lives on when that is not this one. Both existing callers keep it on their own
+    sheet and pass nothing; the three-statement composite puts the schedule on a sheet of its
+    own and reads the cash flow's, which is the only reason the qualifier exists. Column letters
+    are shared across the composite -- every sheet lays the same period out in the same column --
+    so only the sheet name has to change, not the geometry.
+
+    **Whatever is passed must be stated PRE-interest.** The pool below deducts interest itself;
+    a post-interest figure charges it twice and understates every repayment. The LBO's `cfads`
+    is built precisely that way (EBITDA + tax + capex + NWC, with its own interest row left out).
     """
+    # A reference to the cash row in column `c`, qualified when it lives on another sheet.
+    def cash_at(cl: str) -> str:
+        return f"'{cash_sheet}'!{cl}{cash_row}" if cash_sheet else f"{cl}{cash_row}"
+
     tranches = sorted(spec.get("tranches") or [],
                       key=lambda t: (t.get("priority") if isinstance(t.get("priority"), int)
                                      else 99))
@@ -1243,7 +1367,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # only cells already written -- so a facility that draws when cash is short and repays
         # when it is not stays a one-pass chain rather than a circularity.
         fee_term = f"-{cl}{r_fees}" if r_fees else ""
-        after_service = (f"{cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+        after_service = (f"{cl}{r_cash_open}+{cash_at(cl)}-{cl}{r_interest}{fee_term}"
                          f"-{cl}{r_mandatory}")
 
         if r_shortfall:
@@ -1309,7 +1433,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
         # period, which is what makes it a balance rather than a residual.
         _put(sheet, r_cash_close, c,
-             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+             f"={cl}{r_cash_open}+{cash_at(cl)}-{cl}{r_interest}{fee_term}"
              f"{draw_term}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c, f"={cl}{r_applied}-{cl}{r_pool}")

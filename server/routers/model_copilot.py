@@ -820,6 +820,16 @@ def _spec_doc() -> str:
                  "amortisation?, priority?, sweepable?}. Rates and amortisation are FRACTIONS "
                  "(7.5% is 0.075). Priority 1 sweeps first. sweepable=false for a facility that "
                  "cannot be prepaid, such as senior notes.")
+    lines.append("- three_statement takes the same `tranches` OPTIONALLY, and then builds the "
+                 "debt schedule as a fourth sheet and links it in: the P&L row you tag "
+                 "role='interest', the financing row you tag role='debt_repayment', and the "
+                 "balance-sheet row you tag role='debt' are all driven from it. With tranches "
+                 "you must also give sections.cash_available -- one figure per period, forecast "
+                 "columns included -- and assumptions minimum_cash and sweep_pct. That figure "
+                 "must be cash available for debt service BEFORE interest: the sweep deducts "
+                 "interest itself, so a figure already net of it charges interest twice and "
+                 "understates every repayment. Ask the user for it on that basis; do not reuse "
+                 "an operating cash-flow figure unless they confirm it is pre-interest.")
     lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
                  "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
     lines.append("- merger takes `acquirer` and `target` objects {name, net_income, pretax_income, "
