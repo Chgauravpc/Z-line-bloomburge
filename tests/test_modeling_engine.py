@@ -301,6 +301,66 @@ def test_three_statement_links_by_role_not_by_label():
     assert tie.startswith("=B") and "'Cash Flow'!" in tie
 
 
+def test_the_balance_sheet_names_the_rows_blocking_its_forecast():
+    """A withheld block is only honest if the user is told which row to fix.
+
+    'The balance sheet has no forecast columns' is not actionable; "'Regulatory assets' and
+    'First mortgage bonds' have no driver" is. The rows are named with the CALLER's own labels,
+    because that is what they will look for.
+    """
+    spec = {
+        "model_type": "three_statement",
+        "periods": ["FY2025"],
+        "forecast_periods": ["FY2026"],
+        "sections": {
+            "revenue": [{"label": "Turbine capacity payments", "values": [460.0]}],
+            "operating": [{"label": "Cash from customers", "values": [90.0]}],
+            "assets": [{"label": "Treasury float", "values": [40.0], "role": "cash"},
+                       {"label": "Regulatory assets", "values": [300.0]}],
+            "liabilities": [{"label": "First mortgage bonds", "values": [180.0]}],
+            "equity": [{"label": "Accumulated surplus", "values": [160.0],
+                        "role": "retained_earnings"}],
+        },
+        "assumptions": {"tax_rate": 0.24, "revenue_growth": 0.05, "cost_growth": 0.03,
+                        "opening_cash": 25.0},
+    }
+    _data, summary = modeling.build(spec)
+    block = next(o for o in summary["omitted"]
+                 if o["block"] == "forecast columns on the balance sheet")
+    assert "Regulatory assets" in block["needs"]
+    assert "First mortgage bonds" in block["needs"]
+    assert "Treasury float" not in block["needs"], "a driven row is not a blocker"
+
+
+def test_a_fully_driven_balance_sheet_would_forecast():
+    """The predicate sub-plan A extends, pinned on its own.
+
+    No balance sheet can satisfy this today: `liabilities` is a required section and there is no
+    liability role, so every real spec has at least one undriven row. That is exactly why it is
+    tested directly -- when role='debt' is wired in and joins FORECAST_DRIVEN_BS_ROLES, this is
+    the contract that says the forecast column comes back, and it should already be green rather
+    than being written by whoever does that work.
+    """
+    driven = {
+        "forecast_periods": ["FY2026"],
+        "sections": {
+            "assets": [{"label": "Treasury float", "values": [40.0], "role": "cash"}],
+            "liabilities": [],
+            "equity": [{"label": "Surplus", "values": [160.0], "role": "retained_earnings"}],
+        },
+    }
+    assert schema.balance_sheet_forecastable(driven)
+    assert schema.undriven_balance_sheet_rows(driven) == []
+
+    undriven = dict(driven, sections=dict(
+        driven["sections"], liabilities=[{"label": "Bonds", "values": [180.0]}]))
+    assert not schema.balance_sheet_forecastable(undriven)
+    assert schema.undriven_balance_sheet_rows(undriven) == ["Bonds"]
+
+    # No forecast periods is not a driver problem, and must not be reported as one.
+    assert not schema.balance_sheet_forecastable(dict(driven, forecast_periods=[]))
+
+
 def ws_formula(ws, label, c):
     val = ws.cell(row_of(ws, label), c).value
     assert isinstance(val, str) and val.startswith("="), f"{label} col {c} = {val!r}"

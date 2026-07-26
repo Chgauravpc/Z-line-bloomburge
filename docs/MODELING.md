@@ -276,6 +276,37 @@ of 120 with a 250 commitment", the commitment never reached the spec, and the wo
 fixed 120 balance that could not draw, showed no undrawn capacity and charged no commitment fee,
 with nothing anywhere saying so.
 
+#### Linking the schedule into a three-statement model is not circular
+
+Recorded before the code, because the first instinct on reading "the P&L's interest comes from the
+debt schedule, and the schedule's sweep comes from the cash flow" is that it must be a loop — and
+under §10's rules a loop is unshippable, so the question decides whether the feature exists at all.
+
+It is a chain. With interest on the **opening** balance, period *n*'s interest is fixed by period
+*n−1*'s close before anything in *n* happens:
+
+```
+closing_{n-1} ─► opening_n ─► interest_n ─► net income_n ─► CFO_n ─► pool_n ─► sweep_n ─► closing_n
+                                   │                                              │
+                                   └──► P&L interest expense                      ├─► balance-sheet debt
+                                                                                  └─► cash-flow repayment
+```
+
+Every edge points forward or back to *n−1*. Two places a cycle *would* appear, both avoidable and
+both worth naming because they are the natural things to reach for:
+
+- **The sweep pool must read the operating subtotal, not ending cash.** Ending cash includes
+  financing, financing includes the repayment, and the repayment is what the pool is being used to
+  compute.
+- **The schedule's opening cash must read the cash flow's *beginning* cash, not its ending cash.**
+  Beginning cash is the prior period's close, which is already settled.
+
+One trap that is arithmetic rather than structural: **the figure handed to the sweep must be
+pre-interest.** The waterfall deducts interest itself, so a post-interest operating cash flow
+charges it twice and understates every repayment — the same error §3d records for CFADS, arriving
+from the other direction. The LBO gets this right by computing `cfads` as
+`ebitda + tax + capex + nwc`, deliberately excluding its own interest row.
+
 SEC drivers added for this: `interestExpense`, to calibrate a schedule's rates against what a
 company actually pays, and `debtMaturities` — the non-dimensional five-year ladder. Per-tranche
 detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore absent from
@@ -782,6 +813,37 @@ The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
 to agree rather than asserted to.
 
+### Only the linked rows project, so the totals stop where the drivers do
+
+Two roles link, and a balance sheet has more rows than that. Everything else has no forecast
+basis, which for a while produced the worst available outcome: the subtotals were written across
+the forecast column anyway, `SUM` read the undriven rows as zero, and a one-forecast-period model
+showed **assets 0, liabilities 0, equity 625 and an `assets − liabilities − equity` check of
+−625**. The single relationship this model type exists to prove, false on the face of the sheet.
+
+Three assertions covered that column and all three were true. The tie-out test evaluated the
+historical column. The role-link test asserted a formula *string* in the forecast column and never
+evaluated it. And the no-fabrication audit's own `three_statement` spec carries no
+`forecast_periods`, so it never built a forecast column at all. The lesson is narrow and worth
+keeping: **a check is only tested where it is evaluated**, so
+`test_three_statement_checks_hold_in_every_column_not_just_the_first` now walks every column and
+requires every check written in it to be zero.
+
+What happens now: the **links still project** — they are correct, and they are the mechanism the
+debt and capex schedules will extend. The **totals stop** at the last column that can carry an
+honest one (`builder.write_statement`'s `totals_through`), because a subtotal is a claim about
+every row in its range, and one that silently zeroes half of them is wrong rather than missing. A
+missing total a reader can see; a wrong one they cannot.
+
+`schema.balance_sheet_forecastable` decides, and `omitted_blocks` reports the omission naming the
+caller's own blocking labels — *"'Regulatory assets', 'First mortgage bonds' have none"* — so the
+copilot can say which row to fix rather than leaving the reader to notice absent columns.
+
+**No real spec satisfies it yet.** `liabilities` is a required section and there is no liability
+role, so every balance sheet currently has at least one undriven row. `FORECAST_DRIVEN_BS_ROLES`
+is the list that changes: `debt` joins it when the debt schedule is wired in, `ppe` when the capex
+schedule is, and the forecast columns come back on their own.
+
 ## 6. Inputs
 
 Three sources, in the order the copilot should reach for them:
@@ -912,9 +974,11 @@ combined P&L would need both parties' full expense breakdowns — which filings 
 it would be assembled almost entirely from figures the user typed twice. The EPS bridge answers the
 same question from data that exists.
 
-**Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
-model type does not collect. Forecast a balance sheet through `three_statement`, where the
-links supply them, or supply the periods directly.
+**Forecasting a balance sheet.** Needs working-capital and financing drivers neither
+`balance_sheet` nor `three_statement` collects today. **This entry used to say "forecast a balance
+sheet through `three_statement`, where the links supply them", and that was wrong** — the links
+supply exactly two rows, and a balance sheet is not two rows. See §4 for what shipped as a result.
+Supply the periods directly instead.
 
 **PDF upload.** Extracting a statement from a PDF is a parsing problem with its own failure
 modes, and a misread figure here is exactly the outcome the whole design exists to prevent.

@@ -347,6 +347,64 @@ def test_tool_schema_descriptions_forbid_supplying_derived_values():
         assert f"'{key}'" not in desc, f"{key} is derived and must not read as a field to supply"
 
 
+def _desc(name):
+    return " ".join(next(t["function"]["description"] for t in model_copilot.TOOL_SCHEMAS
+                         if t["function"]["name"] == name).split())
+
+
+def _session():
+    return model_copilot.Session(None)
+
+
+def test_every_advertised_tool_has_an_implementation_and_a_dispatch_entry():
+    """The roster, the impl map and the dispatch must name the same tools.
+
+    `TOOL_IMPLS` exists so a description can be checked against the function that serves it:
+    `_tools` binds most of them into session-carrying lambdas, and a lambda has no docstring,
+    which is the mechanical reason this router never got the schema/docstring guard
+    `copilot.py` has had since the get_quote incident. A map that drifts out of step with the
+    schemas would silently exempt whatever fell out of it.
+    """
+    advertised = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert advertised == set(model_copilot.TOOL_IMPLS), "TOOL_IMPLS is out of step with the schemas"
+    assert advertised == set(model_copilot._tools(_session())), "dispatch is out of step"
+    for name, fn in model_copilot.TOOL_IMPLS.items():
+        assert callable(fn), f"{name} maps to something that is not callable"
+
+
+def test_tool_descriptions_do_not_contradict_their_implementations():
+    """Three descriptions had drifted into saying the opposite of what the code does.
+
+    A description is not documentation -- it is the prompt text the model reads to decide when
+    and how to call a tool -- so each of these was a live behaviour bug. They are pinned
+    individually rather than by comparing text with the docstring, because unlike `copilot.py`
+    this router deliberately writes descriptions for the model and docstrings for the engineer,
+    and forcing them equal would wreck both.
+    """
+    # Ranked by SIC industry first since the peer-selection fix; sector-and-size ranking is the
+    # DISCARDED approach that handed Norfolk Southern a peer set of Honeywell and Northrop.
+    peers = _desc("get_peer_candidates").lower()
+    assert "industry" in peers, "the ranking is industry-first and the model needs to know"
+    assert "same gics sector, ranked by market-cap proximity" not in peers, (
+        "this advertises the ranking the code was changed to stop doing")
+
+    # Reaches every advertised type, not just the DCF. The opening sentence outlived the v1
+    # scope lock by thirteen model types.
+    build = _desc("build_model")
+    assert not build.startswith("Build a DCF valuation workbook"), (
+        "build_model introduces itself as the DCF tool but serves "
+        f"{len(model_copilot._ADVERTISED)} types")
+    for key in ("three_statement", "lbo", "merger", "sotp"):
+        assert key in build, f"{key} is advertised but the model is never told build_model does it"
+
+    # Read-only. build_comps re-reads every figure server-side, so retyping from here is wasted
+    # rounds against a guardrail the description used to argue against.
+    financials = _desc("get_comps_financials").lower()
+    assert "not an input path" in financials or "not for" in financials, (
+        "the docstring calls this explicitly not an input path; the description must agree")
+    assert "for use as comps model inputs" not in financials
+
+
 def test_comps_tools_are_scoped_and_numberless():
     names = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
     assert {"get_peer_candidates", "get_comps_financials", "build_comps"} <= names

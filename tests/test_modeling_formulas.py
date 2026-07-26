@@ -635,6 +635,66 @@ def test_cash_flow_rolls_the_closing_balance_into_the_next_period():
     assert ev.at("Ending cash", col=3) == 128.0           # 75 + 105 - 52
 
 
+def test_three_statement_checks_hold_in_every_column_not_just_the_first():
+    """The regression whose absence let a broken forecast column ship.
+
+    A three-statement model with forecast periods used to write `assets - liabilities - equity`
+    across the forecast column and read **-625** there: only cash and retained earnings project,
+    so each subtotal summed its driven rows and took the undriven ones as zero. Equity moved,
+    assets and liabilities did not, and the one relationship this model type exists to prove was
+    visibly false on the face of the sheet.
+
+    Three assertions missed it, all of them true. The tie-out test below evaluates column 2. The
+    role-link test asserts a formula *string* in column 3 and never evaluates it. And the
+    no-fabrication audit's own three-statement spec carries no `forecast_periods` at all, so it
+    never builds a forecast column.
+
+    Hence this: walk EVERY column, and wherever a check was written, require it to be zero. A
+    check is now written only where it can be honest -- so this also pins that the engine
+    withholds one rather than printing a false one.
+    """
+    spec = {
+        "model_type": "three_statement",
+        "periods": ["FY2024", "FY2025"],
+        "forecast_periods": ["FY2026", "FY2027"],
+        "sections": {
+            "revenue": [{"label": "Intermodal haulage", "values": [900.0, 1000.0]}],
+            "cost_of_revenue": [{"label": "Crew and fuel", "values": [360.0, 400.0]}],
+            "operating": [{"label": "Cash from customers", "values": [80.0, 90.0]}],
+            # Cash ties to the cash flow by construction: opening 25 + 80 = 105, then + 90 = 195.
+            # Equity is then whatever makes each column balance, so a non-zero check below is the
+            # engine's fault and not the fixture's.
+            "assets": [{"label": "Treasury float", "values": [105.0, 195.0], "role": "cash"},
+                       {"label": "Regulatory assets", "values": [200.0, 200.0]}],
+            "liabilities": [{"label": "First mortgage bonds", "values": [185.0, 200.0]}],
+            "equity": [{"label": "Accumulated surplus", "values": [120.0, 195.0],
+                        "role": "retained_earnings"}],
+        },
+        "assumptions": {"tax_rate": 0.25, "revenue_growth": 0.10, "cost_growth": 0.05,
+                        "opening_cash": 25.0},
+    }
+    data, summary = modeling.build(spec)
+    bs = sheet(data, "Balance Sheet")
+    checks = ("Check: assets - liabilities - equity (must be 0)",
+              "Check: balance-sheet cash - cash-flow ending cash (must be 0)")
+
+    written = 0
+    for label in checks:
+        row = bs.row_for(label)
+        for c in range(2, 2 + len(spec["periods"]) + len(spec["forecast_periods"])):
+            if bs.ws.cell(row, c).value is None:
+                continue
+            written += 1
+            assert bs.at(label, col=c) == 0, f"{label} is non-zero in column {c}"
+    # Both checks across both historical columns. If this drops the engine has stopped
+    # proving the thing, and every assertion above would still pass vacuously.
+    assert written == 4, f"expected 4 evaluated checks, got {written}"
+
+    # And the withheld forecast columns are reported, not silently absent.
+    blocks = [o["block"] for o in summary["omitted"]]
+    assert "forecast columns on the balance sheet" in blocks
+
+
 def test_three_statement_cash_tie_out_evaluates_to_zero():
     data, _ = modeling.build({
         "model_type": "three_statement",

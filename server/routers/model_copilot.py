@@ -897,9 +897,13 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_peer_candidates",
             "description": (
-                "Suggest peer companies for a comps model -- same GICS sector, ranked by "
-                "market-cap proximity to the target. Call this when the user wants a comps "
-                "model but hasn't named peers themselves."
+                "Suggest peer companies for a comps model, ranked by INDUSTRY first (the "
+                "filer's own SIC code from its SEC submissions), then by market-cap proximity "
+                "within each industry tier. Sector alone is far too coarse to pick comparables "
+                "from. Call this when the user wants a comps model but hasn't named peers "
+                "themselves. The result reports how many candidates share the target's "
+                "industry, and warns when none do -- pass that warning on rather than "
+                "presenting a same-sector list as a peer set."
             ),
             "parameters": {
                 "type": "object",
@@ -913,9 +917,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_comps_financials",
             "description": (
-                "Fetch price, shares, EPS, revenue and book value per share for a list of "
-                "tickers, for use as comps model inputs. A null field means that figure is "
-                "genuinely unavailable -- do not substitute a guess."
+                "Read-only: the figures a comps table would use, so they can be shown to the "
+                "user and discussed BEFORE building. This is NOT an input path -- build_comps "
+                "re-reads every figure server-side from the same caches, so do not retype "
+                "anything from here into a build. A null field means that figure is genuinely "
+                "unavailable -- report it as unavailable, never substitute a guess."
             ),
             "parameters": {
                 "type": "object",
@@ -931,8 +937,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "build_model",
             "description": (
-                "Build a DCF valuation workbook (model_type 'dcf') from raw inputs and "
-                "assumptions. For comparable-company analysis use build_comps instead. Every "
+                "Build a financial model workbook from raw inputs and assumptions. This is the "
+                "tool for EVERY model type listed below -- statements, DCF, debt schedule, LBO, "
+                "merger, SOTP, precedents, credit capacity, 13-week cash flow and budget "
+                "variance -- selected with model_type. Only comps and ratios have tools of their "
+                "own (build_comps, build_ratios), because those source their own figures. Every "
                 "derived cell is written as a live Excel formula by the engine -- you supply ONLY "
                 "actual figures and assumption values, never a subtotal, margin, EBIT, net "
                 "income, free cash flow or valuation. If anything is missing this returns "
@@ -1039,6 +1048,29 @@ TOOL_SCHEMAS = [
         },
     },
 ]
+
+
+# Tool name -> the function that implements it, unwrapped.
+#
+# `_tools` below binds most of these into session-carrying lambdas, and a lambda has no
+# docstring -- which is why the schema/docstring agreement that `copilot.py` has been held to
+# since the `get_quote` incident was never extended to this router. It went unchecked long
+# enough for three descriptions to drift into saying the opposite of their implementations:
+# `get_peer_candidates` advertised the sector-and-size ranking its own docstring records as
+# discarded, `build_model` introduced itself as the DCF tool after the scope lock had been
+# lifted to thirteen types, and `get_comps_financials` invited use as a model input while the
+# docstring called it explicitly not an input path. These are prompt text, so each one was a
+# live behaviour bug rather than a documentation nit.
+TOOL_IMPLS = {
+    "get_sec_financials": _get_sec_financials,
+    "get_uploaded_inputs": _get_uploaded_inputs,
+    "get_peer_candidates": _get_peer_candidates,
+    "get_comps_financials": _get_comps_financials,
+    "build_model": _build_model,
+    "build_comps": _build_comps,
+    "build_ratios": _build_ratios,
+    "get_cost_of_capital": _get_cost_of_capital,
+}
 
 
 def _tools(session: Session) -> dict:
