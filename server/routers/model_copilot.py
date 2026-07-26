@@ -830,6 +830,14 @@ def _spec_doc() -> str:
                  "interest itself, so a figure already net of it charges interest twice and "
                  "understates every repayment. Ask the user for it on that basis; do not reuse "
                  "an operating cash-flow figure unless they confirm it is pre-interest.")
+    lines.append("- three_statement also takes an OPTIONAL `capex` object: {opening_ppe, "
+                 "additions (one figure per period), life (in periods), salvage, method}. method "
+                 "is 'straight_line' or 'declining_balance' and becomes a CELL the reader can "
+                 "switch. Given it, the model gains a capex schedule rolling PP&E forward, and "
+                 "the rows you tag role='da', role='capex' and role='ppe' are driven from it. "
+                 "Ask for salvage and life outright -- there is no default, because both set the "
+                 "depreciation charge and therefore EBIT and tax. Salvage is often zero, but it "
+                 "has to be the user saying so.")
     lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
                  "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
     lines.append("- merger takes `acquirer` and `target` objects {name, net_income, pretax_income, "

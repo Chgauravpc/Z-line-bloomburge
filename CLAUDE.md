@@ -487,5 +487,5 @@ Do not reopen these without new information — each has a written argument behi
 | P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. 1005 tests |
 | C item 3 — three contradictory tool descriptions | ✅ Done | All three rewritten; `TOOL_IMPLS` added so the roster is checkable past `_tools`' lambdas, with pins that fail on each old text |
 | Sub-plan A — debt link into `three_statement` | ✅ Done | Four-sheet workbook, three links by role, debt tie-out reads 0, no cycle. `cash_available` required and pre-interest (option 1) |
-| Sub-plan B — capex / depreciation schedule | ⬜ Open | After A |
+| Sub-plan B — capex / depreciation schedule | ✅ Done | PP&E rolls forward, method switchable from a cell via CHOOSE over both arms, `ppe`/`capex` roles, audit exercises the block |
 | Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |

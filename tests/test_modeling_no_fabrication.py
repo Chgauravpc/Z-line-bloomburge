@@ -20,11 +20,23 @@ from server.modeling import schema
 
 from tests.model_specs import SPECS
 
-# The single documented exception, and it is not financial data: the first forecast year of the
-# DCF's discount-period counter. Every later column is `=prior+1`, so this is the one seed. A
-# discount period is an index like a column heading, not a driver -- but it is allowed by VALUE
-# and by row label, so nothing else can hide behind the exemption.
-_COUNTER_SEED = {("dcf", "Discount period (years)", 1.0)}
+# The documented exceptions, and none of them is financial data -- every one is an INDEX: a
+# column counter or a selector, the spreadsheet equivalent of a column heading. Each is allowed
+# by model key, row LABEL and VALUE together, so nothing else can hide behind the exemption and
+# a block that started writing real figures onto one of these rows would still fail.
+#
+#   * the DCF's discount period, seeded at 1 with every later column `=prior+1`
+#   * the capex schedule's asset age, the same construction -- DDB needs to know which period of
+#     the life it is in, and SLN does not, which is the only reason the row exists
+#   * the capex schedule's method selector, which is 1 or 2 and picks between the two arms of a
+#     CHOOSE. Making it a cell rather than a branch taken in Python is the whole point: a
+#     workbook whose method was decided in the builder would ship a selector that does nothing.
+_COUNTER_SEED = {
+    ("dcf", "Discount period (years)", 1.0),
+    ("three_statement", "Period of the asset's life", 1.0),
+    ("three_statement", "Depreciation method (1=straight line 2=declining balance)", 1.0),
+    ("three_statement", "Depreciation method (1=straight line 2=declining balance)", 2.0),
+}
 
 
 def _numbers(obj):

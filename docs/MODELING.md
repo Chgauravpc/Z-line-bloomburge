@@ -813,6 +813,47 @@ The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
 to agree rather than asserted to.
 
+### The capex and depreciation schedule
+
+Give a `three_statement` a `capex` object — `{opening_ppe, additions, life, salvage, method}` — and
+it gains a fourth (or fifth) sheet rolling PP&E forward: opening, additions, gross base,
+depreciation, closing. Depreciation drives the row tagged `role="da"`, additions drive
+`role="capex"` in investing, and the closing balance drives `role="ppe"` on the balance sheet.
+Opt-in, like the debt schedule: no `capex`, no schedule, and the D&A row stays whatever the user
+wrote. A depreciation line nobody chose is exactly the thing this engine does not do.
+
+**The method is a cell, and that costs a `CHOOSE` over both arms.** An Excel formula cannot take
+its function name from a cell, so straight-line and declining-balance are both computed and the
+selector picks:
+
+```
+=CHOOSE($B$8, SLN(gross base, salvage, life), DDB(gross base, salvage, life, asset age))
+```
+
+Deciding the method in Python and emitting one function would produce a workbook that looks
+identical and ships a selector wired to nothing — the reader changes the cell, the model does not
+move, and there is nothing on the page to explain why. That is the same class of failure as a
+wrong figure, since the reader cannot tell. `DDB` needs to know which period of the life it is in
+and `SLN` does not, which is the only reason the asset-age row exists; it is a counter seeded at
+1 with `=prior+1` after it, the same construction as the DCF's discount period and exempted from
+the no-fabrication audit the same way — by model key, row label **and** value.
+
+**Nothing is defaulted, including salvage.** Zero is the usual answer and still has to be the
+user's answer: salvage and life set the depreciation charge, which sets EBIT, which sets tax. A
+defaulted life would fail the no-fabrication audit, correctly.
+
+**What it depreciates is stated on the sheet.** The charge is on the **gross** asset base —
+opening PP&E plus everything added since — not the written-down balance, and every addition is
+depreciated over the same life from the period it arrives. Per-asset vintages would need a life
+for each addition, which this block does not collect. That is a real limitation, so it is in a
+note row rather than in this file only.
+
+The `role="da"` sign hazard from §3l applies with more force here than to a supplied row: the
+add-back reads the row's orientation, so a generated charge arriving with the wrong sign would put
+EBITDA out by twice the depreciation while every figure on the page still looked reasonable. The
+link derives its sign from the section it lands in, and a test asserts the add-back comes out at
+`+85` whether the caller's cost block is positive or negative.
+
 ### Only the linked rows project, so the totals stop where the drivers do
 
 Two roles link, and a balance sheet has more rows than that. Everything else has no forecast
