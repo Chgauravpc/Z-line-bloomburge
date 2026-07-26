@@ -187,3 +187,27 @@ def test_the_sheet_states_what_it_depreciates():
     ws = openpyxl.load_workbook(io.BytesIO(data))["Capex Schedule"]
     text = " ".join(str(c.value) for c in ws["A"] if isinstance(c.value, str))
     assert "GROSS asset base" in text
+
+
+def test_an_unread_capex_schedule_is_reported():
+    """The schedule builds whether or not anything reads it.
+
+    A caller who supplies capex but forgets role='da' gets a correct capex sheet whose
+    depreciation reaches nothing -- a workbook that looks complete and is not. Each link is
+    reported separately, because tagging one and forgetting another is the likely mistake.
+    """
+    s = capex_spec()
+    for rows in s["sections"].values():
+        for row in rows:
+            if row.get("role") in ("da", "capex", "ppe"):
+                row.pop("role")
+    _data, summary = modeling.build(s)
+    blocks = {o["block"] for o in summary["omitted"]}
+    assert "capex schedule link to role='da'" in blocks
+    assert "capex schedule link to role='capex'" in blocks
+    assert "capex schedule link to role='ppe'" in blocks
+
+
+def test_a_fully_tagged_capex_model_reports_no_link_omissions():
+    _data, summary = modeling.build(capex_spec())
+    assert not [o for o in summary["omitted"] if o["block"].startswith("capex schedule link")]
