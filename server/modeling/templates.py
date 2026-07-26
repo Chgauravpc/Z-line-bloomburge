@@ -140,22 +140,38 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
         sections=bs_model.sections, derived=bs_model.derived,
         assumptions=bs_model.assumptions, supports_forecast=True, note=bs_model.note,
     )
-    write_statement(bs, linked, spec, linker=linker)
+    # ...but only the LINKED rows project. A row with no driver gets no forecast value, so a
+    # subtotal over it sums the driven rows and silently zeroes the rest, and the
+    # assets - liabilities - equity check -- the one thing this model type exists to prove --
+    # reads a large non-zero. That shipped: assets 0, liabilities 0, equity 625, check -625.
+    # The links themselves are right and stay; the totals stop at the last column that can
+    # carry an honest one, and omitted_blocks tells the user why.
+    totals_through = (None if schema.balance_sheet_forecastable(spec)
+                      else bs.first_forecast_col - 1)
+    write_statement(bs, linked, spec, linker=linker, totals_through=totals_through)
 
-    _tie_out(bs, cf_sheet)
+    _tie_out(bs, cf_sheet, totals_through=totals_through)
     _footer(bs)
     finish(wb)
     return wb
 
 
-def _tie_out(bs: Sheet, cf: Sheet) -> None:
-    """A visible proof that the sheets agree, rather than an assertion that they do."""
+def _tie_out(bs: Sheet, cf: Sheet, *, totals_through: int | None = None) -> None:
+    """A visible proof that the sheets agree, rather than an assertion that they do.
+
+    Bounded to the same columns as the balance sheet's own totals. The cash flow does not
+    project either, so in a forecast column this compared an empty cell against the cash
+    flow's empty cell and read 0 -- a check that cannot fail, which proves nothing while
+    reading exactly like a check that passed.
+    """
     cash_row = bs.rows.get("role:cash")
     if not cash_row:
         return
     bs.blank()
     r = bs.label_row("Check: balance-sheet cash - cash-flow ending cash (must be 0)")
     for c in bs.data_cols():
+        if totals_through is not None and c > totals_through:
+            continue
         end = cf.ref("ending_cash", c)
         if end:
             cell = bs.ws.cell(r, c, f"={col(c)}{cash_row}-'{cf.ws.title}'!{end}")
