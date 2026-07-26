@@ -404,7 +404,8 @@ def _build_model(session: Session, spec) -> str:
                         "url": f"/api/model/download/{token}"}
     log.info("built %s for %s (%d bytes)", summary["modelType"],
              summary["company"] or "?", len(data))
-    return str({
+    omitted = summary.get("omitted") or []
+    result = {
         "status": "workbook built and ready to download",
         "usedInputs": summary["lineItems"],
         "usedAssumptions": summary["assumptions"],
@@ -412,7 +413,17 @@ def _build_model(session: Session, spec) -> str:
         "forecastPeriods": summary["forecastPeriods"],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
                  "the model computes to."),
-    })
+    }
+    if omitted:
+        # The workbook is real but LESS than the user may have asked for, and nothing in the file
+        # says so. Left unreported this is the same failure as a wrong figure: the reader cannot
+        # tell. So it comes back as an instruction, not a footnote.
+        result["omittedBlocks"] = omitted
+        result["youMustTellTheUser"] = (
+            "The workbook is missing the blocks listed in omittedBlocks. Say so plainly in your "
+            "reply, name what each one needs, and offer to rebuild once the user supplies it. Do "
+            "NOT describe the model as complete.")
+    return str(result)
 
 
 _COMPS_DRIVERS = ("mktCap", "revenue", "operatingIncome", "da", "cash", "debt", "netIncome",
@@ -931,11 +942,31 @@ def chat(body: ChatBody):
 
     try:
         answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+        # A turn that produces neither text nor a workbook is a failure, not an answer, and it
+        # reached the user as a blank chat bubble. Measured against the live model it happened on
+        # roughly two first attempts in five, and a single retry cleared every one of them -- so
+        # retry once here rather than making the user resend and wonder what they did wrong. Only
+        # fires on the unambiguous nothing-at-all case, so it costs nothing on a normal turn.
+        if not (answer or "").strip() and not session.download:
+            log.info("model returned nothing and built nothing -- retrying once")
+            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
     except llm.LLMRateLimitError:
         return {"answer": "MODELING BUSY: rate limited upstream. Try again shortly."}
 
     if answer is None:
         return {"answer": "MODELING ERROR: the model call failed. Check server logs."}
+
+    # Empty is not the same as failed: the model can complete its tool calls and then return no
+    # text. `run_tools` reports that as "" and it used to pass straight through.
+    if not answer.strip():
+        if session.download:
+            # Describe the file, never its contents. The same rule the model works under: the
+            # figures live in the workbook, where they can be seen being computed.
+            answer = (f"Built {session.download['filename']}. Every derived cell is a live "
+                      f"formula, so open it to see the figures and the working behind them.")
+        else:
+            answer = ("MODELING ERROR: the model returned nothing, twice. Try again, or restate "
+                      "what you want built and the figures you have.")
 
     out: dict = {"answer": answer}
     if session.download:

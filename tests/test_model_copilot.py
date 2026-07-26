@@ -452,3 +452,83 @@ def test_the_prompt_records_why_segments_are_not_auto_sourced():
     p = model_copilot.SYSTEM_PROMPT
     assert "segment reader is unreliable" in p
     assert "Corporate And Eliminations" in p
+
+
+# --- a turn must never reach the user blank --------------------------------------------------
+#
+# run_tools reports "the model produced no text" as "" and the router only guarded against None,
+# so an empty string passed straight through as an empty chat bubble. Measured against the live
+# model this happened on roughly two first attempts in five.
+
+def _chat(client, monkeypatch, answers, key="k"):
+    """Drive one turn with a scripted sequence of run_tools return values."""
+    calls = []
+
+    def fake(messages, tools, fns, **kw):
+        calls.append(1)
+        return answers[min(len(calls) - 1, len(answers) - 1)]
+
+    monkeypatch.setattr(model_copilot.llm, "run_tools", fake)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "build me something", "history": []})
+    return r, calls
+
+
+def test_an_empty_answer_with_no_workbook_is_retried_once(client, monkeypatch):
+    r, calls = _chat(client, monkeypatch, ["", "here is your model"])
+    assert len(calls) == 2, "the nothing-at-all case must be retried"
+    assert r.json()["answer"] == "here is your model"
+
+
+def test_a_normal_answer_is_not_retried(client, monkeypatch):
+    _r, calls = _chat(client, monkeypatch, ["all done"])
+    assert len(calls) == 1, "a retry on a good turn would double latency and token spend"
+
+
+def test_two_empty_answers_report_the_failure_rather_than_a_blank(client, monkeypatch):
+    r, calls = _chat(client, monkeypatch, ["", ""])
+    assert len(calls) == 2
+    answer = r.json()["answer"]
+    assert answer.strip(), "a blank chat bubble is not an answer"
+    assert "returned nothing" in answer
+
+
+def test_whitespace_only_counts_as_empty(client, monkeypatch):
+    r, _calls = _chat(client, monkeypatch, ["   \n  ", "  "])
+    assert "returned nothing" in r.json()["answer"]
+
+
+def test_an_empty_answer_that_built_a_workbook_describes_the_file(client, monkeypatch):
+    """The model can finish its tool calls and then say nothing. There IS something to report,
+    and it is not the figures -- those live in the workbook where they can be seen computed."""
+    built = {"token": "abc", "filename": "demo-dcf.xlsx", "url": "/api/model/download/abc"}
+
+    def fake(messages, tools, fns, **kw):
+        # Reach into the session the router passed to the tools and record a download, the way a
+        # real build_model call does.
+        fake.session.download = built
+        return ""
+
+    real_tools = model_copilot._tools
+
+    def spy(session):
+        fake.session = session
+        return real_tools(session)
+
+    monkeypatch.setattr(model_copilot, "_tools", spy)
+    monkeypatch.setattr(model_copilot.llm, "run_tools", fake)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "build a dcf", "history": []})
+    d = r.json()
+    assert d["download"]["filename"] == "demo-dcf.xlsx"
+    assert "demo-dcf.xlsx" in d["answer"]
+    assert "live formula" in d["answer"]
+
+
+def test_a_failed_call_is_still_distinguished_from_an_empty_one(client, monkeypatch):
+    """None means the call failed; "" means the model said nothing. Different causes, and the
+    user is told which."""
+    monkeypatch.setattr(model_copilot.llm, "run_tools", lambda *a, **k: None)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "x", "history": []})
+    assert "model call failed" in r.json()["answer"]

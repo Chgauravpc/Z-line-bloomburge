@@ -32,6 +32,58 @@ def build(spec: dict) -> tuple[bytes, dict]:
     return buf.getvalue(), _summary(model, spec)
 
 
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def omitted_blocks(model, spec: dict) -> list[dict]:
+    """Optional parts of a model that were NOT built, and what each needed.
+
+    Validation covers what a model cannot be built without. This covers the other half: blocks
+    that are legitimately optional, so a spec missing their drivers builds happily and quietly
+    lacks them. Measured against the live agent that is the dominant failure -- asked for a
+    merger with write-ups and a combined balance sheet, it produced a workbook without either
+    on four runs in five, and nothing in the file or the reply said so.
+
+    A workbook that is silently less than what was asked for is the same failure as a wrong
+    figure: the reader cannot tell. So the omission is reported, the copilot is told to pass it
+    on, and the user can supply the driver or knowingly do without.
+    """
+    out: list[dict] = []
+    assumptions = spec.get("assumptions") or {}
+
+    def miss(block: str, needs: str, why: str) -> None:
+        out.append({"block": block, "needs": needs, "consequence": why})
+
+    if model.key == "merger":
+        target = spec.get("target") or {}
+        acquirer = spec.get("acquirer") or {}
+        has_ppa = _num(target.get("book_equity"))
+        if not has_ppa:
+            miss("purchase price allocation", "target.book_equity",
+                 "no goodwill, and the accretion is stated BEFORE purchase accounting")
+        elif not (_num(assumptions.get("intangibles"))
+                  and _num(assumptions.get("intangible_life"))):
+            miss("amortisation of acquired intangibles",
+                 "assumptions.intangibles and assumptions.intangible_life",
+                 "the accretion is OVERSTATED, because a real charge is missing")
+        if not (has_ppa and all(_num(p.get(k)) for p in (acquirer, target)
+                                for k in ("assets", "liabilities"))):
+            miss("pro-forma combined balance sheet",
+                 "target.book_equity plus assets and liabilities on BOTH parties",
+                 "no combined balance sheet, so nothing proves the funding and the "
+                 "allocation describe the same transaction")
+
+    if model.key in ("income_statement", "three_statement"):
+        rows = (spec.get("sections") or {}).get("operating_expenses") or []
+        rows += (spec.get("sections") or {}).get("cost_of_revenue") or []
+        if not any((r or {}).get("role") == "da" for r in rows):
+            miss("EBITDA reconciliation", "role='da' on the depreciation and amortisation line",
+                 "no EBITDA row, because an EBITDA that silently equalled EBIT would be wrong")
+
+    return out
+
+
 def _summary(model, spec: dict) -> dict:
     """Exactly which inputs and assumptions went in, so the reply can list them and the user
     can check that nothing was invented."""
@@ -40,7 +92,10 @@ def _summary(model, spec: dict) -> dict:
             "modelType": "comps", "title": model.title,
             "company": spec.get("company") or "",
             "target": (spec.get("target") or {}).get("ticker"),
-            "peers": [p.get("ticker") for p in spec.get("peers") or []]
+            "peers": [p.get("ticker") for p in spec.get("peers") or []],
+            # Always present, even where nothing is optional, so a consumer can read the field
+            # unconditionally rather than remembering which model types carry it.
+            "omitted": omitted_blocks(model, spec),
         }
     sections = spec.get("sections") or {}
     negative = [k for k, v in schema.orientations(model, spec).items()
@@ -60,6 +115,7 @@ def _summary(model, spec: dict) -> dict:
             for key, rows in sections.items() if rows
         },
         "assumptions": dict(spec.get("assumptions") or {}),
+        "omitted": omitted_blocks(model, spec),
     }
 
 

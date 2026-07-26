@@ -11,7 +11,8 @@ failure points at the engine rather than at elaborate fixture data.
 P = ["FY2024"]
 SPECS = {
  "income_statement": dict(periods=P, sections={"revenue":[{"label":"Rev","values":[100]}],
-        "operating_expenses":[{"label":"SGA","values":[40]}]},
+        "operating_expenses":[{"label":"SGA","values":[40]},
+                              {"label":"D&A","values":[10],"role":"da"}]},
         assumptions={"tax_rate":0.25}),
  "balance_sheet": dict(periods=P, sections={"assets":[{"label":"Cash","values":[100],"role":"cash"}],
         "liabilities":[{"label":"AP","values":[30]}],"equity":[{"label":"CS","values":[70]}]}),
@@ -19,7 +20,8 @@ SPECS = {
         "investing":[{"label":"Capex","values":[5]}],"financing":[{"label":"Debt","values":[2]}]},
         assumptions={"opening_cash":50}),
  "three_statement": dict(periods=P, sections={"revenue":[{"label":"Rev","values":[100]}],
-        "operating_expenses":[{"label":"SGA","values":[40]}],
+        "operating_expenses":[{"label":"SGA","values":[40]},
+                              {"label":"D&A","values":[10],"role":"da"}],
         "assets":[{"label":"Cash","values":[100],"role":"cash"}],
         "liabilities":[{"label":"AP","values":[30]}],
         "equity":[{"label":"RE","values":[70],"role":"retained_earnings"}],
