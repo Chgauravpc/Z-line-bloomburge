@@ -551,7 +551,14 @@ RATIO_DRIVERS = (
 
 # What a tranche record may carry. `amortisation` is the fraction of the ORIGINAL principal repaid
 # each period (a term loan's 1%/yr), not a fraction of the current balance.
-TRANCHE_FIELDS = ("label", "opening", "rate", "amortisation", "priority", "sweepable")
+#
+# `commitment` turns a tranche into a REVOLVER. Without it the schedule could only ever repay: a
+# facility entered with an opening of 0 stayed 0 forever, and one entered drawn amortised away and
+# never redrew. That is a repayment table, not a debt schedule, and revolver availability is the
+# first thing a credit committee looks for. `commitment_fee` is the undrawn fee, typically 37.5 to
+# 50bps, which was not representable at all.
+TRANCHE_FIELDS = ("label", "opening", "rate", "amortisation", "priority", "sweepable",
+                  "commitment", "commitment_fee")
 
 
 def get(model_type: str) -> ModelType | None:
@@ -942,12 +949,22 @@ def _validate_tranches(spec: dict) -> list[str]:
                 problems.append(f"'{key}' for tranche '{label or i}' -- {what}")
             elif v < 0:
                 problems.append(f"'{key}' for tranche '{label or i}' cannot be negative")
-        for key in ("amortisation", "rate"):
+        for key in ("amortisation", "rate", "commitment_fee"):
             v = t.get(key)
             if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 1:
                 problems.append(
                     f"'{key}' for tranche '{label or i}' looks like a percentage ({v}) -- "
                     f"send a fraction, so 7.5% is 0.075")
+        # A revolver cannot open drawn beyond its own commitment, and a commitment below the
+        # opening balance is a data error rather than a modelling choice.
+        commitment, opening = t.get("commitment"), t.get("opening")
+        if isinstance(commitment, (int, float)) and not isinstance(commitment, bool):
+            if commitment < 0:
+                problems.append(f"'commitment' for tranche '{label or i}' cannot be negative")
+            elif isinstance(opening, (int, float)) and opening > commitment:
+                problems.append(
+                    f"a commitment for '{label or i}' at least as large as its opening balance "
+                    f"-- it opens drawn at {opening} against a commitment of {commitment}")
     sweep = (spec.get("assumptions") or {}).get("sweep_pct")
     if isinstance(sweep, (int, float)) and not isinstance(sweep, bool) and sweep > 1:
         problems.append(f"assumption 'sweep_pct' looks like a percentage ({sweep}) -- "

@@ -329,3 +329,94 @@ def test_cash_and_debt_together_account_for_the_period():
         expected = (_at(ev, L_OPEN, c) + generated - _at(ev, "Total interest", c)
                     - _at(ev, "Total debt repaid (amortisation and sweep)", c))
         assert _at(ev, L_CLOSE, c) == pytest.approx(expected)
+
+
+# --- a revolver is a facility, not a term loan ------------------------------------------------
+#
+# Without a commitment the schedule could only ever repay: a facility entered at zero stayed zero
+# forever, and one entered drawn amortised away and never redrew. Mandatory amortisation was paid
+# out of cash that might not exist, and a year of negative cash generation simply ran a negative
+# balance with nothing flagging it. Revolver availability is the first thing a credit committee
+# looks for, and none of it was representable.
+
+BURN = {
+    "model_type": "debt_schedule", "company": "Cyclical Co", "units": "USD millions",
+    "periods": ["FY2025", "FY2026", "FY2027", "FY2028"],
+    "sections": {"cash_available": [
+        {"label": "Cash from operations", "values": [-60.0, -40.0, 120.0, 200.0]}]},
+    "tranches": [
+        {"label": "Revolver", "opening": 0.0, "rate": 0.07, "commitment": 250.0,
+         "commitment_fee": 0.005, "priority": 1},
+        {"label": "Term Loan B", "opening": 400.0, "rate": 0.08, "amortisation": 0.01,
+         "priority": 2}],
+    "assumptions": {"minimum_cash": 20.0, "sweep_pct": 1.0},
+}
+
+
+def burn_sheet(**over):
+    import copy
+    s = copy.deepcopy(BURN)
+    for k, v in over.items():
+        s[k] = v
+    return evaluator(modeling.build(s)[0])
+
+
+def series(ev, label, cols="BCDE"):
+    r = ev.row_for(label)
+    return [ev.value(f"{c}{r}") for c in cols]
+
+
+def test_the_revolver_draws_to_fund_a_cash_burn():
+    """The whole point. A facility opened at zero used to stay at zero however short the
+    company was."""
+    drawn = series(burn_sheet(), "Total revolver drawn")
+    assert drawn[0] > 0 and drawn[1] > 0, "it must fund the two loss years"
+    assert drawn[2] == pytest.approx(0.0) and drawn[3] == pytest.approx(0.0)
+
+
+def test_cash_never_goes_below_the_minimum_while_the_facility_has_room():
+    ev = burn_sheet()
+    for v in series(ev, "Cash balance, closing"):
+        assert v == pytest.approx(20.0)
+
+
+def test_the_revolver_is_repaid_once_the_business_generates_cash():
+    """It has to come back DOWN too, or it is just a differently-shaped term loan."""
+    undrawn = series(burn_sheet(), "  Undrawn and available")
+    assert undrawn[1] < undrawn[0], "drawn further in the second loss year"
+    assert undrawn[3] == pytest.approx(250.0), "fully repaid by the end"
+
+
+def test_the_undrawn_commitment_fee_is_charged_on_what_is_undrawn():
+    """Typically 37.5-50bps on the unfunded portion, and it was not representable at all."""
+    fees = series(burn_sheet(), "Total commitment fees")
+    assert fees[0] == pytest.approx(250.0 * 0.005), "a fully undrawn 250 facility at 50bps"
+    assert fees[1] < fees[0], "less undrawn once it has been drawn on"
+
+
+def test_a_facility_too_small_for_the_burn_flags_a_liquidity_gap():
+    """The single most important thing a debt schedule can say -- the period the company runs
+    out of money. It used to appear only as a quietly negative cash balance."""
+    small = [dict(BURN["tranches"][0], commitment=50.0), BURN["tranches"][1]]
+    ev = burn_sheet(tranches=small)
+    gap = series(ev, "Check: liquidity gap the revolver could not cover (must be 0)")
+    assert gap[0] > 0, "the shortfall exceeds the commitment in the first year"
+    assert series(ev, "Total revolver drawn")[0] == pytest.approx(50.0), "capped at the facility"
+
+
+def test_a_healthy_schedule_reports_no_gap():
+    gap = series(burn_sheet(), "Check: liquidity gap the revolver could not cover (must be 0)")
+    assert all(v == pytest.approx(0.0) for v in gap)
+
+
+def test_a_revolver_has_no_scheduled_amortisation():
+    """It is repaid by the sweep and redrawn as needed; amortising it would be a term loan."""
+    ev = burn_sheet()
+    assert series(ev, "Total mandatory amortisation")[0] == pytest.approx(400.0 * 0.01)
+
+
+def test_a_commitment_below_the_opening_balance_is_refused():
+    bad = [dict(BURN["tranches"][0], opening=300.0, commitment=250.0), BURN["tranches"][1]]
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(dict(BURN, tranches=bad))
+    assert any("opening balance" in p for p in exc.value.problems)

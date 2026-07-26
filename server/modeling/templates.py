@@ -914,21 +914,48 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # The rate and amortisation share are input CELLS, not numbers baked into the interest
         # formula. A rate embedded in `=B12*0.075` cannot be changed by the person reviewing the
         # model, which defeats the point of shipping a live workbook.
-        for key, text in (("rate", "  Interest rate"),
-                          ("amort_pct", "  Mandatory amortisation (% of original)"),
-                          ("opening", "  Opening balance"),
-                          ("interest", "  Interest on the opening balance"),
-                          ("mandatory", "  Mandatory amortisation"),
-                          ("sweep", "  Cash sweep"),
-                          ("closing", "  Closing balance")):
+        revolver = _is_num(t.get("commitment"))
+        spec_rows = [("rate", "  Interest rate"),
+                     ("amort_pct", "  Mandatory amortisation (% of original)")]
+        if revolver:
+            spec_rows.append(("commitment", "  Commitment"))
+            if _is_num(t.get("commitment_fee")):
+                spec_rows.append(("fee_pct", "  Undrawn commitment fee"))
+        spec_rows += [("opening", "  Opening balance"),
+                      ("interest", "  Interest on the opening balance")]
+        if revolver:
+            # A revolver that can only repay is a term loan. Without a draw row a facility opened
+            # at zero stayed at zero forever and a company with negative cash generation simply
+            # ran a negative balance with nothing flagging it.
+            spec_rows.append(("draw", "  Drawdown"))
+            if _is_num(t.get("commitment_fee")):
+                spec_rows.append(("fee", "  Undrawn commitment fee charged"))
+        spec_rows += [("mandatory", "  Mandatory amortisation"),
+                      ("sweep", "  Cash sweep"),
+                      ("closing", "  Closing balance")]
+        if revolver:
+            spec_rows.append(("undrawn", "  Undrawn and available"))
+        for key, text in spec_rows:
             rows[key] = sheet.label_row(text, TOTAL_FONT if key == "closing" else None)
+        rows["_revolver"] = revolver
         blocks.append((t, rows))
         sheet.blank()
 
     ws.cell(sheet.cursor, LABEL_COL, "CASH SWEEP WATERFALL").font = SECTION_FONT
     sheet.cursor += 1
+    revolvers = [(t, rows) for t, rows in blocks if rows["_revolver"]]
     r_interest = sheet.label_row("Total interest", TOTAL_FONT)
+    r_fees = sheet.label_row("Total commitment fees", TOTAL_FONT) if any(
+        _is_num(t.get("commitment_fee")) for t, _ in revolvers) else None
     r_mandatory = sheet.label_row("Total mandatory amortisation", TOTAL_FONT)
+    r_shortfall = r_draw = None
+    if revolvers:
+        # The two rows that make a revolver a facility. A shortfall is what the business cannot
+        # fund from operations and its own cash; the draw is what the revolver actually covers,
+        # capped at what is still available. Anything left over after that is a genuine liquidity
+        # gap, and it gets its own flag rather than being left as a quietly negative balance.
+        r_shortfall = sheet.label_row("Cash shortfall before drawing")
+        r_draw = sheet.label_row("Total revolver drawn", TOTAL_FONT)
     r_pool = sheet.label_row("Cash available to sweep (after interest, amortisation and minimum "
                              "cash)")
     pool_rows = [sheet.label_row(f"  Remaining after {t.get('label')}") for t, _ in blocks]
@@ -945,6 +972,8 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
     r_cash_open = sheet.label_row("Cash balance, opening")
     r_cash_close = sheet.label_row("Cash balance, closing", TOTAL_FONT)
     r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
+    r_gap = sheet.label_row(
+        "Check: liquidity gap the revolver could not cover (must be 0)") if revolvers else None
 
     # --- pass two: write the terms, then the formulas -------------------------------------
     b = col(FIRST_DATA_COL)
@@ -952,6 +981,9 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         ws.cell(rows["rate"], FIRST_DATA_COL, t.get("rate")).number_format = FMT["pct"]
         ws.cell(rows["amort_pct"], FIRST_DATA_COL,
                 t.get("amortisation") or 0.0).number_format = FMT["pct"]
+        if "fee_pct" in rows:
+            ws.cell(rows["fee_pct"], FIRST_DATA_COL,
+                    t.get("commitment_fee")).number_format = FMT["pct"]
 
     for ci, c in enumerate(cols):
         cl = col(c)
@@ -981,13 +1013,23 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             else:
                 _put(sheet, rows["opening"], c, f"={prev}{rows['closing']}")
             _put(sheet, rows["interest"], c, f"={cl}{rows['opening']}*{rate_ref}")
+            if rows["_revolver"] and "fee" in rows:
+                # Charged on the UNDRAWN portion of the commitment, which is what the lender is
+                # actually being paid to keep available.
+                _put(sheet, rows["fee"], c,
+                     f"=({cl}{rows['commitment']}-{cl}{rows['opening']})*${b}${rows['fee_pct']}")
             # Capped at what is actually outstanding, so a facility the sweep already repaid does
-            # not keep amortising into a negative balance.
+            # not keep amortising into a negative balance. A revolver has no scheduled
+            # amortisation -- it is repaid by the sweep and redrawn as needed.
             _put(sheet, rows["mandatory"], c,
-                 f"=MIN({cl}{rows['opening']},{orig_ref}*{amort_ref})")
+                 "=0" if rows["_revolver"]
+                 else f"=MIN({cl}{rows['opening']},{orig_ref}*{amort_ref})")
 
         _put(sheet, r_interest, c,
              "=" + "+".join(f"{cl}{rows['interest']}" for _t, rows in blocks))
+        if r_fees:
+            _put(sheet, r_fees, c,
+                 "=" + "+".join(f"{cl}{rows['fee']}" for _t, rows in blocks if "fee" in rows))
         _put(sheet, r_mandatory, c,
              "=" + "+".join(f"{cl}{rows['mandatory']}" for _t, rows in blocks))
         # Minimum cash is funded once at close and then CARRIED, so the opening balance is the
@@ -996,12 +1038,43 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             _put(sheet, r_cash_open, c, f"={a('minimum_cash')}")
         else:
             _put(sheet, r_cash_open, c, f"={prev}{r_cash_close}")
-        # Cash left for the sweep: the balance in hand plus what debt service did not consume,
-        # less the cash the business must keep, times the share the agreement actually sweeps.
-        # Floored at zero -- a shortfall does not become a negative repayment.
+        # Cash on hand once the period's operations and debt service are done, before any
+        # revolver movement. Everything below keys off this one expression, and each step reads
+        # only cells already written -- so a facility that draws when cash is short and repays
+        # when it is not stays a one-pass chain rather than a circularity.
+        fee_term = f"-{cl}{r_fees}" if r_fees else ""
+        after_service = (f"{cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+                         f"-{cl}{r_mandatory}")
+
+        if r_shortfall:
+            # What the business cannot fund from operations and its own cash, having kept the
+            # minimum balance. Mandatory amortisation used to be paid out of cash that might not
+            # exist -- a company with negative cash generation still paid its 1% in the model.
+            _put(sheet, r_shortfall, c,
+                 f"=MAX(0,{a('minimum_cash')}-({after_service}))")
+            # Allocate the shortfall across the facilities in priority order, carrying the
+            # unmet remainder forward -- the same shape as the sweep waterfall below, and for
+            # the same reason: each step must reference only cells already written.
+            drawn, still_needed = [], f"{cl}{r_shortfall}"
+            for t, rows in blocks:
+                if not rows["_revolver"]:
+                    continue
+                ws.cell(rows["commitment"], c, t.get("commitment")).number_format = MONEY
+                # Capped by what is still available on the facility, so a draw can never exceed
+                # the commitment. Anything the revolvers cannot cover is a real liquidity gap,
+                # flagged below rather than left as a quietly negative cash balance.
+                _put(sheet, rows["draw"], c,
+                     f"=MIN({still_needed},{cl}{rows['commitment']}-{cl}{rows['opening']})")
+                drawn.append(f"{cl}{rows['draw']}")
+                still_needed = f"({still_needed}-{cl}{rows['draw']})"
+            _put(sheet, r_draw, c, ("=" + "+".join(drawn)) if drawn else "=0")
+
+        draw_term = f"+{cl}{r_draw}" if r_draw else ""
+        # Floored at zero -- a shortfall does not become a negative repayment. A period that had
+        # to draw has nothing to sweep, which falls out of the arithmetic rather than needing a
+        # rule of its own.
         _put(sheet, r_pool, c,
-             f"=MAX(0,({cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}"
-             f"-{a('minimum_cash')})*{a('sweep_pct')})")
+             f"=MAX(0,({after_service}{draw_term}-{a('minimum_cash')})*{a('sweep_pct')})")
 
         prior_pool = f"{cl}{r_pool}"
         for (t, rows), pool_row in zip(blocks, pool_rows):
@@ -1018,8 +1091,13 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             prior_pool = f"{cl}{pool_row}"
 
         for _t, rows in blocks:
+            drew = f"+{cl}{rows['draw']}" if rows["_revolver"] else ""
             _put(sheet, rows["closing"], c,
-                 f"={cl}{rows['opening']}-{cl}{rows['mandatory']}-{cl}{rows['sweep']}")
+                 f"={cl}{rows['opening']}{drew}-{cl}{rows['mandatory']}-{cl}{rows['sweep']}")
+            if rows["_revolver"]:
+                # The figure a credit committee looks for first.
+                _put(sheet, rows["undrawn"], c,
+                     f"={cl}{rows['commitment']}-{cl}{rows['closing']}")
 
         _put(sheet, r_swept, c,
              f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
@@ -1029,13 +1107,20 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
         # period, which is what makes it a balance rather than a residual.
         _put(sheet, r_cash_close, c,
-             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
+             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+             f"{draw_term}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c,
              "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
+        if r_gap:
+            # A shortfall the facilities could not cover. Non-zero here means the company runs
+            # out of money in that period, which is the single most important thing a debt
+            # schedule can tell you and used to appear only as a negative cash balance.
+            _put(sheet, r_gap, c, f"={cl}{r_shortfall}-{cl}{r_draw}")
 
     return {"interest": r_interest, "mandatory": r_mandatory, "pool": r_pool, "swept": r_swept,
             "closing": r_close, "cash_open": r_cash_open, "cash_close": r_cash_close,
+            "draw": r_draw, "fees": r_fees, "gap": r_gap,
             # `after_service` now names the closing cash BALANCE, which is what every caller
             # actually wanted -- the exit bridge in particular, which was crediting a single
             # period's residual as though it were the cash on the balance sheet at exit.
