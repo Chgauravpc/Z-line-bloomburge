@@ -2237,30 +2237,55 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
     # someone has to audit is the problem the DCF's bridge rows already avoid.
     r_open = sheet.label_row("Cash at the start of the week")
     r_net = sheet.label_row("Net cash flow")
+    r_before = sheet.label_row("Cash before any revolver movement") if has_rev else None
+    r_short = sheet.label_row("Shortfall to cover (0 if none)") if has_min else None
+    # A revolver you can only subtract from is not a facility. The sheet reported "revolver still
+    # available" while the closing balance went NEGATIVE -- showing a company operating on an
+    # overdraft it had never drawn, with no debt balance and no interest on it.
+    r_draw = sheet.label_row("Revolver drawn this week") if (has_min and has_rev) else None
+    r_repay = sheet.label_row("Revolver repaid this week") if (has_min and has_rev) else None
+    r_bal = sheet.label_row("Revolver balance", TOTAL_FONT) if (has_min and has_rev) else None
     r_close = sheet.label_row("Closing cash", TOTAL_FONT)
     r_head = sheet.label_row("Headroom over the minimum balance") if has_min else None
-    r_short = sheet.label_row("Shortfall to cover (0 if none)") if has_min else None
-    r_rev = sheet.label_row("Revolver still available after covering it") if (
-        has_min and has_rev) else None
+    r_rev = sheet.label_row("Revolver still available") if (has_min and has_rev) else None
 
     for i, c in enumerate(cols):
         cl = col(c)
+        prev_c = col(c - 1)
         if i == 0:
             _put(sheet, r_open, c, f"={a('opening_cash')}")
         else:
-            _put(sheet, r_open, c, f"={col(c - 1)}{r_close}")
+            _put(sheet, r_open, c, f"={prev_c}{r_close}")
         # The disbursements section is a deduction, so write_statement has already oriented its
         # subtotal; subtracting it here would double-count the sign it detected.
         net = f"={cl}{receipts}" + (f"-{cl}{disb}" if disb else "")
         _put(sheet, r_net, c, net)
-        _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
-        if r_head:
-            _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
-            # Floored at zero so a comfortable week reports no shortfall rather than a negative one,
-            # which would read as spare cash of the wrong sign.
-            _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
-            if r_rev:
-                _put(sheet, r_rev, c, f"={a('revolver_capacity')}-{cl}{r_short}")
+
+        if not r_draw:
+            _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
+            if r_head:
+                _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
+                # Floored at zero so a comfortable week reports no shortfall rather than a
+                # negative one, which would read as spare cash of the wrong sign.
+                _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
+            continue
+
+        # With a facility the week runs: cash before any revolver movement, draw what the
+        # minimum balance requires, repay what the surplus allows, then close. Each line reads
+        # only cells already written, so the roll stays a one-pass chain.
+        _put(sheet, r_before, c, f"={cl}{r_open}+{cl}{r_net}")
+        _put(sheet, r_short, c, f"=MAX(0,{a('minimum_cash')}-{cl}{r_before})")
+        prev_bal = f"{prev_c}{r_bal}" if i else "0"
+        # Capped by what is left on the facility -- a draw cannot exceed the commitment.
+        _put(sheet, r_draw, c,
+             f"=MIN({cl}{r_short},{a('revolver_capacity')}-{prev_bal})")
+        # Repay from cash above the minimum, but never more than is outstanding.
+        _put(sheet, r_repay, c,
+             f"=MIN(MAX(0,{cl}{r_before}-{a('minimum_cash')}),{prev_bal})")
+        _put(sheet, r_bal, c, f"={prev_bal}+{cl}{r_draw}-{cl}{r_repay}")
+        _put(sheet, r_close, c, f"={cl}{r_before}+{cl}{r_draw}-{cl}{r_repay}")
+        _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
+        _put(sheet, r_rev, c, f"={a('revolver_capacity')}-{cl}{r_bal}")
 
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "THE LOW POINT").font = SECTION_FONT
@@ -2273,6 +2298,15 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
             f"=MAX({first_c}{r_short}:{last_c}{r_short})", bold=True)
         _kv(sheet, "Weeks below the minimum balance",
             f"=COUNTIF({first_c}{r_short}:{last_c}{r_short},\">0\")", fmt=FMT["num"])
+    if r_bal:
+        # With a facility in the model the low point stops being the headline -- the company does
+        # not run out, it borrows -- so the peak DRAW becomes the number that matters. It is the
+        # figure a treasurer takes to a lender, and the week it happens is when they need it.
+        _kv(sheet, "Peak revolver drawn", f"=MAX({first_c}{r_bal}:{last_c}{r_bal})", bold=True)
+        _kv(sheet, "Weeks with the revolver drawn",
+            f"=COUNTIF({first_c}{r_bal}:{last_c}{r_bal},\">0\")", fmt=FMT["num"])
+        _kv(sheet, "Check: revolver capacity left at the peak (must be 0 or more)",
+            f"={a('revolver_capacity')}-MAX({first_c}{r_bal}:{last_c}{r_bal})")
 
     _footer(sheet)
     finish(wb)
