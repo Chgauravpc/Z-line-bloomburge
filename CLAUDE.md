@@ -485,7 +485,7 @@ Do not reopen these without new information — each has a written argument behi
 | P0-b interest decision written into `MODELING.md` | ✅ Done | `MODELING.md` §3b — the chain drawn edge by edge, plus the two cycle traps and the pre-interest trap |
 | P0-c interest-vs-tranches conflict rule | ⬜ Open | Recommend refusing the spec. Do it with A |
 | P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. 1005 tests |
-| C item 3 — three contradictory tool descriptions | ⬜ Open | Live prompt bug; independent of everything else |
+| C item 3 — three contradictory tool descriptions | ✅ Done | All three rewritten; `TOOL_IMPLS` added so the roster is checkable past `_tools`' lambdas, with pins that fail on each old text |
 | Sub-plan A — debt link into `three_statement` | ⬜ Open | Keystone. P0-b and P0-e are done, so it is unblocked apart from P0-a |
 | Sub-plan B — capex / depreciation schedule | ⬜ Open | After A |
 | Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |
