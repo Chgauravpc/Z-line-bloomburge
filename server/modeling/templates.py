@@ -253,9 +253,22 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     sheet.ws.cell(sheet.cursor, LABEL_COL, "DISCOUNTING").font = SECTION_FONT
     sheet.cursor += 1
+    # Cash flows arrive THROUGH the year, not on 31 December. Discounting them all at a full year
+    # understated the explicit period by (1+WACC)^0.5 - 1 -- about 4.4% at a 9% WACC, 5.4% at 11%
+    # -- in the same direction every time. A client running the same model in their own sheet gets
+    # 4-5% more and concludes the analyst does not know the convention.
+    #
+    # Mid-year is the default because it is the convention; year-end is available for a caller
+    # whose cash flows genuinely arrive at the period end, and either way the sheet says which.
+    mid_year = (spec.get("assumptions") or {}).get("mid_year_convention")
+    mid_year = True if mid_year is None else bool(mid_year)
+    offset = "-0.5" if mid_year else ""
     r_year = sheet.label_row("Discount period (years)")
+    r_disc = sheet.label_row("Discounting convention")
     r_df = sheet.label_row("Discount factor")
     r_pv = sheet.label_row("PV of free cash flow")
+    sheet.ws.cell(r_disc, FIRST_DATA_COL,
+                  "mid-year" if mid_year else "year-end").font = SUB_FONT
     for i in range(len(forecast)):
         c = fc0 + i
         cl = col(c)
@@ -264,7 +277,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
         # a single 1 rather than a hand-typed sequence a reader has to check.
         year = 1 if i == 0 else f"={col(c - 1)}{r_year}+1"
         sheet.ws.cell(r_year, c, year).number_format = "0"
-        _put(sheet, r_df, c, f"=1/(1+{wacc})^{cl}{r_year}", "0.0000")
+        _put(sheet, r_df, c, f"=1/(1+{wacc})^({cl}{r_year}{offset})", "0.0000")
         _put(sheet, r_pv, c, f"={cl}{rows['dcf_fcf']}*{cl}{r_df}")
 
     sheet.blank()
@@ -281,10 +294,33 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
                    f"=SUM({col(fc0)}{r_pv}:{col(fcn)}{r_pv})")
     r_tv = None
     r_tv_exit = None
+    r_norm = None
     if has_gordon:
+        # NORMALISE THE TERMINAL YEAR before capitalising it. Year N's working-capital investment
+        # is sized to the FORECAST growth rate, so feeding that cash flow straight into a
+        # perpetuity growing at a different rate carries the forecast's drag forever. On a model
+        # growing 8% and a perpetuity at 2.5% that understates the terminal value materially, and
+        # nothing on the sheet showed why.
+        last = col(fcn)
+        # The replacement drag is measured the same way the forecast measures it -- as the
+        # increment on the PRIOR year's revenue -- so g/(1+g), not g. Written the other way the
+        # adjustment stays non-zero even when the forecast and perpetuity growth rates are
+        # identical, which is the tell that the base is off by a year.
+        r_norm = _kv(
+            sheet, "Normalised terminal FCF (working capital at the perpetuity growth rate)",
+            f"={last}{rows['dcf_fcf']}-{last}{rows['dcf_nwc']}"
+            f"-{last}{rows['dcf_revenue']}*({a('terminal_growth')}/(1+{a('terminal_growth')}))"
+            f"*{a('nwc_pct_revenue')}")
         r_tv = _kv(sheet, "Terminal value (Gordon growth)",
-                   f"={col(fcn)}{rows['dcf_fcf']}*(1+{a('terminal_growth')})"
+                   f"={vc}{r_norm}*(1+{a('terminal_growth')})"
                    f"/({wacc}-{a('terminal_growth')})")
+        # In a steady state a business reinvests to hold its asset base, so capex converges on
+        # D&A. A terminal year with capex well above D&A is assuming the company under-earns its
+        # depreciation forever while still growing -- internally impossible, and invisible until
+        # the ratio is on the page.
+        _kv(sheet, "Check: terminal capex / D&A (steady state is near 1.0x)",
+            _guarded(f"-{last}{rows['dcf_capex']}/{last}{rows['dcf_da']}",
+                     f"{last}{rows['dcf_da']}"), fmt=FMT["x"])
     if has_exit:
         r_tv_exit = _kv(sheet, "Terminal value (exit multiple x terminal EBITDA)",
                         f"=({col(fcn)}{rows['dcf_ebit']}+{col(fcn)}{rows['dcf_da']})"
@@ -293,6 +329,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     # multiple sits beside it as a cross-check, rather than the two being averaged into a
     # number neither method produced.
     tv_row = r_tv if r_tv else r_tv_exit
+    _ = tv_row
     r_pv_tv = _kv(sheet, "PV of terminal value", f"={vc}{tv_row}*{col(fcn)}{r_df}")
     r_ev = _kv(sheet, "Enterprise value", f"={vc}{r_pv_sum}+{vc}{r_pv_tv}", bold=True)
 
@@ -317,8 +354,10 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
         _kv(sheet, "Cross-check: exit multiple implied by the Gordon terminal value",
             _guarded(f"{vc}{r_tv}/{terminal_ebitda}", terminal_ebitda), fmt=FMT["x"])
     if has_exit:
-        # Invert the Gordon formula for g:  TV = FCF*(1+g)/(w-g)  ->  g = (TV*w - FCF)/(TV + FCF)
-        last_fcf_ref = f"{col(fcn)}{rows['dcf_fcf']}"
+        # Invert the Gordon formula for g:  TV = FCF*(1+g)/(w-g)  ->  g = (TV*w - FCF)/(TV + FCF).
+        # Against the NORMALISED cash flow where there is one, so the implied growth is comparable
+        # to the growth the Gordon route actually uses.
+        last_fcf_ref = f"{vc}{r_norm}" if r_norm else f"{col(fcn)}{rows['dcf_fcf']}"
         _kv(sheet, "Cross-check: perpetuity growth implied by the exit multiple",
             _guarded(f"({vc}{r_tv_exit}*{wacc}-{last_fcf_ref})/({vc}{r_tv_exit}+{last_fcf_ref})",
                      f"{vc}{r_tv_exit}+{last_fcf_ref}"),
@@ -337,19 +376,21 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     # multiple is. An exit-multiple DCF used to get no sensitivity at all -- correct, in that a
     # Gordon grid would have contradicted the bridge above it, but it left the reader with a
     # single point estimate for the assumption most open to argument.
-    last_fcf = f"${col(fcn)}${rows['dcf_fcf']}"
+    # The grid must capitalise the SAME normalised terminal cash flow the bridge does, or its
+    # centre cell stops equalling the model above it.
+    last_fcf = f"${vc}${r_norm}" if r_norm else f"${col(fcn)}${rows['dcf_fcf']}"
     if has_gordon:
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
                      axis_label="terminal growth", axis_base=a("terminal_growth"),
                      axis_steps=_GROWTH_STEPS, axis_fmt=FMT["pct"],
                      tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})",
-                     guard_axis=True)
+                     guard_axis=True, offset=offset)
     elif has_exit:
         terminal_ebitda = f"(${col(fcn)}${rows['dcf_ebit']}+${col(fcn)}${rows['dcf_da']})"
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
                      axis_label="exit multiple", axis_base=a("exit_multiple"),
                      axis_steps=_EXIT_STEPS, axis_fmt=FMT["x"],
-                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}")
+                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}", offset=offset)
 
     _footer(sheet)
     finish(wb)
@@ -380,7 +421,7 @@ _EXIT_STEPS = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
 def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, a, wacc: str, *,
                  axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr,
-                 guard_axis: bool = False) -> None:
+                 guard_axis: bool = False, offset: str = "") -> None:
     """WACC against a second driver, as a grid of implied value per share.
 
     Each cell re-runs the WHOLE valuation at its own pair of inputs, as one formula: SUMPRODUCT
@@ -427,8 +468,11 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
         w = f"$A${r}"
         for j, x in enumerate(axis_cells):
             c = FIRST_DATA_COL + j
-            body = (f"(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
-                    f"+{tv_expr(w, x)}*(1+{w})^-{n}"
+            # The grid recomputes discounting inline rather than reading the discount-factor
+            # row, so it needs the same convention or its centre cell stops equalling the
+            # model above it -- the one property that makes the grid trustworthy.
+            body = (f"(SUMPRODUCT({fcf_rng},(1+{w})^-({yr_rng}{offset}))"
+                    f"+{tv_expr(w, x)}*(1+{w})^-({n}{offset})"
                     f"-{a('net_debt')})/{a('shares_outstanding')}")
             # A Gordon grid steps the WACC DOWN and the growth UP, so on a low-WACC model the
             # corner cells cross g >= w -- where the perpetuity is undefined. Unguarded, this grid
@@ -452,7 +496,7 @@ _EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
 # A comps table that puts a September, a June and a December year-end side by side and calls
 # the median a peer multiple is comparing four non-overlapping periods. Naming the period each
 # row is on is the standard footnote, and the data was already captured and discarded.
-_PERIOD = 23
+_DILUTED, _DILUTION, _PERIOD = 23, 24, 25
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -470,13 +514,14 @@ _COMPS_INPUTS = [
     (_DA, "da", "D&A", False),
     (_NI, "netIncome", "Net Income", False),
     (_BV, "bookValue", "Book Value", False),
+    (_DILUTED, "dilutedShares", "Diluted sh (wtd avg)", False),
 ]
 _COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
                   "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
                   "Book Value",
                   "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B",
-                  "Income period"]
+                  "Diluted sh (wtd avg)", "Dilution", "Income period"]
 
 # The multiples, and the metric each one implies a value from. `metric` is the denominator
 # column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
@@ -605,6 +650,16 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
                          f"{'LTM' if basis == 'ltm' else 'FY'} to {as_of}")
         period.font = SUB_FONT
         period.alignment = Alignment(horizontal="right")
+
+    # The dilution gap, disclosed rather than silently applied. Market cap uses shares
+    # OUTSTANDING against a price today; the diluted figure is a weighted average over the
+    # reporting period, so substituting it would trade a small dilution error for a
+    # period-mixing one. A full treasury-stock-method dilution needs option counts and strikes,
+    # which are reported on a dimensional axis and are absent from companyfacts entirely.
+    if _is_num(c.get("shares")) and _is_num(c.get("dilutedShares")):
+        gap = ws.cell(row, _DILUTION,
+                      f"={col(_DILUTED)}{row}/{col(_SHARES)}{row}-1")
+        gap.number_format = FMT["pct"]
 
     have = {}
     for ci, key, _h, is_mkt in _COMPS_INPUTS:

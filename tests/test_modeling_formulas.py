@@ -417,20 +417,36 @@ DCF_ASSUMPTIONS = {
 }
 
 
-def independent_dcf(base_revenue, years, a):
+def independent_dcf(base_revenue, years, a, mid_year=True):
     """The same DCF, written here from scratch. If this and the workbook agree, the
-    workbook's cell references are right."""
-    prev, pv, fcf = base_revenue, 0.0, None
+    workbook's cell references are right.
+
+    Mid-year by default, matching the engine. Cash flows arrive THROUGH the year, so discounting
+    them all at a full year understates the explicit period by (1+WACC)^0.5 - 1 -- 3.9% at this
+    fixture's 8% WACC, and always in the same direction. The terminal value takes the SAME factor
+    as year N, which is the consistent treatment: a perpetuity of mid-year cash flows is worth
+    (1+WACC)^0.5 more than one of year-end cash flows.
+    """
+    offset = 0.5 if mid_year else 0.0
+    prev, pv, fcf, rev = base_revenue, 0.0, None, base_revenue
+    nwc_drag = 0.0
     for t in range(1, years + 1):
         rev = prev * (1 + a["revenue_growth"])
+        nwc_drag = (rev - prev) * a["nwc_pct_revenue"]
         fcf = (rev * a["ebit_margin"] * (1 - a["tax_rate"])
                + rev * a["da_pct_revenue"]
                - rev * a["capex_pct_revenue"]
-               - (rev - prev) * a["nwc_pct_revenue"])
-        pv += fcf / (1 + a["wacc"]) ** t
+               - nwc_drag)
+        pv += fcf / (1 + a["wacc"]) ** (t - offset)
         prev = rev
-    tv = fcf * (1 + a["terminal_growth"]) / (a["wacc"] - a["terminal_growth"])
-    ev = pv + tv / (1 + a["wacc"]) ** years
+
+    # Normalise the terminal year before capitalising it: year N's working-capital investment is
+    # sized to the FORECAST growth rate, and feeding that into a perpetuity growing at a different
+    # rate carries the forecast's drag forever.
+    g_t = a["terminal_growth"]
+    normalised = fcf + nwc_drag - rev * (g_t / (1 + g_t)) * a["nwc_pct_revenue"]
+    tv = normalised * (1 + a["terminal_growth"]) / (a["wacc"] - a["terminal_growth"])
+    ev = pv + tv / (1 + a["wacc"]) ** (years - offset)
     return ev, (ev - a["net_debt"]) / a["shares_outstanding"]
 
 
@@ -841,3 +857,85 @@ def test_each_terminal_method_is_expressed_in_the_others_units():
     implied_g = s.at("Cross-check: perpetuity growth implied by the exit multiple")
     assert 1.0 < implied_mult < 40.0
     assert -0.05 < implied_g < s.at("Check: WACC less terminal growth (must be above 0)") + 0.09
+
+
+# --- valuation conventions ----------------------------------------------------------------
+#
+# Not arithmetic: these are the conventions a practitioner applies without being asked, and a
+# client running the same model in their own sheet notices immediately when they are missing.
+
+import math
+
+
+def _last_fcf(s):
+    """The final forecast column's unlevered free cash flow -- what the terminal value is built
+    from before normalisation."""
+    row = next(c.row for c in s.ws["A"] if c.value == "Unlevered free cash flow")
+    cols = [c.column for c in s.ws[row]
+            if isinstance(c.value, str) and c.value.startswith("=")]
+    return s.value(s.ws.cell(row, max(cols)).coordinate)
+
+
+def test_mid_year_discounting_is_the_default():
+    s = sheet(modeling.build(_dcf_spec())[0])
+    ws = s.ws
+    row = next(c.row for c in ws["A"] if c.value == "Discounting convention")
+    assert ws.cell(row, 2).value == "mid-year"
+
+
+def test_mid_year_lifts_enterprise_value_by_exactly_the_half_year_factor():
+    """Cash flows arrive THROUGH the year. Discounting them all at a full year understated the
+    valuation by (1+WACC)^0.5 - 1 -- 4.4% at a 9% WACC -- in the same direction every time.
+
+    An EXACT ratio is the assertion worth making: it proves every explicit cash flow AND the
+    terminal value moved by the same factor, which is what 'applied consistently' means."""
+    mid = sheet(modeling.build(_dcf_spec())[0]).at("Enterprise value")
+    year_end = sheet(modeling.build(
+        _dcf_spec(mid_year_convention=False))[0]).at("Enterprise value")
+    assert mid / year_end == pytest.approx(math.sqrt(1 + 0.09), abs=1e-9)
+
+
+def test_the_year_end_convention_is_available_and_labelled():
+    """For a caller whose cash flows genuinely do arrive at the period end."""
+    s = sheet(modeling.build(_dcf_spec(mid_year_convention=False))[0])
+    row = next(c.row for c in s.ws["A"] if c.value == "Discounting convention")
+    assert s.ws.cell(row, 2).value == "year-end"
+
+
+def test_the_sensitivity_grid_uses_the_same_convention_as_the_model():
+    """The grid recomputes discounting inline rather than reading the discount-factor row, so a
+    convention change has to reach it too -- or its centre cell stops equalling the model above
+    it, which is the one property that makes the grid trustworthy."""
+    for mid in (True, False):
+        s = sheet(modeling.build(_dcf_spec(mid_year_convention=mid))[0])
+        cells = [(c.row, c.column) for row in s.ws.iter_rows() for c in row
+                 if isinstance(c.value, str) and "SUMPRODUCT(" in c.value]
+        rows = sorted({r for r, _ in cells})
+        cols = sorted({c for _, c in cells})
+        centre = s.value(s.ws.cell(rows[2], cols[2]).coordinate)
+        assert centre == pytest.approx(s.at("Implied value per share"), abs=1e-9)
+
+
+def test_the_terminal_year_is_normalised_before_being_capitalised():
+    """Year N's working-capital investment is sized to the FORECAST growth rate. Feeding that
+    cash flow into a perpetuity growing at a different rate carries the forecast's drag forever."""
+    s = sheet(modeling.build(_dcf_spec(revenue_growth=0.08, terminal_growth=0.02))[0])
+    normalised = s.at("Normalised terminal FCF (working capital at the perpetuity growth rate)")
+    # Growing slower in perpetuity means LESS working capital to fund, so the normalised figure
+    # must exceed the raw year-N cash flow it was built from.
+    assert normalised > _last_fcf(s)
+
+
+def test_normalisation_has_no_effect_when_the_two_growth_rates_agree():
+    """The cleanest proof the adjustment is the right shape rather than an arbitrary nudge."""
+    g = 0.04
+    s = sheet(modeling.build(_dcf_spec(revenue_growth=g, terminal_growth=g))[0])
+    normalised = s.at("Normalised terminal FCF (working capital at the perpetuity growth rate)")
+    assert normalised == pytest.approx(_last_fcf(s), rel=1e-9)
+
+
+def test_terminal_capex_against_da_is_disclosed():
+    """In a steady state a business reinvests to hold its asset base, so capex converges on D&A.
+    Capex well above D&A in perpetuity is internally impossible, and it was invisible."""
+    s = sheet(modeling.build(_dcf_spec(capex_pct_revenue=0.05, da_pct_revenue=0.04))[0])
+    assert s.at("Check: terminal capex / D&A (steady state is near 1.0x)") == pytest.approx(1.25)

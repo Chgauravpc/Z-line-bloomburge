@@ -416,6 +416,7 @@ def _comps_figures(ticker: str) -> dict:
         "name": meta[0] if meta else t,
         "price": quotes.get("p"),
         "shares": mm(facts.get("shares")),
+        "dilutedShares": mm(facts.get("dilutedShares")),
         "mktCap": round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None,
         "cash": mm(facts.get("cash")),
         "debt": mm(facts.get("totalDebt")),
@@ -445,6 +446,7 @@ def _comps_figures(ticker: str) -> dict:
             "debt": src.get("totalDebt"),
             "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
             "shares": src.get("shares"),
+            "dilutedShares": src.get("dilutedShares"),
             # Both were reaching the workbook with no provenance at all. Book value is the P/B
             # denominator, and the Sources sheet was manufacturing a blank "SEC filing" row for
             # it -- asserting a filing source while providing nothing checkable.
