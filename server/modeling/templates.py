@@ -6,17 +6,20 @@ The DCF is the one place with a fixed row list, and those rows are a valuation M
 Its revenue lines still come from the caller.
 """
 
+import re
+
 from openpyxl import Workbook
+from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment
 
 from server.modeling import schema
 from server.modeling.builder import (
-    FIRST_DATA_COL, LABEL_COL, MONEY, Sheet, col, finish, write_statement,
+    FIRST_DATA_COL, LABEL_COL, MONEY, Cases, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
     ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
-    TOTAL_FONT, prepared_line,
+    HEAD_FILL_RGB, TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
 # Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
@@ -51,7 +54,8 @@ def _new_sheet(wb, model, spec, title=None, first=False):
     sheet.title(f"{company} -- {model.title}",
                 f"Units: {units}" if units else UNITS_UNSTATED)
     sheet.note(model.note)
-    sheet.assumptions_block(model, spec.get("assumptions") or {})
+    sheet.assumptions_block(model, spec.get("assumptions") or {},
+                            spec.get("scenarios"))
     sheet.period_header()
     return sheet
 
@@ -508,11 +512,18 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
 # is listed among the derived columns even though it can also arrive as a figure.
 _PRICE, _SHARES, _MC, _CASH, _DEBT, _MI, _PREF, _NETD, _EV = range(2, 11)
 _REV, _OPI, _DA, _EBITDA, _NI, _BV = range(11, 17)
-_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
+# Consensus estimates sit next to the trailing figures they extend, and the trailing multiples
+# are followed by their forward counterparts, because that is the order a reader compares them
+# in. They are a different KIND of figure -- not as-filed, revised weekly -- so every one is
+# labelled E, carries the fiscal year it applies to and the number of contributing analysts,
+# and says so again in its cell comment and on the Sources sheet.
+_FWD_REV, _FWD_EPS = 17, 18
+_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(19, 25)
+_FWD_EVREV, _FWD_PE = 25, 26
 # A comps table that puts a September, a June and a December year-end side by side and calls
 # the median a peer multiple is comparing four non-overlapping periods. Naming the period each
 # row is on is the standard footnote, and the data was already captured and discarded.
-_DILUTED, _DILUTION, _PERIOD = 23, 24, 25
+_DILUTED, _DILUTION, _PERIOD, _FWD_PERIOD = 27, 28, 29, 30
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -530,33 +541,86 @@ _COMPS_INPUTS = [
     (_DA, "da", "D&A", False),
     (_NI, "netIncome", "Net Income", False),
     (_BV, "bookValue", "Book Value", False),
+    (_FWD_REV, "fwdRevenue", "Revenue FY1E", False),
+    (_FWD_EPS, "fwdEps", "EPS FY1E", False),
     (_DILUTED, "dilutedShares", "Diluted sh (wtd avg)", False),
 ]
 _COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
                   "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
-                  "Book Value",
+                  "Book Value", "Revenue FY1E", "EPS FY1E",
                   "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B",
-                  "Diluted sh (wtd avg)", "Dilution", "Income period"]
+                  "Fwd EV/Rev", "Fwd P/E",
+                  "Diluted sh (wtd avg)", "Dilution", "Income period", "Estimate period"]
 
 # The multiples, and the metric each one implies a value from. `metric` is the denominator
 # column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
-# an enterprise value (net debt must come off to reach equity) or already an equity value.
+# an enterprise value (net debt must come off to reach equity) or already an equity value;
+# `per_share` marks a multiple whose denominator is already PER SHARE, so multiplying it by the
+# peer median gives a share price directly -- no net-debt bridge and no division by the share
+# count, both of which would be applied a second time.
 _MULT_COLS = [
-    (_EVREV, "EV/Rev", _REV, True),
-    (_EVEBITDA, "EV/EBITDA", _EBITDA, True),
-    (_EVEBIT, "EV/EBIT", _OPI, True),
-    (_PE, "P/E", _NI, False),
-    (_PS, "P/S", _REV, False),
-    (_PB, "P/B", _BV, False),
+    (_EVREV, "EV/Rev", _REV, True, False),
+    (_EVEBITDA, "EV/EBITDA", _EBITDA, True, False),
+    (_EVEBIT, "EV/EBIT", _OPI, True, False),
+    (_PE, "P/E", _NI, False, False),
+    (_PS, "P/S", _REV, False, False),
+    (_PB, "P/B", _BV, False, False),
+    (_FWD_EVREV, "Fwd EV/Rev (FY1E)", _FWD_REV, True, False),
+    (_FWD_PE, "Fwd P/E (FY1E)", _FWD_EPS, False, True),
 ]
 
+# Denominator column -> the driver key that has to be present for the multiple to mean anything.
+# EBITDA is absent because it is derived on the sheet from two other drivers.
+_METRIC_KEYS = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome", _BV: "bookValue",
+                _FWD_REV: "fwdRevenue", _FWD_EPS: "fwdEps"}
+
 # Peer statistics, per #35's spec: over exactly the peer range, never including the target.
-_COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX"))
+# `n` last, and it is not decoration. Excel's MEDIAN steps over the literal "n/m" this sheet
+# writes for a multiple a company cannot support -- which is right -- but it means a median over
+# TWO of seven peers is formatted and presented identically to a median over seven. For
+# EV/EBITDA in particular that happens routinely, because banks and any filer without a clean D&A
+# tag drop out. "Peer median 9.4x" that is the average of two names is a diligence finding.
+_COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX"),
+                ("n (peers with the multiple)", "COUNT"))
 
 
 def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+_FWD_KEYS = ("fwdEps", "fwdRevenue")
+
+
+def _estimate_period(c: dict) -> str:
+    """'FY1E to 2026-12-31 · 15 analysts', or empty when the row carries no estimate."""
+    if not any(_is_num(c.get(k)) for k in _FWD_KEYS):
+        return ""
+    end = str(c.get("fwdPeriodEnd") or "").strip()
+    # The EPS and revenue consensus rarely have the same contributor count. A range rather than
+    # one of the two, so the column agrees with both cell comments instead of contradicting one.
+    counts = sorted({int(c.get(f"{k}Analysts")) for k in _FWD_KEYS
+                     if _is_num(c.get(f"{k}Analysts")) and c.get(f"{k}Analysts") > 0})
+    parts = [f"FY1E to {end}" if end else "FY1E (period not stated)"]
+    if counts:
+        span = f"{counts[0]}" if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
+        parts.append(f"{span} analyst{'' if counts[-1] == 1 else 's'}")
+    return " · ".join(parts)
+
+
+def _estimate_note(key: str, c: dict) -> str:
+    """The cell comment for a consensus figure. Says what it is not, first."""
+    what = "Consensus revenue" if key == "fwdRevenue" else "Consensus EPS"
+    n = c.get(f"{key}Analysts")
+    end = str(c.get("fwdPeriodEnd") or "").strip()
+    lines = ["CONSENSUS ESTIMATE -- not an as-filed figure and not derivable from a filing.",
+             f"{what} for the fiscal year ending {end}." if end
+             else f"{what} for the current fiscal year (end date not stated).",
+             f"Contributing analysts: {int(n)}." if _is_num(n) and n > 0
+             else "Number of contributing analysts not stated.",
+             "Source: Yahoo Finance. Estimates are revised continuously; this is the figure as "
+             "at the prepared timestamp on this sheet."]
+    return "\n".join(lines)
 
 
 def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | None:
@@ -642,7 +706,7 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(ws.max_row + 1, LABEL_COL, FONT_LEGEND).font = SUB_FONT
     finish(wb)
     # Comps runs wider than the default metric columns; widen them to fit the headers.
-    for i in range(FIRST_DATA_COL, _PB + 1):
+    for i in range(FIRST_DATA_COL, _FWD_PE + 1):
         ws.column_dimensions[col(i)].width = 13
     return wb
 
@@ -667,6 +731,15 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         period.font = SUB_FONT
         period.alignment = Alignment(horizontal="right")
 
+    # What the consensus columns are ON, and how many people it is a consensus of. A forward
+    # multiple with no period and no analyst count is a number the reader cannot check -- and a
+    # "consensus" of two is a different object from a consensus of forty.
+    fwd_note = _estimate_period(c)
+    if fwd_note:
+        cell = ws.cell(row, _FWD_PERIOD, fwd_note)
+        cell.font = SUB_FONT
+        cell.alignment = Alignment(horizontal="right")
+
     # The dilution gap, disclosed rather than silently applied. Market cap uses shares
     # OUTSTANDING against a price today; the diluted figure is a weighted average over the
     # reporting period, so substituting it would trade a small dilution error for a
@@ -688,7 +761,12 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         if have[key]:
             cell = ws.cell(row, ci, v)
             cell.number_format = FMT["num"] if key == "shares" else MONEY
-            note = _source_note(key, is_mkt, src.get(key), c.get("asOf"))
+            # EPS is per share, so it is quoted to the cent like the price beside it rather
+            # than in the millions format every other figure on the row uses.
+            if key == "fwdEps":
+                cell.number_format = "#,##0.00"
+            note = (_estimate_note(key, c) if key in _FWD_KEYS
+                    else _source_note(key, is_mkt, src.get(key), c.get("asOf")))
             if note:
                 cell.comment = Comment(note, "ZLCG")
 
@@ -714,12 +792,19 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
 
     ev = f"={col(_EV)}{row}"
     mc = f"={col(_MC)}{row}"
+    px = f"={col(_PRICE)}{row}"
     _mult(ws, row, _EVREV, ev_ok and pos("revenue"), f"{ev}/{col(_REV)}{row}")
     _mult(ws, row, _EVEBITDA, ev_ok and ebitda_ok, f"{ev}/{col(_EBITDA)}{row}")
     _mult(ws, row, _EVEBIT, ev_ok and pos("operatingIncome"), f"{ev}/{col(_OPI)}{row}")
     _mult(ws, row, _PE, have["mktCap"] and pos("netIncome"), f"{mc}/{col(_NI)}{row}")
     _mult(ws, row, _PS, have["mktCap"] and pos("revenue"), f"{mc}/{col(_REV)}{row}")
     _mult(ws, row, _PB, have["mktCap"] and pos("bookValue"), f"{mc}/{col(_BV)}{row}")
+    # Forward P/E is price over consensus EPS -- both per share -- while trailing P/E is market
+    # cap over net income. The two reach the same ratio by different routes and the estimate
+    # only exists per share, so this is the honest construction rather than grossing the EPS up
+    # by a share count the consensus was not built from.
+    _mult(ws, row, _FWD_PE, have["price"] and pos("fwdEps"), f"{px}/{col(_FWD_EPS)}{row}")
+    _mult(ws, row, _FWD_EVREV, ev_ok and pos("fwdRevenue"), f"{ev}/{col(_FWD_REV)}{row}")
 
 
 def _mult(ws, row: int, ci: int, ok: bool, formula: str, fmt: str = "x") -> None:
@@ -746,10 +831,10 @@ def _comps_stats(ws, peer_first: int, peer_last: int) -> dict[str, int]:
         rr = r + i
         ws.cell(rr, LABEL_COL, label).font = TOTAL_FONT
         rows[fn] = rr
-        for mult_col, _h, _metric, _ev in _MULT_COLS:
+        for mult_col, _h, _metric, _ev, _ps in _MULT_COLS:
             rng = f"{col(mult_col)}{peer_first}:{col(mult_col)}{peer_last}"
             cell = ws.cell(rr, mult_col, f"={fn}({rng})")
-            cell.number_format = FMT["x"]
+            cell.number_format = FMT["num"] if fn == "COUNT" else FMT["x"]
             cell.font = TOTAL_FONT
             if i == 0:
                 cell.border = TOP_BORDER
@@ -782,12 +867,21 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
     b = col(FIRST_DATA_COL)
     net_debt_ok = _is_num(tgt.get("cash")) and _is_num(tgt.get("debt"))
     ebitda_ok = _is_num(tgt.get("operatingIncome")) and _is_num(tgt.get("da"))
-    for mult_col, label, metric_col, ev_based in _MULT_COLS:
-        metric_key = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome",
-                      _BV: "bookValue"}.get(metric_col)
+    for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
+        metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
             _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
         if not ok or (ev_based and not net_debt_ok):
+            continue
+        # A per-share denominator gives a share price in one step. Bridging it for net debt or
+        # dividing it by the share count would apply both a second time.
+        if per_share:
+            cell = ws.cell(r, LABEL_COL, f"{label}: implied value / share")
+            cell.font = TOTAL_FONT
+            vc = ws.cell(r, FIRST_DATA_COL,
+                         f"={col(mult_col)}{median_row}*{col(metric_col)}{target_row}")
+            vc.number_format, vc.font = "#,##0.00", TOTAL_FONT
+            r += 2
             continue
         top = r
         ws.cell(top, LABEL_COL, f"{label}: implied {'EV' if ev_based else 'equity value'}")
@@ -809,6 +903,77 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
             vc.font = TOTAL_FONT
             r += 1
         r += 1
+
+    # --- the range, and the chart of it ---------------------------------------------------
+    # The deliverable a client expects is a RANGE, not a point estimate. Every input already
+    # existed: the statistics block computes MIN, MEAN and MAX and the implied block used only
+    # the median. A single number invites agreement; a football field invites the argument the
+    # valuation is actually about.
+    if not (shares_row and stat_rows.get("MIN") and stat_rows.get("MAX")):
+        return
+    _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_debt_ok, ebitda_ok)
+
+
+def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_debt_ok,
+                          ebitda_ok) -> None:
+    """Low / median / high implied value per share by method, and a floating-bar chart of it."""
+    b = col(FIRST_DATA_COL)
+    r += 1
+    ws.cell(r, LABEL_COL, "VALUATION RANGE (implied value per share)").font = SECTION_FONT
+    r += 1
+    head = r
+    for i, h in enumerate(("Method", "Low", "Median", "High", "Span")):
+        cell = ws.cell(head, LABEL_COL + i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+    r += 1
+
+    first_row = r
+    for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
+        metric_key = _METRIC_KEYS.get(metric_col)
+        ok = ebitda_ok if metric_col == _EBITDA else (
+            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+        if not ok or (ev_based and not net_debt_ok):
+            continue
+        ws.cell(r, LABEL_COL, label)
+        for i, stat in enumerate(("MIN", "MEDIAN", "MAX")):
+            product = f"{col(mult_col)}{stat_rows[stat]}*{col(metric_col)}{target_row}"
+            if per_share:
+                formula = f"={product}"
+            else:
+                bridge = f"-{col(_NETD)}{target_row}" if ev_based else ""
+                formula = f"=({product}{bridge})/{b}{shares_row}"
+            cell = ws.cell(r, LABEL_COL + 1 + i, formula)
+            cell.number_format = "#,##0.00"
+        # The span is what the floating bar is drawn from: an invisible bar up to the low, then a
+        # visible one across the range. openpyxl has no native floating-bar type, and this is the
+        # standard construction rather than a workaround.
+        ws.cell(r, LABEL_COL + 4,
+                f"={col(LABEL_COL + 3)}{r}-{col(LABEL_COL + 1)}{r}").number_format = "#,##0.00"
+        r += 1
+    last_row = r - 1
+    if last_row < first_row:
+        return
+
+    chart = BarChart()
+    chart.type = "bar"           # horizontal bars, which is how a football field is read
+    chart.grouping = "stacked"
+    chart.overlap = 100
+    chart.title = "Valuation range by method (per share)"
+    chart.y_axis.title = None
+    chart.x_axis.title = "Implied value per share"
+    chart.height, chart.width = 1.6 * (last_row - first_row + 1) + 3, 18
+    base = Reference(ws, min_col=LABEL_COL + 1, min_row=head, max_row=last_row)
+    span = Reference(ws, min_col=LABEL_COL + 4, min_row=head, max_row=last_row)
+    chart.add_data(base, titles_from_data=True)
+    chart.add_data(span, titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=LABEL_COL, min_row=first_row, max_row=last_row))
+    # The first series is the distance from zero to the low, and it is not part of the range --
+    # so it is drawn with no fill and no outline, leaving only the bar between low and high.
+    chart.series[0].graphicalProperties.noFill = True
+    chart.series[0].graphicalProperties.line.noFill = True
+    chart.series[1].graphicalProperties.solidFill = HEAD_FILL_RGB
+    chart.legend = None
+    ws.add_chart(chart, f"{col(LABEL_COL + 6)}{head}")
 
 
 def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
@@ -845,7 +1010,16 @@ def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
                 ws.cell(r, 4, "derived on the Comps sheet: price x shares")
                 r += 1
                 continue
-            if is_mkt:
+            if key in _FWD_KEYS:
+                # An estimate has no form, no accession and no filing to link to, and writing
+                # "SEC filing" beside it -- which the else-branch default would have done --
+                # would credit a source that does not exist for this number.
+                n = c.get(f"{key}Analysts")
+                source, form, accn, url = "CONSENSUS ESTIMATE (Yahoo Finance)", "", "", ""
+                period = _estimate_period(c) or "current fiscal year"
+                if _is_num(n) and n > 0:
+                    source += f" -- {int(n)} analysts"
+            elif is_mkt:
                 source, form, period, accn, url = "market data (yfinance)", "", \
                     (f"as of {c.get('asOf')}" if c.get("asOf") else ""), "", ""
             else:
@@ -898,7 +1072,8 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
-def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) -> dict:
+def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
+                      opening_refs: list[str] | None = None) -> dict:
     """The tranche schedule and sweep waterfall, shared by the standalone schedule and the LBO.
 
     Returns the rows a caller may need to reference: `interest`, `mandatory`, `pool`, `swept`,
@@ -927,21 +1102,48 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
         # The rate and amortisation share are input CELLS, not numbers baked into the interest
         # formula. A rate embedded in `=B12*0.075` cannot be changed by the person reviewing the
         # model, which defeats the point of shipping a live workbook.
-        for key, text in (("rate", "  Interest rate"),
-                          ("amort_pct", "  Mandatory amortisation (% of original)"),
-                          ("opening", "  Opening balance"),
-                          ("interest", "  Interest on the opening balance"),
-                          ("mandatory", "  Mandatory amortisation"),
-                          ("sweep", "  Cash sweep"),
-                          ("closing", "  Closing balance")):
+        revolver = _is_num(t.get("commitment"))
+        spec_rows = [("rate", "  Interest rate"),
+                     ("amort_pct", "  Mandatory amortisation (% of original)")]
+        if revolver:
+            spec_rows.append(("commitment", "  Commitment"))
+            if _is_num(t.get("commitment_fee")):
+                spec_rows.append(("fee_pct", "  Undrawn commitment fee"))
+        spec_rows += [("opening", "  Opening balance"),
+                      ("interest", "  Interest on the opening balance")]
+        if revolver:
+            # A revolver that can only repay is a term loan. Without a draw row a facility opened
+            # at zero stayed at zero forever and a company with negative cash generation simply
+            # ran a negative balance with nothing flagging it.
+            spec_rows.append(("draw", "  Drawdown"))
+            if _is_num(t.get("commitment_fee")):
+                spec_rows.append(("fee", "  Undrawn commitment fee charged"))
+        spec_rows += [("mandatory", "  Mandatory amortisation"),
+                      ("sweep", "  Cash sweep"),
+                      ("closing", "  Closing balance")]
+        if revolver:
+            spec_rows.append(("undrawn", "  Undrawn and available"))
+        for key, text in spec_rows:
             rows[key] = sheet.label_row(text, TOTAL_FONT if key == "closing" else None)
+        rows["_revolver"] = revolver
         blocks.append((t, rows))
         sheet.blank()
 
     ws.cell(sheet.cursor, LABEL_COL, "CASH SWEEP WATERFALL").font = SECTION_FONT
     sheet.cursor += 1
+    revolvers = [(t, rows) for t, rows in blocks if rows["_revolver"]]
     r_interest = sheet.label_row("Total interest", TOTAL_FONT)
+    r_fees = sheet.label_row("Total commitment fees", TOTAL_FONT) if any(
+        _is_num(t.get("commitment_fee")) for t, _ in revolvers) else None
     r_mandatory = sheet.label_row("Total mandatory amortisation", TOTAL_FONT)
+    r_shortfall = r_draw = None
+    if revolvers:
+        # The two rows that make a revolver a facility. A shortfall is what the business cannot
+        # fund from operations and its own cash; the draw is what the revolver actually covers,
+        # capped at what is still available. Anything left over after that is a genuine liquidity
+        # gap, and it gets its own flag rather than being left as a quietly negative balance.
+        r_shortfall = sheet.label_row("Cash shortfall before drawing")
+        r_draw = sheet.label_row("Total revolver drawn", TOTAL_FONT)
     r_pool = sheet.label_row("Cash available to sweep (after interest, amortisation and minimum "
                              "cash)")
     pool_rows = [sheet.label_row(f"  Remaining after {t.get('label')}") for t, _ in blocks]
@@ -958,6 +1160,8 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
     r_cash_open = sheet.label_row("Cash balance, opening")
     r_cash_close = sheet.label_row("Cash balance, closing", TOTAL_FONT)
     r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
+    r_gap = sheet.label_row(
+        "Check: liquidity gap the revolver could not cover (must be 0)") if revolvers else None
 
     # --- pass two: write the terms, then the formulas -------------------------------------
     b = col(FIRST_DATA_COL)
@@ -965,12 +1169,15 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
         ws.cell(rows["rate"], FIRST_DATA_COL, t.get("rate")).number_format = FMT["pct"]
         ws.cell(rows["amort_pct"], FIRST_DATA_COL,
                 t.get("amortisation") or 0.0).number_format = FMT["pct"]
+        if "fee_pct" in rows:
+            ws.cell(rows["fee_pct"], FIRST_DATA_COL,
+                    t.get("commitment_fee")).number_format = FMT["pct"]
 
     for ci, c in enumerate(cols):
         cl = col(c)
         prev = col(c - 1) if ci else None
 
-        for t, rows in blocks:
+        for bi, (t, rows) in enumerate(blocks):
             rate_ref = f"${b}${rows['rate']}"
             amort_ref = f"${b}${rows['amort_pct']}"
             # The original principal IS the first period's opening balance, so the amortisation
@@ -978,18 +1185,39 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
             # CURRENT balance would slow as the loan repaid, which is not how a term loan works.
             orig_ref = f"${b}${rows['opening']}"
             if ci == 0:
-                # The only literal in the schedule proper: the balance the caller started with.
-                ws.cell(rows["opening"], c, t.get("opening")).number_format = MONEY
+                # The balance the caller started with -- as a REFERENCE when one was supplied,
+                # and only as a literal when the schedule stands alone.
+                #
+                # The LBO writes each tranche into sources & uses and the schedule wrote the same
+                # number again, unlinked. Change the debt in sources and the schedule, the
+                # interest, the sweep, the exit and the IRR all kept the old figure while the
+                # "sources less uses" check still read zero -- the one place a reviewer's edit
+                # produced a silently inconsistent model, in a workbook whose stated premise is
+                # that everything is a live formula.
+                ref = opening_refs[bi] if opening_refs and bi < len(opening_refs) else None
+                cell = (ws.cell(rows["opening"], c, f"={ref}") if ref
+                        else ws.cell(rows["opening"], c, t.get("opening")))
+                cell.number_format = MONEY
             else:
                 _put(sheet, rows["opening"], c, f"={prev}{rows['closing']}")
             _put(sheet, rows["interest"], c, f"={cl}{rows['opening']}*{rate_ref}")
+            if rows["_revolver"] and "fee" in rows:
+                # Charged on the UNDRAWN portion of the commitment, which is what the lender is
+                # actually being paid to keep available.
+                _put(sheet, rows["fee"], c,
+                     f"=({cl}{rows['commitment']}-{cl}{rows['opening']})*${b}${rows['fee_pct']}")
             # Capped at what is actually outstanding, so a facility the sweep already repaid does
-            # not keep amortising into a negative balance.
+            # not keep amortising into a negative balance. A revolver has no scheduled
+            # amortisation -- it is repaid by the sweep and redrawn as needed.
             _put(sheet, rows["mandatory"], c,
-                 f"=MIN({cl}{rows['opening']},{orig_ref}*{amort_ref})")
+                 "=0" if rows["_revolver"]
+                 else f"=MIN({cl}{rows['opening']},{orig_ref}*{amort_ref})")
 
         _put(sheet, r_interest, c,
              "=" + "+".join(f"{cl}{rows['interest']}" for _t, rows in blocks))
+        if r_fees:
+            _put(sheet, r_fees, c,
+                 "=" + "+".join(f"{cl}{rows['fee']}" for _t, rows in blocks if "fee" in rows))
         _put(sheet, r_mandatory, c,
              "=" + "+".join(f"{cl}{rows['mandatory']}" for _t, rows in blocks))
         # Minimum cash is funded once at close and then CARRIED, so the opening balance is the
@@ -998,12 +1226,43 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
             _put(sheet, r_cash_open, c, f"={a('minimum_cash')}")
         else:
             _put(sheet, r_cash_open, c, f"={prev}{r_cash_close}")
-        # Cash left for the sweep: the balance in hand plus what debt service did not consume,
-        # less the cash the business must keep, times the share the agreement actually sweeps.
-        # Floored at zero -- a shortfall does not become a negative repayment.
+        # Cash on hand once the period's operations and debt service are done, before any
+        # revolver movement. Everything below keys off this one expression, and each step reads
+        # only cells already written -- so a facility that draws when cash is short and repays
+        # when it is not stays a one-pass chain rather than a circularity.
+        fee_term = f"-{cl}{r_fees}" if r_fees else ""
+        after_service = (f"{cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+                         f"-{cl}{r_mandatory}")
+
+        if r_shortfall:
+            # What the business cannot fund from operations and its own cash, having kept the
+            # minimum balance. Mandatory amortisation used to be paid out of cash that might not
+            # exist -- a company with negative cash generation still paid its 1% in the model.
+            _put(sheet, r_shortfall, c,
+                 f"=MAX(0,{a('minimum_cash')}-({after_service}))")
+            # Allocate the shortfall across the facilities in priority order, carrying the
+            # unmet remainder forward -- the same shape as the sweep waterfall below, and for
+            # the same reason: each step must reference only cells already written.
+            drawn, still_needed = [], f"{cl}{r_shortfall}"
+            for t, rows in blocks:
+                if not rows["_revolver"]:
+                    continue
+                ws.cell(rows["commitment"], c, t.get("commitment")).number_format = MONEY
+                # Capped by what is still available on the facility, so a draw can never exceed
+                # the commitment. Anything the revolvers cannot cover is a real liquidity gap,
+                # flagged below rather than left as a quietly negative cash balance.
+                _put(sheet, rows["draw"], c,
+                     f"=MIN({still_needed},{cl}{rows['commitment']}-{cl}{rows['opening']})")
+                drawn.append(f"{cl}{rows['draw']}")
+                still_needed = f"({still_needed}-{cl}{rows['draw']})"
+            _put(sheet, r_draw, c, ("=" + "+".join(drawn)) if drawn else "=0")
+
+        draw_term = f"+{cl}{r_draw}" if r_draw else ""
+        # Floored at zero -- a shortfall does not become a negative repayment. A period that had
+        # to draw has nothing to sweep, which falls out of the arithmetic rather than needing a
+        # rule of its own.
         _put(sheet, r_pool, c,
-             f"=MAX(0,({cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}"
-             f"-{a('minimum_cash')})*{a('sweep_pct')})")
+             f"=MAX(0,({after_service}{draw_term}-{a('minimum_cash')})*{a('sweep_pct')})")
 
         prior_pool = f"{cl}{r_pool}"
         for (t, rows), pool_row in zip(blocks, pool_rows):
@@ -1020,8 +1279,13 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
             prior_pool = f"{cl}{pool_row}"
 
         for _t, rows in blocks:
+            drew = f"+{cl}{rows['draw']}" if rows["_revolver"] else ""
             _put(sheet, rows["closing"], c,
-                 f"={cl}{rows['opening']}-{cl}{rows['mandatory']}-{cl}{rows['sweep']}")
+                 f"={cl}{rows['opening']}{drew}-{cl}{rows['mandatory']}-{cl}{rows['sweep']}")
+            if rows["_revolver"]:
+                # The figure a credit committee looks for first.
+                _put(sheet, rows["undrawn"], c,
+                     f"={cl}{rows['commitment']}-{cl}{rows['closing']}")
 
         _put(sheet, r_swept, c,
              f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
@@ -1031,13 +1295,20 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
         # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
         # period, which is what makes it a balance rather than a residual.
         _put(sheet, r_cash_close, c,
-             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
+             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+             f"{draw_term}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c,
              "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
+        if r_gap:
+            # A shortfall the facilities could not cover. Non-zero here means the company runs
+            # out of money in that period, which is the single most important thing a debt
+            # schedule can tell you and used to appear only as a negative cash balance.
+            _put(sheet, r_gap, c, f"={cl}{r_shortfall}-{cl}{r_draw}")
 
     return {"interest": r_interest, "mandatory": r_mandatory, "pool": r_pool, "swept": r_swept,
             "closing": r_close, "cash_open": r_cash_open, "cash_close": r_cash_close,
+            "draw": r_draw, "fees": r_fees, "gap": r_gap,
             # `after_service` now names the closing cash BALANCE, which is what every caller
             # actually wanted -- the exit bridge in particular, which was crediting a single
             # period's residual as though it were the cash on the balance sheet at exit.
@@ -1360,7 +1631,8 @@ def build_lbo(model: schema.ModelType, spec: dict) -> Workbook:
         proj[key] = sheet.label_row(label, TOTAL_FONT if key in ("ebitda", "cfads") else None)
 
     # --- debt schedule, sharing the standalone model's block -----------------------------
-    debt = _write_debt_block(sheet, spec, hold, proj["cfads"])
+    debt = _write_debt_block(sheet, spec, hold, proj["cfads"],
+                             opening_refs=[f"${b}${r}" for r in src_rows])
 
     # --- projection formulas (written now that the interest rows exist) ------------------
     for i, c in enumerate(hold):
@@ -1841,9 +2113,28 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
 
 # --- sum of the parts ---------------------------------------------------------------------
 
-_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT, _SOTP_SRC = range(1, 8)
-_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Enterprise value",
-                 "% of total", "Source"]
+_SOTP_NAME, _SOTP_METRIC, _SOTP_VALUE, _SOTP_MULT, _SOTP_EV, _SOTP_PCT = range(1, 7)
+_SOTP_BASIS, _SOTP_SRC = 7, 8
+_SOTP_HEADERS = ["Segment", "Metric", "Metric value", "Multiple", "Segment value",
+                 "% of total", "Basis", "Source"]
+
+# Metrics whose multiple produces an EQUITY value rather than an enterprise value. A segment on
+# one of these must not be charged consolidated net debt a second time.
+_SOTP_EQUITY_METRICS = re.compile(
+    r"net income|earnings|p/e\b|book value|p/b\b|nav|equity|market value|dividend", re.I)
+
+
+def _sotp_is_equity(segment: dict) -> bool:
+    """Whether this segment's multiple yields equity value.
+
+    Read off the metric the caller named, unless they say outright. `basis: 'equity'` is the
+    explicit escape hatch, because no keyword list covers every way a desk labels a captive
+    finance arm.
+    """
+    stated = str(segment.get("basis") or "").strip().lower()
+    if stated in ("equity", "enterprise"):
+        return stated == "equity"
+    return bool(_SOTP_EQUITY_METRICS.search(str(segment.get("metric") or "")))
 
 
 def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
@@ -1880,16 +2171,22 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(r, _SOTP_NAME, "ASSUMPTIONS").font = HEAD_FONT
     ws.cell(r, _SOTP_NAME).fill = HEAD_FILL
     ws.cell(r, 2).fill = HEAD_FILL
+    # This template lays out its own assumption block, so it has to opt into cases explicitly --
+    # see builder.Cases. Without this a validated scenario spec built a workbook with no cases in
+    # it and nothing on the sheet or in the reply said so.
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
     r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
     assumptions = spec.get("assumptions") or {}
     for key, label, fmt in (("net_debt", "Net debt", MONEY),
                             ("shares_outstanding", "Shares outstanding", FMT["num"]),
                             ("conglomerate_discount", "Conglomerate discount", FMT["pct"])):
         if _is_num(assumptions.get(key)):
             ws.cell(r, _SOTP_NAME, label)
-            cell = ws.cell(r, 2, assumptions[key])
-            cell.number_format = fmt
-            cell.fill = ASSUM_FILL
+            cases.put(r, key, assumptions[key], fmt)
             sheet_rows[key] = r
             r += 1
 
@@ -1909,11 +2206,19 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
         ws.cell(rr, _SOTP_MULT, s.get("multiple")).number_format = FMT["x"]
         ws.cell(rr, _SOTP_EV,
                 f"={col(_SOTP_VALUE)}{rr}*{col(_SOTP_MULT)}{rr}").number_format = MONEY
+        # A conglomerate SOTP almost always contains a segment valued on an EQUITY metric -- a
+        # captive finance arm at P/E, an insurance sub at P/BV, a listed stake at market. Summing
+        # that into "enterprise value" and then deducting consolidated net debt charges the
+        # segment's leverage twice, and finance arms are the most levered piece of the group. The
+        # comps sheet already makes this distinction via `ev_based`; SOTP had no equivalent.
+        ws.cell(rr, _SOTP_BASIS, "equity" if _sotp_is_equity(s) else "enterprise")
         ws.cell(rr, _SOTP_SRC, str(s.get("source") or ""))
     last = first + len(segments) - 1
+    ev_rows = [first + i for i, s in enumerate(segments) if not _sotp_is_equity(s)]
+    eq_rows = [first + i for i, s in enumerate(segments) if _sotp_is_equity(s)]
 
     r = last + 1
-    ws.cell(r, _SOTP_NAME, "Total enterprise value").font = TOTAL_FONT
+    ws.cell(r, _SOTP_NAME, "Total segment value").font = TOTAL_FONT
     total_ev = r
     cell = ws.cell(r, _SOTP_EV, f"=SUM({col(_SOTP_EV)}{first}:{col(_SOTP_EV)}{last})")
     cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
@@ -1929,26 +2234,60 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     r += 2
     ws.cell(r, _SOTP_NAME, "TO EQUITY").font = SECTION_FONT
     r += 1
-    prior = f"{col(_SOTP_EV)}{total_ev}"
-    if "conglomerate_discount" in sheet_rows:
-        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount")
+
+    # Net debt comes off the ENTERPRISE-value segments only. An equity-metric segment already
+    # nets its own leverage, so charging it consolidated net debt too double-counts the most
+    # levered piece of the group.
+    def total_of(rows):
+        return "+".join(f"{col(_SOTP_EV)}{x}" for x in rows) if rows else "0"
+
+    if eq_rows:
+        ws.cell(r, _SOTP_NAME, "Segments valued on an enterprise metric")
+        ws.cell(r, 2, f"={total_of(ev_rows)}").number_format = MONEY
+        ev_sub = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Segments valued on an equity metric (net debt already inside)")
+        ws.cell(r, 2, f"={total_of(eq_rows)}").number_format = MONEY
+        eq_sub = r
+        r += 1
+    else:
+        ev_sub, eq_sub = None, None
+
+    ev_base = f"{b}{ev_sub}" if ev_sub else f"{col(_SOTP_EV)}{total_ev}"
+    if "net_debt" in sheet_rows:
+        ws.cell(r, _SOTP_NAME, "Less: net debt")
+        ws.cell(r, 2, f"=-{b}{sheet_rows['net_debt']}").number_format = MONEY
+        nd_row = r
+        r += 1
+        ws.cell(r, _SOTP_NAME, "Net asset value before any discount").font = TOTAL_FONT
+        cell = ws.cell(r, 2, f"={ev_base}+{b}{nd_row}"
+                             + (f"+{b}{eq_sub}" if eq_sub else ""))
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        prior = f"{b}{r}"
+        nav_row = r
+        r += 1
+    else:
+        prior = ev_base if not eq_sub else f"{ev_base}+{b}{eq_sub}"
+        nav_row = None
+
+    eq_row = nav_row
+    # THE DISCOUNT APPLIES TO NAV, NOT TO ENTERPRISE VALUE. A holdco or conglomerate discount is
+    # a discount to net asset value; taking it off EV first and then deducting the full net debt
+    # is materially more aggressive. On EV 1,000, net debt 200 and a 10% discount that is 700
+    # against the conventional 720, always understating equity, and it was never labelled as a
+    # choice.
+    if "conglomerate_discount" in sheet_rows and nav_row:
+        ws.cell(r, _SOTP_NAME, "Less: conglomerate discount (applied to NAV)")
         ws.cell(r, 2, f"=-{prior}*{b}{sheet_rows['conglomerate_discount']}"
                 ).number_format = MONEY
         disc_row = r
         r += 1
-        ws.cell(r, _SOTP_NAME, "Enterprise value after discount").font = TOTAL_FONT
+        ws.cell(r, _SOTP_NAME, "Equity value after discount").font = TOTAL_FONT
         cell = ws.cell(r, 2, f"={prior}+{b}{disc_row}")
-        cell.number_format, cell.font = MONEY, TOTAL_FONT
-        prior = f"{b}{r}"
-        r += 1
-
-    eq_row = None
-    if "net_debt" in sheet_rows:
-        ws.cell(r, _SOTP_NAME, "Less: net debt -> equity value").font = TOTAL_FONT
-        cell = ws.cell(r, 2, f"={prior}-{b}{sheet_rows['net_debt']}")
         cell.number_format, cell.font = MONEY, TOTAL_FONT
         eq_row = r
         r += 1
+
     if eq_row and "shares_outstanding" in sheet_rows:
         ws.cell(r, _SOTP_NAME, "Implied value per share").font = TOTAL_FONT
         cell = ws.cell(r, 2, f"={b}{eq_row}/{b}{sheet_rows['shares_outstanding']}")
@@ -1961,7 +2300,9 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(r + 2, _SOTP_NAME, DISCLAIMER).font = SUB_FONT
     ws.cell(r + 3, _SOTP_NAME, FONT_LEGEND).font = SUB_FONT
     finish(wb)
-    for i, width in ((_SOTP_NAME, 34), (_SOTP_METRIC, 14), (_SOTP_SRC, 34)):
+    # The label column keeps whatever `finish` sized it to from its own contents -- pinning it to
+    # a fixed width here undid that and truncated the longer bridge rows.
+    for i, width in ((_SOTP_METRIC, 14), (_SOTP_BASIS, 12), (_SOTP_SRC, 34)):
         ws.column_dimensions[col(i)].width = width
     return wb
 
@@ -2090,30 +2431,55 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
     # someone has to audit is the problem the DCF's bridge rows already avoid.
     r_open = sheet.label_row("Cash at the start of the week")
     r_net = sheet.label_row("Net cash flow")
+    r_before = sheet.label_row("Cash before any revolver movement") if has_rev else None
+    r_short = sheet.label_row("Shortfall to cover (0 if none)") if has_min else None
+    # A revolver you can only subtract from is not a facility. The sheet reported "revolver still
+    # available" while the closing balance went NEGATIVE -- showing a company operating on an
+    # overdraft it had never drawn, with no debt balance and no interest on it.
+    r_draw = sheet.label_row("Revolver drawn this week") if (has_min and has_rev) else None
+    r_repay = sheet.label_row("Revolver repaid this week") if (has_min and has_rev) else None
+    r_bal = sheet.label_row("Revolver balance", TOTAL_FONT) if (has_min and has_rev) else None
     r_close = sheet.label_row("Closing cash", TOTAL_FONT)
     r_head = sheet.label_row("Headroom over the minimum balance") if has_min else None
-    r_short = sheet.label_row("Shortfall to cover (0 if none)") if has_min else None
-    r_rev = sheet.label_row("Revolver still available after covering it") if (
-        has_min and has_rev) else None
+    r_rev = sheet.label_row("Revolver still available") if (has_min and has_rev) else None
 
     for i, c in enumerate(cols):
         cl = col(c)
+        prev_c = col(c - 1)
         if i == 0:
             _put(sheet, r_open, c, f"={a('opening_cash')}")
         else:
-            _put(sheet, r_open, c, f"={col(c - 1)}{r_close}")
+            _put(sheet, r_open, c, f"={prev_c}{r_close}")
         # The disbursements section is a deduction, so write_statement has already oriented its
         # subtotal; subtracting it here would double-count the sign it detected.
         net = f"={cl}{receipts}" + (f"-{cl}{disb}" if disb else "")
         _put(sheet, r_net, c, net)
-        _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
-        if r_head:
-            _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
-            # Floored at zero so a comfortable week reports no shortfall rather than a negative one,
-            # which would read as spare cash of the wrong sign.
-            _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
-            if r_rev:
-                _put(sheet, r_rev, c, f"={a('revolver_capacity')}-{cl}{r_short}")
+
+        if not r_draw:
+            _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
+            if r_head:
+                _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
+                # Floored at zero so a comfortable week reports no shortfall rather than a
+                # negative one, which would read as spare cash of the wrong sign.
+                _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
+            continue
+
+        # With a facility the week runs: cash before any revolver movement, draw what the
+        # minimum balance requires, repay what the surplus allows, then close. Each line reads
+        # only cells already written, so the roll stays a one-pass chain.
+        _put(sheet, r_before, c, f"={cl}{r_open}+{cl}{r_net}")
+        _put(sheet, r_short, c, f"=MAX(0,{a('minimum_cash')}-{cl}{r_before})")
+        prev_bal = f"{prev_c}{r_bal}" if i else "0"
+        # Capped by what is left on the facility -- a draw cannot exceed the commitment.
+        _put(sheet, r_draw, c,
+             f"=MIN({cl}{r_short},{a('revolver_capacity')}-{prev_bal})")
+        # Repay from cash above the minimum, but never more than is outstanding.
+        _put(sheet, r_repay, c,
+             f"=MIN(MAX(0,{cl}{r_before}-{a('minimum_cash')}),{prev_bal})")
+        _put(sheet, r_bal, c, f"={prev_bal}+{cl}{r_draw}-{cl}{r_repay}")
+        _put(sheet, r_close, c, f"={cl}{r_before}+{cl}{r_draw}-{cl}{r_repay}")
+        _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
+        _put(sheet, r_rev, c, f"={a('revolver_capacity')}-{cl}{r_bal}")
 
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "THE LOW POINT").font = SECTION_FONT
@@ -2126,6 +2492,15 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
             f"=MAX({first_c}{r_short}:{last_c}{r_short})", bold=True)
         _kv(sheet, "Weeks below the minimum balance",
             f"=COUNTIF({first_c}{r_short}:{last_c}{r_short},\">0\")", fmt=FMT["num"])
+    if r_bal:
+        # With a facility in the model the low point stops being the headline -- the company does
+        # not run out, it borrows -- so the peak DRAW becomes the number that matters. It is the
+        # figure a treasurer takes to a lender, and the week it happens is when they need it.
+        _kv(sheet, "Peak revolver drawn", f"=MAX({first_c}{r_bal}:{last_c}{r_bal})", bold=True)
+        _kv(sheet, "Weeks with the revolver drawn",
+            f"=COUNTIF({first_c}{r_bal}:{last_c}{r_bal},\">0\")", fmt=FMT["num"])
+        _kv(sheet, "Check: revolver capacity left at the peak (must be 0 or more)",
+            f"={a('revolver_capacity')}-MAX({first_c}{r_bal}:{last_c}{r_bal})")
 
     _footer(sheet)
     finish(wb)
@@ -2183,11 +2558,48 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
                 f'=IF({col(_VAR_VAR)}{r}{test},"favourable","unfavourable")')
     last = first + len(lines) - 1
 
+    # SUBTOTAL BY SIGN, then a real bottom line. A single "Total" summed revenue and costs
+    # together, so on a pack where costs are positive magnitudes it read revenue PLUS payroll
+    # PLUS rent -- not a subtotal of anything. It also carried no variance % and no verdict, so
+    # the one row a reader looks at first was the one row with nothing to say.
+    income_rows = [first + i for i, ln in enumerate(lines) if not bool(ln.get("is_cost"))]
+    cost_rows = [first + i for i, ln in enumerate(lines) if bool(ln.get("is_cost"))]
+
+    def subtotal(label, rows_, r, *, bold=True):
+        ws.cell(r, _VAR_LABEL, label).font = TOTAL_FONT if bold else None
+        for c in (_VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR):
+            body = "+".join(f"{col(c)}{x}" for x in rows_) if rows_ else "0"
+            cell = ws.cell(r, c, f"={body}")
+            cell.number_format = MONEY
+            if bold:
+                cell.font, cell.border = TOTAL_FONT, TOP_BORDER
+        return r
+
     r = last + 1
-    ws.cell(r, _VAR_LABEL, "Total").font = TOTAL_FONT
+    if income_rows and cost_rows:
+        subtotal("Total income", income_rows, r, bold=False)
+        r += 1
+        subtotal("Total costs", cost_rows, r, bold=False)
+        r += 1
+
+    # Net = income less costs, which is the figure the pack is actually about. Costs may arrive
+    # as positive magnitudes or as negatives, so the sign is read off the data the same way the
+    # statements read a deduction block -- summing blind would flip it for one of the two.
+    costs_positive = all((ln.get("actual") or 0) >= 0 for ln in lines if ln.get("is_cost"))
+    sign = "-" if (cost_rows and costs_positive) else "+"
+    ws.cell(r, _VAR_LABEL, "Net" if cost_rows else "Total").font = TOTAL_FONT
     for c in (_VAR_ACTUAL, _VAR_BUDGET, _VAR_VAR):
-        cell = ws.cell(r, c, f"=SUM({col(c)}{first}:{col(c)}{last})")
-        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+        inc = "+".join(f"{col(c)}{x}" for x in income_rows) or "0"
+        cst = "+".join(f"{col(c)}{x}" for x in cost_rows)
+        body = f"{inc}{sign}({cst})" if cst else inc
+        cell = ws.cell(r, c, f"={body}")
+        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOPBOT_BORDER
+    ws.cell(r, _VAR_PCT,
+            f'=IF({col(_VAR_BUDGET)}{r}=0,"n/m",'
+            f'{col(_VAR_VAR)}{r}/ABS({col(_VAR_BUDGET)}{r}))').number_format = FMT["pct"]
+    # A net result BETTER than budget is favourable whichever way the lines were signed.
+    ws.cell(r, _VAR_FLAG,
+            f'=IF({col(_VAR_VAR)}{r}>=0,"favourable","unfavourable")').font = TOTAL_FONT
 
     ws.cell(r + 2, _VAR_LABEL, DISCLAIMER).font = SUB_FONT
     ws.cell(r + 3, _VAR_LABEL, FONT_LEGEND).font = SUB_FONT
