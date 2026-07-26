@@ -229,7 +229,11 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     for i in range(len(forecast)):
         c = fc0 + i
         cl = col(c)
-        sheet.ws.cell(r_year, c, i + 1).number_format = "0"
+        # A counter, not a driver -- but written as a formula after the first column so the row
+        # extends itself if someone adds a year, and so the one remaining literal on the sheet is
+        # a single 1 rather than a hand-typed sequence a reader has to check.
+        year = 1 if i == 0 else f"={col(c - 1)}{r_year}+1"
+        sheet.ws.cell(r_year, c, year).number_format = "0"
         _put(sheet, r_df, c, f"=1/(1+{wacc})^{cl}{r_year}", "0.0000")
         _put(sheet, r_pv, c, f"={cl}{rows['dcf_fcf']}*{cl}{r_df}")
 
@@ -1420,6 +1424,38 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     r_pfsh = _kv(sheet, "Pro-forma shares outstanding",
                  f"={b}{ar['shares']}+{b}{r_newsh}", bold=True, fmt=FMT["num"])
 
+    # --- what the price actually buys ----------------------------------------------------
+    # Optional as a block: with no target book equity there is nothing to allocate against, so no
+    # goodwill is claimed rather than a plausible-looking wrong one shown.
+    asm = spec.get("assumptions") or {}
+    r_amort = None
+    if _is_num(tgt.get("book_equity")):
+        sheet.blank()
+        ws.cell(sheet.cursor, LABEL_COL, "PURCHASE PRICE ALLOCATION").font = SECTION_FONT
+        sheet.cursor += 1
+        r_bv = sheet.label_row("  Target book equity acquired")
+        ws.cell(r_bv, FIRST_DATA_COL, tgt["book_equity"]).number_format = MONEY
+        r_excess = _kv(sheet, "Excess of purchase price over book value",
+                       f"={b}{r_price}-{b}{r_bv}")
+        r_wu = _kv(sheet, "  Write-up of tangible assets to fair value",
+                   f"={a('asset_writeup')}" if _is_num(asm.get("asset_writeup")) else "=0")
+        r_intan = _kv(sheet, "  Identified intangible assets",
+                      f"={a('intangibles')}" if _is_num(asm.get("intangibles")) else "=0")
+        # Fair-value step-ups are not deductible, so they carry a deferred tax liability that
+        # increases goodwill. Leaving it out understates goodwill by the tax on every write-up.
+        r_dtl = _kv(sheet, "  Less: deferred tax on the step-up",
+                    f"=-({b}{r_wu}+{b}{r_intan})*{a('tax_rate')}")
+        r_gw = _kv(sheet, "Goodwill created",
+                   f"={b}{r_excess}-{b}{r_wu}-{b}{r_intan}-{b}{r_dtl}", bold=True)
+        _kv(sheet, "Check: allocation less purchase price (must be 0)",
+            f"={b}{r_bv}+{b}{r_wu}+{b}{r_intan}+{b}{r_dtl}+{b}{r_gw}-{b}{r_price}")
+        # The link that makes this more than a memo. New intangibles amortise, and that charge is
+        # real against pro-forma earnings -- omitting it makes every deal with meaningful
+        # intangibles look more accretive than it is.
+        if _is_num(asm.get("intangibles")) and _is_num(asm.get("intangible_life")):
+            r_amort = _kv(sheet, "Annual amortisation of the new intangibles",
+                          f"={b}{r_intan}/{a('intangible_life')}")
+
     # --- pro-forma earnings ------------------------------------------------------------
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
@@ -1435,8 +1471,14 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     r_foregone = _kv(sheet, "Less: interest foregone on cash used",
                      f"=-{b}{r_cash}*{a('interest_on_cash')}")
     r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
-    r_pfpre = _kv(sheet, "Pro-forma pre-tax income",
-                  f"={b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}")
+    r_amort_exp = None
+    if r_amort is not None:
+        r_amort_exp = _kv(sheet, "Less: amortisation of acquired intangibles",
+                          f"=-{b}{r_amort}")
+    pf_terms = f"{b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}"
+    if r_amort_exp is not None:
+        pf_terms += f"+{b}{r_amort_exp}"
+    r_pfpre = _kv(sheet, "Pro-forma pre-tax income", f"={pf_terms}")
     r_pfni = _kv(sheet, "Pro-forma net income",
                  f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
 

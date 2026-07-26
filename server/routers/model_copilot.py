@@ -90,7 +90,14 @@ SYSTEM_PROMPT = (
     "so a deal can be accretive on one mix and dilutive on another; if the user has not said how it "
     "is funded, ask rather than assuming all cash. Report the breakeven synergies alongside the "
     "accretion: 'this needs 180m of synergies to break even' is a claim they can test, where '3.4% "
-    "accretive' invites agreement. Never state the accretion yourself.\n\n"
+    "accretive' invites agreement. Never state the accretion yourself. Ask for the target's "
+    "BOOK EQUITY, and for any write-up of tangible assets, identified intangibles and their "
+    "useful life. Given book equity the sheet allocates the purchase price and shows the "
+    "goodwill; given intangibles and a life it also charges their amortisation against pro-forma "
+    "earnings. That charge is real, and a model that leaves it out reports every "
+    "intangible-heavy deal as more accretive than it is -- so if the user does not have the "
+    "figures, say the accretion is stated BEFORE purchase accounting rather than quietly "
+    "dropping it.\n\n"
 
     "CORPORATE FINANCE. Three smaller models. credit_capacity answers how much more a company "
     "could borrow before it trips a covenant. It reports capacity under the leverage test and "
@@ -627,6 +634,11 @@ def _spec_doc() -> str:
                  "cost_of_debt, interest_on_cash, tax_rate, synergies?, transaction_fee_pct?}. The "
                  "three consideration shares MUST sum to 1. Do not supply pro-forma EPS or the "
                  "accretion; both are derived.")
+    lines.append("- merger also allocates the purchase price when you give target.book_equity, "
+                 "with optional assumptions {asset_writeup, intangibles, intangible_life}. Ask "
+                 "for these: without them the model omits intangible amortisation and reports "
+                 "the deal as MORE accretive than it is. Goodwill and the deferred tax are "
+                 "derived -- never supply either.")
     lines.append("- credit_capacity is point-in-time and takes no periods: assumptions {ebitda, "
                  "ebit, existing_debt, existing_interest, cash, marginal_rate, max_leverage, "
                  "min_coverage}. It reports capacity under each covenant and the binding one.")

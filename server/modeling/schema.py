@@ -392,11 +392,22 @@ MERGER = ModelType(
         Assumption("synergies", "Pre-tax annual synergies", "money", optional=True),
         Assumption("transaction_fee_pct", "Transaction fees (% of purchase price)", "pct",
                    optional=True),
+        # Purchase price allocation. Optional as a block: with no target book equity there is
+        # nothing to allocate against, so no goodwill is claimed rather than a wrong one shown.
+        Assumption("asset_writeup", "Write-up of acquired tangible assets to fair value", "money",
+                   optional=True),
+        Assumption("intangibles", "Identified intangible assets recognised", "money",
+                   optional=True),
+        Assumption("intangible_life", "Useful life of the identified intangibles (years)", "num",
+                   optional=True),
     ),
     note=("Pro-forma EPS against the acquirer standalone, so the answer is accretion or dilution "
           "rather than a bare number. Cash costs foregone interest, new debt costs interest, and "
           "stock costs shares -- the three are not interchangeable, and the sheet also solves for "
-          "the synergies that would make the deal EPS-neutral."),
+          "the synergies that would make the deal EPS-neutral. Give the target's book equity and "
+          "the sheet also allocates the purchase price: write-ups, the deferred tax they create, "
+          "and the goodwill that falls out -- and it charges the resulting intangible "
+          "amortisation against pro-forma earnings, which omitting overstates accretion."),
 )
 
 # Sum of the parts: value each business separately and add them up. The case for it is that a
@@ -502,7 +513,7 @@ MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
 
 # The two parties' standalone figures. Both sides need earnings and a share count, or there is no
 # EPS to compare.
-MERGER_PARTY_FIELDS = ("name", "net_income", "shares", "price", "pretax_income")
+MERGER_PARTY_FIELDS = ("name", "net_income", "shares", "price", "pretax_income", "book_equity")
 
 # A precedent set is a judgement like a peer set: two deals is not a data set, and twenty stops
 # being comparable to anything.

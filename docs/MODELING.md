@@ -425,6 +425,39 @@ That breakeven is also the model's own strongest test: feeding it back in as the
 land pro-forma EPS exactly on standalone EPS. The identity runs through the mix, the new shares, both
 interest lines and tax, so an error anywhere in the chain breaks it.
 
+#### Purchase price allocation
+
+Give the target's `book_equity` and the sheet allocates what the price actually bought:
+
+```
+Purchase price for the equity
+  less  target book equity
+Excess of purchase price over book value
+  less  write-up of tangible assets to fair value
+  less  identified intangible assets
+  plus  deferred tax on the step-up
+Goodwill created
+Check: allocation less purchase price (must be 0)
+```
+
+**The deferred tax increases goodwill.** Fair-value step-ups are not deductible, so they carry a
+DTL, and that liability is part of what the price bought. Omitting it understates goodwill by the
+tax on every write-up.
+
+**The reason to have this block is not the goodwill line — it is the amortisation.** Acquired
+intangibles amortise, and that charge is real against pro-forma earnings. A merger model that skips
+it reports every intangible-heavy deal as more accretive than it is. On the worked example in the
+tests the difference is not marginal: **11.5% accretive becomes 8.7%** once a 600m intangible over
+ten years is charged. So the amortisation feeds straight into pro-forma pre-tax income, and the
+breakeven round-trip now runs through it.
+
+The block is optional, and behaves the way everything else here does when a driver is missing. No
+book equity → no allocation at all, rather than a plausible-looking wrong goodwill. Intangibles but
+no useful life → no amortisation row, because an indefinite-lived intangible is not amortised and
+inventing a life would be a charge nobody chose. The agent is told to ask for these figures, and to
+say the accretion is stated *before purchase accounting* when the user does not have them, rather
+than quietly dropping the point.
+
 ### 3h. Sum of the parts
 
 Each business valued on its own metric and multiple, then summed, less a conglomerate discount if
