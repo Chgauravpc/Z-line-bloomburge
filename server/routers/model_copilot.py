@@ -490,6 +490,75 @@ def _comps_figures(ticker: str) -> dict:
     }
 
 
+def _get_segment_candidates(ticker: str) -> str:
+    """Segments scraped from a filing, for the USER to confirm -- never an input to a build.
+
+    Same contract as get_peer_candidates and for the same reason: a suggestion the user edits,
+    not a sourced figure. `schema._validate_sotp` still demands a `source` on every segment and
+    still refuses the build without one, so nothing here can become a citation on its own.
+
+    The coverage is the honest part and it is poor: three of ten large filers. `fetch_segments`
+    was fixed to pick the right table (9 of 9 filers that publish one) and to keep segment profit
+    as well as revenue, but seven of ten still return nothing -- which is the good failure, since
+    they used to return table headers and eliminations rows dressed as businesses. So this tool
+    says plainly when it has nothing, and says per segment which measures actually came back.
+
+    That last part matters more than it looks. A row is kept only if it has REVENUE; segment
+    profit is optional. A SOTP values each part on a metric, so a revenue-only suggestion quietly
+    pushes the user onto a revenue multiple -- a modelling decision they should make deliberately
+    rather than inherit from a scraper.
+    """
+    t = (ticker or "").upper().strip()
+    # Gate on the universe before fetching. `sec_client.memoized` stores per ticker and caches
+    # the empty result too, so an ungated tool lets arbitrary strings from a chat turn grow a
+    # cache dict that has no eviction.
+    if not _UNIVERSE_BY_TICKER.get(t):
+        return (f"'{t}' is not in the covered universe -- ask the user for the segments and "
+                f"their source")
+    if not config.SEC_ENABLED:
+        return "SEC data is disabled, so segments cannot be suggested -- ask the user for them"
+
+    seg = sec_client.memoized("sec:segments", t, sec_client.fetch_segments) or {}
+    rows = seg.get("rows") or []
+    if not rows:
+        return json.dumps({
+            "ticker": t, "segments": [],
+            "note": ("WARNING: no segments could be read from this filer's tables. That is the "
+                     "common case -- roughly seven filers in ten return nothing -- and it is "
+                     "NOT evidence the company has one segment. Say so plainly and ask the user "
+                     "to name the segments and where each figure came from."),
+        })
+
+    out = []
+    for r in rows:
+        measures = [m for m in ("values", "profit") if r.get(m)]
+        out.append({
+            "segment": r.get("segment"),
+            "measures": ["revenue" if m == "values" else "segment profit" for m in measures],
+            "revenue": (r.get("values") or [None])[0],
+            "profit": (r.get("profit") or [None])[0],
+        })
+    without_profit = [s["segment"] for s in out if "segment profit" not in s["measures"]]
+
+    return json.dumps({
+        "ticker": t,
+        "periods": seg.get("periods") or [],
+        "segments": out,
+        "filing": {"form": seg.get("form"), "filed": seg.get("filingDate"),
+                   "url": seg.get("url")},
+        "note": ("SUGGESTIONS ONLY, scraped from the filing's own tables and not verified. Show "
+                 "them and ask the user to confirm, correct or replace them, exactly as you do "
+                 "with peer candidates. Every segment in a build needs a `source` the USER "
+                 "stands behind -- the filing details above are material for them to cite, not "
+                 "a citation you may supply on their behalf. A SOTP values each part on a "
+                 "metric, so ask which metric and which multiple per segment; do not choose."
+                 + ("" if not without_profit else
+                    f" WARNING: no segment profit came back for {', '.join(without_profit)}, "
+                    f"only revenue. Do not silently value those on a revenue multiple -- tell "
+                    f"the user the profit figure is missing and ask for it.")),
+    })
+
+
 def _get_comps_financials(tickers: list[str]) -> str:
     """Read-only: the figures a comps table would use, so they can be discussed before building.
 
@@ -830,6 +899,14 @@ def _spec_doc() -> str:
                  "interest itself, so a figure already net of it charges interest twice and "
                  "understates every repayment. Ask the user for it on that basis; do not reuse "
                  "an operating cash-flow figure unless they confirm it is pre-interest.")
+    lines.append("- three_statement also takes an OPTIONAL `capex` object: {opening_ppe, "
+                 "additions (one figure per period), life (in periods), salvage, method}. method "
+                 "is 'straight_line' or 'declining_balance' and becomes a CELL the reader can "
+                 "switch. Given it, the model gains a capex schedule rolling PP&E forward, and "
+                 "the rows you tag role='da', role='capex' and role='ppe' are driven from it. "
+                 "Ask for salvage and life outright -- there is no default, because both set the "
+                 "depreciation charge and therefore EBIT and tax. Salvage is often zero, but it "
+                 "has to be the user saying so.")
     lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
                  "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
     lines.append("- merger takes `acquirer` and `target` objects {name, net_income, pretax_income, "
@@ -914,6 +991,29 @@ TOOL_SCHEMAS = [
                 "themselves. The result reports how many candidates share the target's "
                 "industry, and warns when none do -- pass that warning on rather than "
                 "presenting a same-sector list as a peer set."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ticker": {"type": "string"}},
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_segment_candidates",
+            "description": (
+                "Suggest business segments for a sum-of-the-parts, scraped from the filer's own "
+                "segment table. SUGGESTIONS ONLY -- show them and have the user confirm, correct "
+                "or replace them, the same way you do with get_peer_candidates. Coverage is poor "
+                "and honest about it: roughly three filers in ten return anything, and an empty "
+                "result means the table could not be read, NOT that the company has one segment. "
+                "Segment profit is often missing where revenue is present, and the result says "
+                "so per segment -- do not value a segment on revenue just because that is what "
+                "came back. Every segment in a build still needs a `source` the user stands "
+                "behind; the filing reference here is material for them to cite, not a citation "
+                "you may supply for them."
             ),
             "parameters": {
                 "type": "object",
@@ -1075,6 +1175,7 @@ TOOL_IMPLS = {
     "get_sec_financials": _get_sec_financials,
     "get_uploaded_inputs": _get_uploaded_inputs,
     "get_peer_candidates": _get_peer_candidates,
+    "get_segment_candidates": _get_segment_candidates,
     "get_comps_financials": _get_comps_financials,
     "build_model": _build_model,
     "build_comps": _build_comps,
@@ -1088,6 +1189,7 @@ def _tools(session: Session) -> dict:
         "get_sec_financials": _get_sec_financials,
         "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
         "get_peer_candidates": _get_peer_candidates,
+        "get_segment_candidates": _get_segment_candidates,
         "get_comps_financials": lambda tickers=None, **_: _get_comps_financials(tickers),
         "build_model": lambda spec=None, **_: _build_model(session, spec),
         "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,

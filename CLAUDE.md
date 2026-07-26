@@ -105,13 +105,17 @@ These are not style preferences. Each one is a bug this repo already shipped and
 
 ---
 
-## 5. The large feature: Modeling Agent v3 — the linked operating model
+## 5. Delivered: Modeling Agent v3 — the linked operating model
 
-### 5.1 Why this is next, and how it was chosen
+> **Built.** Kept because the reasoning is still load-bearing — the interest chain, the
+> pre-interest trap and the role mechanics all constrain anything added to the engine next.
+> The ledger in §8 records what landed. The feature now in flight is §6.
+
+### 5.1 Why it was chosen, and what it fixed
 
 Issue #37 (Modeling Agent v2) is **delivered**: fifteen model types, all reachable, all building
-workbooks of live formulas, and green throughout. What follows is not a continuation of that roadmap —
-it is the gaps that survived it, each re-verified by grep at `f1efec5`:
+workbooks of live formulas, and green throughout. What follows was not a continuation of that
+roadmap — it was the gaps that survived it, each re-verified by grep at `f1efec5`:
 
 | Gap | Evidence | Why it matters |
 | --- | --- | --- |
@@ -465,7 +469,125 @@ Do not reopen these without new information — each has a written argument behi
 
 ---
 
-## 6. Working agreements
+## 6. The next large feature: the adaptive terminal
+
+**One terminal, many shapes.** The base and its data stay shared; what changes per customer is
+which tools, dashboards, alerts, templates and research outputs are put in front of them, driven
+by their **role, intent and industry**.
+
+Two decisions are already made, and the rest of this section assumes them:
+
+- **Declared, then AI-suggests, user-confirms.** The user states role and industry; the AI may
+  propose refinements and the user accepts or rejects them. This is the pattern the codebase
+  already uses twice — `get_peer_candidates` and `get_segment_candidates` both suggest and require
+  confirmation — and it is what keeps every adaptation traceable to something a human agreed to.
+- **Re-arrange what exists; do not generate new surfaces.** Tab order and visibility, screener
+  defaults, alert thresholds, which model types are offered first, and extra context in the two
+  copilot prompts. A configuration layer over the terminal that is already built and tested.
+
+### 6.1 What is actually there today — checked, not assumed
+
+Verified at `f1efec5`. The short version: **there is no user layer to extend, so this is a new
+foundation rather than a modification of one.**
+
+| Surface | State |
+| --- | --- |
+| `zlcg.db` | `users`, `sessions`, `identity_keys`, `one_time_keys`, `messages`. **No profile, role, industry or preference anywhere.** |
+| Migrations on `zlcg.db` | **None.** `db.py` is one `CREATE TABLE IF NOT EXISTS` block with **zero** occurrences of `user_version` — unlike `ferc.db` and `rag.db`, which are versioned. |
+| Auth plumbing | `auth.get_current_user` and `get_current_user_optional` exist as Cookie dependencies — and are used by **exactly three routers**: `auth`, `keys`, `messages`. |
+| Both copilots | Read **no cookie at all**. `model_copilot.Session` carries `upload_token` and `ticker`; neither router knows who is asking. |
+| Per-user state | Three browser-local `localStorage` stores — `watchlist.ts`, `positions.ts`, `orders.ts`. None reaches the server. |
+| Tabs | A hardcoded `TABS` array in `components/terminal-tabs.tsx`. |
+| Nearest thing to "industry" | The GICS sector on each universe row (`UniverseItem.s`), 11 values, tagged in `config.py`. A filter, not a profile. |
+
+### 6.2 Prerequisites
+
+**P1-a · Give `zlcg.db` a migration mechanism before adding a single column.** It is the
+irreplaceable database — password hashes and E2EE key material — and it has no versioning.
+`CREATE TABLE IF NOT EXISTS` cannot alter a table that already exists, so the moment a profile
+table needs a second column there is no way to add one to a live database. Mirror
+`ferc_store`'s `PRAGMA user_version` ladder, and remember rule §3.6: append, never edit.
+
+**P1-b · Decide what a profile *is*, in writing, before storing one.** Role, industry and intent
+must be **bounded vocabularies**, not free text. Two reasons, and the second is the serious one:
+they key into configuration lookups, and anything free-text that reaches a system prompt is an
+injection surface. Reuse the **existing 11 GICS sectors** for industry rather than inventing a
+second taxonomy that will drift from `config.py`.
+
+**P1-c · Authenticate the surfaces that will personalise — with the *optional* dependency.**
+Everything except MSG works logged-out today, and this feature must not change that. Use
+`get_current_user_optional` so an anonymous user gets the default terminal rather than a 401.
+A personalisation layer that forces a login is a worse product than no personalisation.
+
+**P1-d · Decide where the profile lives.** Server-side (follows the user across browsers, needs
+auth) or `localStorage` like the three existing stores (works logged-out, does not follow).
+Recommended: **server-side, with the local stores left exactly as they are** — they are a
+different thing, and migrating them is not part of this.
+
+### 6.3 Sub-plan A — the profile
+
+Table keyed on `users.id`, behind the new migration ladder. `GET`/`PUT /api/profile` using
+`get_current_user`. An onboarding step that asks role and industry once, and a settings surface to
+change them. **No consumer yet** — this sub-plan ends with the data stored and readable.
+
+**Done when:** a profile survives a restart and a new browser, and the terminal is byte-identical
+for a user who has not set one.
+
+### 6.4 Sub-plan B — feed it to the copilots first
+
+*Do this before any UI work.* It is the cheapest consumer, the easiest to reverse, and it answers
+the question the rest of the feature rests on: **is this data actually useful?**
+
+Thread `get_current_user_optional` into `/api/copilot` and `/api/model/chat`, and append the
+profile to the system prompt — which for the AI console means extending `_build_system_prompt()`,
+already assembled per request from three parts, so there is a seam. A utility analyst asking about
+"capacity" means something different from a software analyst, and the FERC caveats matter far more
+to one than the other.
+
+**Watch for:** the prompt is sent once per question and tool schemas go on every round (§7 of
+`ARCHITECTURE.md`), so profile context belongs in the **prompt**, never in tool descriptions.
+
+**Done when:** two users with different profiles get materially different answers to the same
+question, and a user with no profile gets exactly today's answer.
+
+### 6.5 Sub-plan C — re-arrange the surfaces
+
+Tab order and visibility, default screener filters, default sector on the six filtering tabs,
+alert thresholds, and the order model types are offered in. `TABS` stops being a constant and
+becomes data with the current array as the default.
+
+**The rule that makes this safe: adapt by ORDERING, not by HIDING — and never silently.** A user
+who cannot see a panel cannot tell whether it is empty, broken or merely deprioritised. That is
+the `withFallback` failure in a new costume (rule §3.3): the interface asserting a state that is
+not true. Anything demoted stays reachable, and the screen says it has been personalised with a
+one-click way back to the default.
+
+### 6.6 Sub-plan D — the AI suggests, the user confirms
+
+Only after C. The model proposes a change ("you have opened utilities eleven times this week —
+default the screener to them?"), the user accepts or rejects, and **nothing changes until they
+do.** Copy `get_peer_candidates` exactly: a shortlist with a `note` explaining the basis, a
+`WARNING:` branch when the evidence is thin, and no path from suggestion to applied state that
+skips the user.
+
+### 6.7 Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| **A wrong inference is invisible.** The user never sees the panel they were never shown, so a bad adaptation cannot be reported and reinforces itself. | §6.5's rule. Order, never hide; always disclose; always one click back. |
+| **Free-text profile fields reaching a system prompt.** Direct injection into both copilots. | P1-b: bounded vocabularies. If free text is ever wanted, it goes in a field the prompt quotes as data, never as instruction. |
+| **Per-user data in `cache.py`.** It is named `TTLCache` and has neither TTL nor eviction (rule §3.7); a per-user key set is exactly the unbounded leak it warns about. | Profiles live in SQLite. If a read-through cache is wanted, it needs eviction first. |
+| **A migration mistake on the irreplaceable database.** | P1-a, plus rule §3.6. Back up `zlcg.db` before the first run; it is the one file here that cannot be rebuilt. |
+| **Personalisation as a substitute for coverage.** Quietly narrowing what a user sees can hide that a data source is down. | The three panel states (loading / error / empty) stay untouched. Personalisation reorders them; it never replaces one. |
+
+### 6.8 Out of scope for now
+
+**Generated surfaces** — dashboards or panels the AI composes that do not exist as code. It is the
+version of this that collides hardest with the no-fabrication and no-mock-data rules, and it
+cannot be reached from here without first proving the profile is useful (B) and that reordering
+helps (C). Revisit after both.
+
+## 7. Working agreements
 
 - **Isolate before editing.** Parallel sessions run in this checkout — during the writing of this
   file another one committed `619b5f2` underneath me. Use a worktree; never push to `main`.
@@ -476,16 +598,24 @@ Do not reopen these without new information — each has a written argument behi
   code is noise here.
 - **Ask for steps or docs and you get the finished text**, not a plan to write it.
 
-## 7. Ledger — update this when you finish a piece
+## 8. Ledger — update this when you finish a piece
 
 | Item | State | Notes |
 | --- | --- | --- |
 | Issue #37 — Modeling Agent v2 | ✅ Delivered | 15 types, all reachable |
-| P0-a land `feat/statements-reachable-and-ebitda` | ⬜ Open | 7 commits ahead of `main`. Needs a human: it is a merge to `main` |
+| P0-a land `feat/statements-reachable-and-ebitda` | ⏳ PR #58 | Down to ONE commit (`619b5f2`) -- #53/#55/#56 landed the rest. Conflicts with `main` resolved, mergeable, CI green. Merging is a human's call |
 | P0-b interest decision written into `MODELING.md` | ✅ Done | `MODELING.md` §3b — the chain drawn edge by edge, plus the two cycle traps and the pre-interest trap |
 | P0-c interest-vs-tranches conflict rule | ✅ Done | Resolved by construction: the interest ROW is driven by the schedule rather than competing with it, so there are never two sources |
-| P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. 1005 tests |
+| P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. Reopened by sub-plan A, which supplied the missing liability driver |
 | C item 3 — three contradictory tool descriptions | ✅ Done | All three rewritten; `TOOL_IMPLS` added so the roster is checkable past `_tools`' lambdas, with pins that fail on each old text |
 | Sub-plan A — debt link into `three_statement` | ✅ Done | Four-sheet workbook, three links by role, debt tie-out reads 0, no cycle. `cash_available` required and pre-interest (option 1) |
-| Sub-plan B — capex / depreciation schedule | ⬜ Open | After A |
-| Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |
+| Sub-plan B — capex / depreciation schedule | ✅ Done | PP&E rolls forward, method switchable from a cell via CHOOSE over both arms, `ppe`/`capex` roles, audit exercises the block |
+| Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it. Roster pins now cover every tool, so a new one cannot skip the guard |
+| **§6 adaptive terminal** — P1-a `zlcg.db` migrations | ⬜ Open | Hard gate. No `user_version` today, and it is the irreplaceable database |
+| P1-b profile vocabulary written down | ⬜ Open | Bounded, not free text. Reuse the 11 GICS sectors for industry |
+| P1-c authenticate with the OPTIONAL dependency | ⬜ Open | Anonymous users must keep today's terminal, not get a 401 |
+| P1-d where the profile lives | ⬜ Open | Recommend server-side; leave the three localStorage stores alone |
+| §6 A — the profile itself | ⬜ Open | Stored and readable, no consumer |
+| §6 B — feed it to the copilots | ⬜ Open | Cheapest consumer; proves the data is useful before any UI churn |
+| §6 C — re-arrange surfaces | ⬜ Open | Order, never hide; always disclose; always one click back |
+| §6 D — AI suggests, user confirms | ⬜ Open | After C. Copy `get_peer_candidates` exactly |

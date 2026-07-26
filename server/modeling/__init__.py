@@ -122,6 +122,25 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
                  "projection would total the driven rows and zero the rest, so the "
                  "assets = liabilities + equity check would read a large non-zero")
 
+    if model.key == "three_statement" and isinstance(spec.get("capex"), dict):
+        # The schedule builds whether or not anything reads it, so an untagged model gets a
+        # correct capex sheet whose figures reach none of the three statements -- a workbook
+        # that looks complete and quietly is not. Each row is reported on its own, because
+        # tagging one and forgetting another is the likely mistake, not forgetting all three.
+        tagged = {r.get("role") for rows in (spec.get("sections") or {}).values()
+                  if isinstance(rows, list) for r in rows if isinstance(r, dict)}
+        for role, where, cost in (
+                ("da", "the depreciation and amortisation line in a cost section",
+                 "the schedule's depreciation never reaches the P&L, so EBIT and every figure "
+                 "below it ignore it, and there is no EBITDA row"),
+                ("capex", "the capital expenditure line in the investing section",
+                 "the cash flow does not show the spending the schedule is depreciating"),
+                ("ppe", "the property, plant and equipment line on the balance sheet",
+                 "the balance sheet keeps its supplied PP&E instead of the schedule's, so the "
+                 "two can disagree with nothing on the page to say so")):
+            if role not in tagged:
+                miss(f"capex schedule link to role='{role}'", f"role='{role}' on {where}", cost)
+
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []
         rows += (spec.get("sections") or {}).get("cost_of_revenue") or []

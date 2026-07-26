@@ -126,6 +126,11 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
     if debt_sheet:
         _link_debt_into_statements(is_sheet, cf_sheet, debt_sheet, debt, spec)
 
+    all_periods = list(spec.get("periods") or []) + list(spec.get("forecast_periods") or [])
+    capex_sheet, capex_rows = _write_capex_block(wb, spec, all_periods)
+    if capex_sheet:
+        _link_capex_into_statements(is_sheet, cf_sheet, capex_sheet, capex_rows, spec)
+
     bs_model = parts["balance_sheet"]
     bs = _new_sheet(wb, bs_model, spec)
 
@@ -142,6 +147,8 @@ def build_three_statement(model: schema.ModelType, spec: dict) -> Workbook:
             # The closing balance the schedule actually arrived at, not a figure re-derived
             # here. Two derivations of one number is two things to keep in step.
             return f"='{debt_sheet.ws.title}'!{col(c)}{debt['closing']}"
+        if role == "ppe" and capex_sheet:
+            return f"='{capex_sheet.ws.title}'!{col(c)}{capex_rows['closing']}"
         return None
 
     # The balance sheet does not forecast on its own (schema.BALANCE_SHEET.supports_forecast
@@ -193,6 +200,111 @@ def _debt_schedule_sheet(wb, spec: dict):
     rows = _write_debt_block(ds, flat, list(ds.data_cols()), ds.rows["cash_available"])
     _footer(ds)
     return ds, rows
+
+
+_DEPRECIATION_NOTE = (
+    "Depreciation is charged on the GROSS asset base -- opening PP&E plus everything added since "
+    "-- not on the written-down balance, and every addition is depreciated over the same life "
+    "from the period it arrives. Per-asset vintages would need a life for each addition, which "
+    "this block does not ask for.")
+
+
+def _write_capex_block(wb, spec: dict, periods: list[str]):
+    """PP&E rolling forward, with the depreciation method switchable from a cell.
+
+    Returns (sheet, rows) or (None, None) when the caller supplied no capex.
+
+    **The method is a CHOOSE over both arms, not a branch taken here.** An Excel formula cannot
+    take its function name from a cell, so the only way to make the selector real is to compute
+    straight-line and declining-balance side by side and pick between them. Deciding it in Python
+    and emitting one function would look identical on the page and ship a selector that does
+    nothing -- the reader would change the cell and watch the model not move, which is exactly
+    the class of silent wrongness this engine exists to avoid. Both arms are always evaluated
+    and neither can divide by zero, so unlike the `n/m` guards this does not need `IF`.
+
+    `DDB` needs to know which period of the asset's life it is in and `SLN` does not, hence the
+    age counter -- one literal `1` seeded in the first column with `=prior+1` after it, the same
+    construction the DCF's discount period uses and exempted the same way.
+    """
+    capex = spec.get("capex")
+    if not isinstance(capex, dict):
+        return None, None
+
+    model = schema.MODEL_TYPES["three_statement"]
+    ws = wb.create_sheet()
+    ws.title = "Capex Schedule"
+    sheet = Sheet(ws, periods, [])
+    sheet.title(f"{spec.get('company') or 'Model'} -- Capital Expenditure and Depreciation",
+                f"Units: {spec.get('units')}" if spec.get("units") else UNITS_UNSTATED)
+    sheet.note(_DEPRECIATION_NOTE)
+
+    b = col(FIRST_DATA_COL)
+    ws.cell(sheet.cursor, LABEL_COL, "ASSUMPTIONS").font = SECTION_FONT
+    sheet.cursor += 1
+    methods = schema.DEPRECIATION_METHODS
+    legend = " ".join(f"{i + 1}={m.replace('_', ' ')}" for i, m in enumerate(methods))
+    chosen = capex.get("method") or methods[0]
+    r_method = _kv(sheet, f"Depreciation method ({legend})",
+                   methods.index(chosen) + 1, fmt="0")
+    r_life = _kv(sheet, "Useful life (periods)", capex["life"], fmt="0.0")
+    r_salvage = _kv(sheet, "Salvage value", capex["salvage"])
+    sheet.blank()
+    sheet.period_header()
+
+    r_open = sheet.label_row("Opening PP&E")
+    r_add = sheet.label_row("Additions (capital expenditure)")
+    r_gross = sheet.label_row("Gross asset base (cumulative cost)")
+    r_age = sheet.label_row("Period of the asset's life")
+    r_dep = sheet.label_row("Depreciation")
+    r_close = sheet.label_row("Closing PP&E", TOTAL_FONT)
+
+    life, salv = f"${b}${r_life}", f"${b}${r_salvage}"
+    for i, c in enumerate(sheet.data_cols()):
+        cl, prev = col(c), col(c - 1)
+        _put(sheet, r_add, c, capex["additions"][i])
+        if i == 0:
+            _put(sheet, r_open, c, capex["opening_ppe"])
+            _put(sheet, r_gross, c, f"={cl}{r_open}+{cl}{r_add}")
+            # The one literal in the block, and it is an index rather than financial data --
+            # the same exemption the DCF's discount period carries, allowed by label and value.
+            _put(sheet, r_age, c, 1)
+        else:
+            _put(sheet, r_open, c, f"={prev}{r_close}")
+            _put(sheet, r_gross, c, f"={prev}{r_gross}+{cl}{r_add}")
+            _put(sheet, r_age, c, f"={prev}{r_age}+1")
+        _put(sheet, r_dep, c,
+             f"=CHOOSE(${b}${r_method},"
+             f"SLN({cl}{r_gross},{salv},{life}),"
+             f"DDB({cl}{r_gross},{salv},{life},{cl}{r_age}))")
+        _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_add}-{cl}{r_dep}")
+
+    _footer(sheet)
+    return sheet, {"opening": r_open, "additions": r_add, "depreciation": r_dep,
+                   "closing": r_close}
+
+
+def _link_capex_into_statements(is_sheet: Sheet, cf_sheet: Sheet, cx: Sheet, capex_rows: dict,
+                                spec: dict) -> None:
+    """Depreciation onto the P&L's D&A line, capital expenditure into investing.
+
+    `role="da"` is already consumed -- `schema.INCOME_STATEMENT` reconciles EBITDA through it --
+    so the P&L end needs no new role, only a link on the row the caller already tagged. The sign
+    is derived the same way the debt links derive theirs, and it matters more here: the add-back
+    reads the row's orientation, so a depreciation charge arriving with the wrong sign would put
+    EBITDA out by twice the charge while every figure on the page still looked reasonable.
+    """
+    title = cx.ws.title
+    for sheet, role, src in ((is_sheet, "role:da", capex_rows["depreciation"]),
+                             (cf_sheet, "role:capex", capex_rows["additions"])):
+        row = sheet.rows.get(role)
+        if not row:
+            continue
+        sec = _section_of_role(spec, role.split(":", 1)[1])
+        contribution = (-1 if (sec and sec.deduction) else 1)
+        contribution *= sheet.orientations.get(role, 1)
+        sign = "" if contribution < 0 else "-"
+        for c in sheet.data_cols():
+            _put(sheet, row, c, f"={sign}'{title}'!{col(c)}{src}")
 
 
 def _link_debt_into_statements(is_sheet: Sheet, cf_sheet: Sheet, ds: Sheet, debt: dict,
