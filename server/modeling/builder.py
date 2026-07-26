@@ -15,6 +15,8 @@ formula may reference a row defined below it (cash flow's beginning-cash points 
 cash). Pass two writes the cells.
 """
 
+from datetime import datetime, timezone
+
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -29,7 +31,22 @@ HEAD_FONT = Font(bold=True, size=10, color="FFFFFF")
 SECTION_FONT = Font(bold=True, size=10)
 TOTAL_FONT = Font(bold=True)
 CHECK_FONT = Font(bold=True, italic=True)
-HEAD_FILL = PatternFill("solid", fgColor="1F3864")
+def prepared_line() -> str:
+    """When the file was built. An undated model is not a document anyone can file.
+
+    Deliberately says PREPARED and not "as at": this is the build timestamp, which is a fact
+    about the file. The as-of date of the FIGURES belongs to whoever supplied them, and claiming
+    the two are the same would be exactly the kind of quiet assertion this engine avoids.
+    """
+    return f"Prepared {datetime.now(timezone.utc):%d %b %Y %H:%M} UTC"
+
+
+# Past this the label column starts crowding the figures off a printed page, and a label that
+# long is better shortened than accommodated.
+_LABEL_COL_MAX = 78
+
+HEAD_FILL_RGB = "1F3864"
+HEAD_FILL = PatternFill("solid", fgColor=HEAD_FILL_RGB)
 ASSUM_FILL = PatternFill("solid", fgColor="FFF2CC")
 TOP_BORDER = Border(top=Side(style="thin"))
 TOPBOT_BORDER = Border(top=Side(style="thin"), bottom=Side(style="double"))
@@ -91,7 +108,8 @@ class Sheet:
         if subtitle:
             self.ws.cell(self.cursor, LABEL_COL, subtitle).font = SUB_FONT
             self.cursor += 1
-        self.cursor += 1
+        self.ws.cell(self.cursor, LABEL_COL, prepared_line()).font = SUB_FONT
+        self.cursor += 2
 
     def note(self, text: str) -> None:
         if not text:
@@ -338,14 +356,59 @@ def _mark_provenance(ws) -> None:
             cell.font = Font(name=f.name, size=f.size, bold=f.bold, italic=f.italic, color=color)
 
 
+def _header_row(ws) -> int:
+    """The last row of the sheet's own headings -- the period header where there is one, else the
+    title block. Everything above it should stay on screen when the reader scrolls."""
+    for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
+        for cell in row:
+            if cell.fill is not None and getattr(cell.fill, "fgColor", None) is not None \
+                    and cell.fill.fgColor.rgb == f"00{HEAD_FILL_RGB}":
+                return cell.row
+    return 0
+
+
 def finish(wb) -> None:
-    """Column widths, the font convention, and the flag that makes Excel recalculate on open.
+    """Column widths, the font convention, print setup, and the recalculate-on-open flag.
+
     Without that flag a reader can see empty derived cells until they force a recalc, which reads
-    as a broken file rather than as an unevaluated one."""
+    as a broken file rather than as an unevaluated one.
+
+    The rest is presentation, and it is not decoration: these files get scrolled, printed and
+    passed around. A ninety-row LBO whose period headings scroll off the top, or that prints
+    across four ragged pages, is a model someone has to fight before they can read it -- and a
+    reader who is fighting the file is not checking the arithmetic.
+    """
     for ws in wb.worksheets:
-        ws.column_dimensions["A"].width = 42
+        # Size the label column to what is actually in it. A fixed 46 truncated real rows -- the
+        # debt schedule has a 71-character label with a figure beside it -- and a truncated label
+        # is the first thing a reader notices and the last thing they forgive. Only labels with a
+        # VALUE beside them can truncate: a section heading or the footer note sits above empty
+        # cells and overflows across them, which is ordinary and reads fine, so widening for
+        # those would leave every sheet with a column nobody wants.
+        longest = max((len(c.value) for c in ws["A"]
+                       if isinstance(c.value, str) and ws.cell(c.row, 2).value is not None),
+                      default=0)
+        ws.column_dimensions["A"].width = min(max(longest + 1, 46), _LABEL_COL_MAX)
         for i in range(FIRST_DATA_COL, FIRST_DATA_COL + 24):
             ws.column_dimensions[col(i)].width = 14
-        ws.freeze_panes = "B1"
+
+        # Freeze BELOW the period headings, not just left of column A. Freezing "B1" kept the
+        # labels but let the column headings scroll away, so on the long models a reader ended up
+        # counting columns to work out which year they were looking at.
+        head = _header_row(ws)
+        ws.freeze_panes = f"{col(FIRST_DATA_COL)}{head + 1}" if head else "B1"
+
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.print_options.horizontalCentered = True
+        # Repeat the label column and the headings on every printed page, so page three is still
+        # readable on its own.
+        ws.print_title_cols = "A:A"
+        if head:
+            ws.print_title_rows = f"1:{head}"
+        ws.sheet_properties.tabColor = HEAD_FILL_RGB
+
         _mark_provenance(ws)
     wb.calculation.fullCalcOnLoad = True

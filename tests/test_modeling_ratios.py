@@ -60,15 +60,15 @@ EXPECTED = {
     "Gross margin": (1000 - 600) / 1000,
     "EBITDA margin": 250 / 1000,
     "Net margin": 135 / 1000,
-    "Return on equity (ROE)": 135 / 900,
-    "Return on assets (ROA)": 135 / 2000,
+    "Return on equity (ROE, period-end equity)": 135 / 900,
+    "Return on assets (ROA, period-end assets)": 135 / 2000,
     "Effective tax rate": 45 / 180,
     "NOPAT (EBIT x (1 - effective tax rate))": 200 * (1 - 45 / 180),
     "Invested capital (debt + equity - cash)": 600 + 900 - 100,
-    "Return on invested capital (ROIC)": (200 * (1 - 45 / 180)) / (600 + 900 - 100),
+    "Return on invested capital (ROIC, period-end capital)": (200 * (1 - 45 / 180)) / (600 + 900 - 100),
     "Current ratio": 500 / 400,
     "Quick ratio (excluding inventory)": (500 - 150) / 400,
-    "Debt / EBITDA": 600 / 250,
+    "Gross debt / EBITDA": 600 / 250,
     "Debt / equity": 600 / 900,
     "Interest coverage (EBIT / interest)": 200 / 20,
     "Days sales outstanding (DSO)": 200 / 1000 * 365,
@@ -136,7 +136,7 @@ def test_a_bank_shaped_filing_omits_the_ratios_it_cannot_support():
                    "Cash conversion cycle (DSO + DIO - DPO)", "Net working capital"):
         assert absent not in got, f"{absent} cannot be computed and must not appear"
     # What the filing does support is still there.
-    for present in ("EBITDA margin", "Return on equity (ROE)", "Debt / EBITDA",
+    for present in ("EBITDA margin", "Return on equity (ROE, period-end equity)", "Gross debt / EBITDA",
                     "Interest coverage (EBIT / interest)"):
         assert present in got
 
@@ -273,3 +273,69 @@ def test_the_tool_refuses_a_ticker_with_no_filings(seeded, monkeypatch):
     assert "no SEC financial data" in out
     assert "do not supply your own" in out
     assert session.download is None
+
+
+# --- return ratios pair a flow with an AVERAGE balance ---------------------------------------
+#
+# A return ratio divides a full year of income by a stock measured at one instant, so the
+# denominator belongs on an average. Using the closing balance understates ROE for a company that
+# grew its book value and overstates it after a buyback -- on a live probe Apple's equity moved
+# 62% in a single year, which puts ROE about a quarter out.
+
+PRIORS = {"assetsPrior": 1800.0, "equityPrior": 700.0,
+          "totalDebtPrior": 500.0, "cashPrior": 80.0}
+
+
+def _with_priors(**over):
+    return build(drivers=dict(FIGURES, **PRIORS, **over))
+
+
+def test_the_average_variant_is_used_when_a_prior_balance_exists():
+    ws, data = _with_priors()
+    labels = [c.value for c in ws["A"] if isinstance(c.value, str)]
+    assert "Return on equity (ROE, average equity)" in labels
+    assert "Return on equity (ROE, period-end equity)" not in labels
+
+
+def test_roe_divides_by_the_average_of_the_two_balances():
+    _ws, data = _with_priors()
+    ev = evaluator(data)
+    expected = FIGURES["netIncome"] / ((FIGURES["equity"] + PRIORS["equityPrior"]) / 2)
+    assert ev.at("Return on equity (ROE, average equity)") == pytest.approx(expected)
+
+
+def test_roa_and_roic_average_too():
+    _ws, data = _with_priors()
+    ev = evaluator(data)
+    assert ev.at("Return on assets (ROA, average assets)") == pytest.approx(
+        FIGURES["netIncome"] / ((FIGURES["assets"] + PRIORS["assetsPrior"]) / 2))
+    assert ev.at("Return on invested capital (ROIC, average capital)") > 0
+
+
+def test_it_falls_back_to_period_end_and_says_so():
+    """Absent a prior balance the ratio is still worth having -- but the label has to stop
+    claiming an average it did not compute."""
+    ws, _data = build()
+    labels = [c.value for c in ws["A"] if isinstance(c.value, str)]
+    assert "Return on equity (ROE, period-end equity)" in labels
+    assert "Return on equity (ROE, average equity)" not in labels
+
+
+def test_leverage_is_reported_net_as_well_as_gross():
+    """Net debt / EBITDA is what every credit committee, covenant and rating agency quotes;
+    gross alone reads a turn or two higher than the number in the issuer's own credit deck."""
+    _ws, data = build()
+    ev = evaluator(data)
+    gross = ev.at("Gross debt / EBITDA")
+    net = ev.at("Net debt / EBITDA")
+    assert net < gross
+    assert net == pytest.approx(
+        (FIGURES["totalDebt"] - FIGURES["cash"]) / FIGURES["ebitda"])
+
+
+def test_a_negatively_tagged_interest_expense_does_not_invert_coverage():
+    """Filers tag interest expense with inconsistent sign, and a negative coverage ratio is
+    meaningless -- it reads as a broken model rather than as a sign convention."""
+    _ws, data = build(drivers=dict(FIGURES,
+                                   interestExpense=-FIGURES["interestExpense"]))
+    assert evaluator(data).at("Interest coverage (EBIT / interest)") > 0

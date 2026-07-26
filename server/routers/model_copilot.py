@@ -65,6 +65,14 @@ SYSTEM_PROMPT = (
     "subtotals, margins, EBIT, net income, free cash flow, discount factors, enterprise value, "
     "every comps multiple. You cannot supply any of them and must not try.\n\n"
 
+    "ALWAYS PASS `company` AND `units`. A workbook whose magnitudes are unlabelled is not "
+    "usable -- 1,000 could be thousands, millions or dollars and the reader cannot tell. Infer "
+    "the units from how the user talks if you reasonably can ('$4bn revenue' means USD "
+    "millions if you scale it, or USD billions if you do not -- pass whichever matches the "
+    "figures you send) and ask outright if you cannot. The sheet prints 'Units: NOT STATED' "
+    "when you omit it, which is a defect in the deliverable, not a neutral default. Use the "
+    "company's real name, not the ticker, when you know it.\n\n"
+
     "COMPS. When the user wants comparable companies: if they have not named the peer set, "
     "call get_peer_candidates(ticker) and show the suggestions for them to edit; then call "
     "build_comps(target, tickers) with 3 to 8 peers. You pass ONLY tickers -- the engine sources "
@@ -206,8 +214,12 @@ class ChatBody(BaseModel):
 class Session:
     """Per-request state the tools close over: what was attached, and what got built."""
 
-    def __init__(self, upload_token: str | None):
+    def __init__(self, upload_token: str | None, ticker: str | None = None):
         self.upload_token = upload_token
+        # The ticker the page is showing, if any. A fallback for tools the model calls without
+        # one, so a missing argument becomes a build rather than a question the user has
+        # already answered.
+        self.ticker = (ticker or "").upper().strip() or None
         self.download: dict | None = None
 
 
@@ -277,8 +289,27 @@ def _get_uploaded_inputs(session: Session) -> str:
                  "they are."),
     })
 
+def _sic_for(ticker: str) -> tuple[str, str]:
+    """The filer's own SIC code and its description, from the SEC submissions cache."""
+    meta = ((cache.get("sec:filings") or {}).get(ticker) or {}).get("meta") or {}
+    return str(meta.get("sic") or ""), str(meta.get("sicDescription") or "")
+
+
 def _get_peer_candidates(ticker: str) -> str:
-    """Same-sector names ranked by market-cap proximity, for the user to edit.
+    """Peers ranked by BUSINESS first, then by size. Same-sector-and-size is not a peer set.
+
+    GICS sector is far too coarse to pick comparables from. "Industrials" holds 259 names in
+    this universe -- airlines, defence primes, staffing firms, waste haulers and railroads -- so
+    ranking it by market-cap proximity handed Norfolk Southern a peer set of Honeywell, Northrop
+    Grumman, Cintas and Johnson Controls, while Union Pacific and CSX sat in the same universe
+    and never surfaced. Every multiple in the resulting table would have been meaningless.
+
+    So the primary key is the filer's own **SIC code**, taken from its SEC submissions rather
+    than assigned by us: NSC, UNP, CSX, CP and CNI all report 4011, "Railroads, Line-Haul
+    Operating". Exact SIC ranks first, then the 3-digit SIC group (a looser industry grouping,
+    which keeps a candidate list usable for a filer with few exact matches), then sector as a
+    last resort. Market-cap proximity only ever orders WITHIN a tier -- size breaks ties between
+    comparable businesses; it does not make two businesses comparable.
 
     Market cap comes from the fundamentals cache (`mc`, in billions) -- the quotes cache holds
     price/change/volume only, so reading a market cap from it yields None for every name and
@@ -291,20 +322,51 @@ def _get_peer_candidates(ticker: str) -> str:
     _, sector = meta
     funds = cache.get("fundamentals") or {}
     target_mc = (funds.get(t) or {}).get("mc")
-    candidates = [
-        {"ticker": tk, "name": n, "marketCapB": (funds.get(tk) or {}).get("mc")}
-        for tk, (n, s) in _UNIVERSE_BY_TICKER.items()
-        if s == sector and tk != t and (funds.get(tk) or {}).get("mc") is not None
-    ]
-    if target_mc:
-        candidates.sort(key=lambda c: abs(c["marketCapB"] - target_mc))
-    else:
-        candidates.sort(key=lambda c: -c["marketCapB"])
+    target_sic, target_sic_desc = _sic_for(t)
+
+    def tier(candidate_sic: str) -> int:
+        """0 = same industry, 1 = same industry group, 2 = same sector only."""
+        if target_sic and candidate_sic == target_sic:
+            return 0
+        if target_sic and candidate_sic[:3] and candidate_sic[:3] == target_sic[:3]:
+            return 1
+        return 2
+
+    candidates = []
+    for tk, (n, s) in _UNIVERSE_BY_TICKER.items():
+        if tk == t:
+            continue
+        mc = (funds.get(tk) or {}).get("mc")
+        if mc is None:
+            continue
+        sic, sic_desc = _sic_for(tk)
+        rank = tier(sic)
+        # A different sector AND a different industry is not a peer by any reading.
+        if rank == 2 and s != sector:
+            continue
+        candidates.append({"ticker": tk, "name": n, "marketCapB": mc,
+                           "industry": sic_desc or s, "_tier": rank})
+
+    candidates.sort(key=lambda c: (c["_tier"],
+                                   abs(c["marketCapB"] - target_mc) if target_mc
+                                   else -c["marketCapB"]))
+    shortlist = candidates[:MAX_PEER_SUGGESTIONS]
+    same_industry = sum(1 for c in shortlist if c["_tier"] == 0)
+    for c in shortlist:
+        c.pop("_tier", None)
+
     return json.dumps({
-        "target": {"ticker": t, "name": meta[0], "sector": sector, "marketCapB": target_mc},
-        "candidates": candidates[:MAX_PEER_SUGGESTIONS],
-        "note": ("Show these and let the user add or drop names, then call build_comps with the "
-                 "final list. Pass tickers only -- build_comps sources every figure itself."),
+        "target": {"ticker": t, "name": meta[0], "sector": sector,
+                   "industry": target_sic_desc or sector, "marketCapB": target_mc},
+        "candidates": shortlist,
+        "matchedOnIndustry": same_industry,
+        "note": ("Ranked by industry first, then size. Show these with their industry and let "
+                 "the user add or drop names, then call build_comps with the final list. Pass "
+                 "tickers only -- build_comps sources every figure itself."
+                 + ("" if same_industry else
+                    " WARNING: none of these share the target's industry, so say so plainly and "
+                    "ask the user to name peers themselves -- a same-sector table is not a "
+                    "comparables analysis.")),
     })
 
 
@@ -312,9 +374,15 @@ def _comps_figures(ticker: str) -> dict:
     """Every comps driver for one ticker, in USD millions, with its filing provenance.
 
     Units are reconciled here because the two sources disagree: `fundamentals.mc` is in
-    billions and SEC facts are absolute USD. Revenue and net income come from the ANNUAL
-    fields -- the headline `rev`/`netIncome` are the latest quarter, and a quarterly revenue
-    against an annual EBITDA would overstate EV/Revenue roughly fourfold.
+    billions and SEC facts are absolute USD. Income figures are TRAILING TWELVE MONTHS where the
+    filer's quarters support one -- a live share price against a stale fiscal year is the least
+    defensible thing a comps table can do, and it was doing it by up to thirteen months.
+
+    A driver whose basis or period does not match the row's revenue is dropped to None, so the
+    multiple reads `n/m` instead of being computed. `_pick` falls back to the latest flow of any
+    duration when a filer tags no full year, so an operating income could silently be a single
+    QUARTER sitting beside an annual revenue -- a roughly fourfold error that reads on the page
+    as "expensive on EBITDA" rather than as a mistake.
     """
     t = ticker.upper().strip()
     facts = ((cache.get("sec:facts") or {}).get(t)
@@ -327,24 +395,49 @@ def _comps_figures(ticker: str) -> dict:
     def mm(x):
         return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
+    revenue_src = src.get("revAnnual") or {}
+    row_basis, row_end = revenue_src.get("basis"), revenue_src.get("end")
+
+    def flow(field: str, source_key: str):
+        """A flow driver, but only if it is on the same footing as the row's revenue."""
+        value = mm(facts.get(field))
+        if value is None or not row_basis:
+            return value
+        s = src.get(source_key) or {}
+        if s.get("basis") != row_basis or s.get("end") != row_end:
+            log.info("%s: dropping %s -- %s to %s against revenue %s to %s",
+                     t, field, s.get("basis"), s.get("end"), row_basis, row_end)
+            return None
+        return value
+
     mc_b = funds.get("mc")
     return {
         "ticker": t,
         "name": meta[0] if meta else t,
         "price": quotes.get("p"),
         "shares": mm(facts.get("shares")),
+        "dilutedShares": mm(facts.get("dilutedShares")),
         "mktCap": round(mc_b * 1000, 1) if isinstance(mc_b, (int, float)) else None,
         "cash": mm(facts.get("cash")),
         "debt": mm(facts.get("totalDebt")),
         "revenue": mm(facts.get("revAnnual")),
-        "operatingIncome": mm(facts.get("operatingIncome")),
-        "da": mm(facts.get("da")),
-        "netIncome": mm(facts.get("netIncomeAnnual")),
+        "operatingIncome": flow("operatingIncome", "operatingIncome"),
+        "da": flow("da", "da"),
+        "netIncome": flow("netIncomeAnnual", "netIncomeAnnual"),
         # Total equity, not per share: every absolute figure in the spec is USD millions, so
         # P/B is market cap over total book value and the row stays internally consistent.
         "bookValue": mm(facts.get("equity")),
         "eps": facts.get("epsTTM") or facts.get("eps"),
-        "asOf": facts.get("asOf"),
+        "minorityInterest": mm(facts.get("minorityInterest")),
+        "preferredStock": mm(facts.get("preferredStock")),
+        # The period the INCOME figures run to, not the latest quarter tagged anywhere. The old
+        # value came from the quarterly revenue point, so a row of annual figures was stamped
+        # with a quarter end -- and the comps sheet then used that same date to label the live
+        # SHARE PRICE, telling a reader the valuation was struck at a fiscal quarter end when it
+        # was struck at whenever the quotes sweep last ran. `_build_ratios` fixed this same bug
+        # for itself; `_comps_figures` never got the fix.
+        "asOf": (src.get("revAnnual") or {}).get("end") or facts.get("asOf"),
+        "basis": (src.get("revAnnual") or {}).get("basis"),
         "sources": {k: v for k, v in {
             "revenue": src.get("revAnnual") or src.get("rev"),
             "operatingIncome": src.get("operatingIncome"),
@@ -353,6 +446,13 @@ def _comps_figures(ticker: str) -> dict:
             "debt": src.get("totalDebt"),
             "netIncome": src.get("netIncomeAnnual") or src.get("netIncome"),
             "shares": src.get("shares"),
+            "dilutedShares": src.get("dilutedShares"),
+            # Both were reaching the workbook with no provenance at all. Book value is the P/B
+            # denominator, and the Sources sheet was manufacturing a blank "SEC filing" row for
+            # it -- asserting a filing source while providing nothing checkable.
+            "bookValue": src.get("equity"),
+            "minorityInterest": src.get("minorityInterest"),
+            "preferredStock": src.get("preferredStock"),
         }.items() if v},
     }
 
@@ -439,9 +539,17 @@ def _build_comps(session: Session, target, tickers) -> str:
     reaches a cell -- the same guarantee build_model gets from having no field for a derived
     value.
     """
-    t = (target or "").upper().strip()
+    # Fall back to whatever the page is showing before complaining. And when there is nothing to
+    # fall back to, say what to DO about it: a bare "a target ticker is required" was relayed to
+    # the user as "please give me the ticker symbol for NSC" -- after they had said NSC three
+    # times, and when NSC is itself the ticker. An error a model cannot act on becomes a question
+    # the user has already answered.
+    t = (target or "").upper().strip() or (session.ticker or "")
     if not t:
-        return "error: a target ticker is required"
+        return ("error: build_comps needs `target` -- the ticker of the company being valued. "
+                "The user has already named it in this conversation; it is a plain symbol like "
+                "NSC, not something to look up. Pass it and call build_comps again. Do NOT ask "
+                "the user for it.")
     if isinstance(tickers, str):
         tickers = tickers.replace(",", " ").split()
     peers = list(dict.fromkeys(
@@ -546,6 +654,13 @@ def _build_ratios(session: Session, ticker) -> str:
         "equity": mm(facts.get("equity")),
         "totalDebt": mm(facts.get("totalDebt")),
         "cash": mm(facts.get("cash")),
+        "capex": mm(facts.get("capex")),
+        # Prior-year balances, so the return ratios divide by an AVERAGE rather than a closing
+        # figure. Absent them the sheet falls back to period-end and says so in the row label.
+        "assetsPrior": mm(facts.get("assetsPrior")),
+        "equityPrior": mm(facts.get("equityPrior")),
+        "totalDebtPrior": mm(facts.get("totalDebtPrior")),
+        "cashPrior": mm(facts.get("cashPrior")),
     }.items() if v is not None}
 
     # Label the column with the period the ANNUAL figures cover, not facts["asOf"] -- that is the
@@ -916,7 +1031,7 @@ def chat(body: ChatBody):
                           f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
                           "Resets at midnight UTC, or add OpenRouter credit to raise it."}
 
-    session = Session(body.uploadToken)
+    session = Session(body.uploadToken, body.ticker)
 
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]

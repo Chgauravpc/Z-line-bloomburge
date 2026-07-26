@@ -456,12 +456,33 @@ CREDIT_CAPACITY = ModelType(
         Assumption("existing_interest", "Existing interest expense", "money"),
         Assumption("cash", "Cash", "money"),
         Assumption("marginal_rate", "Interest rate on incremental debt", "pct"),
-        Assumption("max_leverage", "Covenant: maximum net debt / EBITDA", "x"),
-        Assumption("min_coverage", "Covenant: minimum EBIT / interest", "x"),
+        Assumption("max_leverage", "Covenant: maximum leverage (debt / EBITDA)", "x"),
+        Assumption("min_coverage", "Covenant: minimum interest coverage", "x"),
+        # The two definitions the agreement actually specifies, rather than the two this model
+        # used to assume. Both default to the conservative reading.
+        #
+        # Netting was unconditional, and many agreements test TOTAL debt -- applying unlimited
+        # netting to a total-debt covenant overstates capacity by the entire cash balance, in the
+        # permissive direction. Where netting IS permitted it is usually capped, so the cap is an
+        # input too.
+        Assumption("leverage_on_net_debt",
+                   "Leverage covenant tests net debt (1) or total debt (0)", "num",
+                   optional=True),
+        Assumption("max_cash_netting", "Cap on the cash that may be netted", "money",
+                   optional=True),
+        # EBIT/interest was hardcoded. It is the conservative choice, but for a capital-intensive
+        # borrower whose agreement says EBITDA/interest it understates capacity by roughly
+        # D&A / min_coverage / marginal_rate -- on a 1,000 EBITDA / 700 EBIT company at 3.0x and
+        # 7% that is more than the answer itself.
+        Assumption("coverage_on_ebitda",
+                   "Coverage covenant tests EBITDA (1) or EBIT (0)", "num", optional=True),
     ),
     note=("Capacity under each covenant, and the binding one. Headroom is the TIGHTER of the tests "
           "-- room on leverage means nothing if coverage is already at its limit -- so the sheet "
-          "computes both and takes the minimum rather than reporting whichever looks better."),
+          "computes both and takes the minimum rather than reporting whichever looks better. "
+          "Both covenant DEFINITIONS are the caller's: net or total debt, EBIT or EBITDA "
+          "coverage, and any cap on cash netting, because those come off the credit agreement "
+          "and not off a convention."),
 )
 
 # A 13-week cash flow: the treasury view, where the question is whether cash runs out in week nine
@@ -525,6 +546,7 @@ RATIO_DRIVERS = (
     "interestExpense", "taxExpense", "pretaxIncome",
     "assets", "currentAssets", "inventory", "receivables", "payables", "currentLiabilities",
     "equity", "totalDebt", "cash",
+    "capex", "assetsPrior", "equityPrior", "totalDebtPrior", "cashPrior",
 )
 
 # What a tranche record may carry. `amortisation` is the fraction of the ORIGINAL principal repaid
@@ -1054,6 +1076,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         if not (has_gordon or has_exit):
             problems.append("a terminal value method: either assumption 'terminal_growth' "
                             "(Gordon growth) or 'exit_multiple' (EV/EBITDA), or both")
+        # Gordon growth requires g < WACC or the perpetuity is undefined. Unchecked, a spec with
+        # g above the discount rate built happily and returned a NEGATIVE value per share -- a
+        # nonsense valuation delivered with no warning. Only enforceable here when both are
+        # literal inputs; on the derived-WACC path the sheet carries a check row instead.
+        g = assumptions.get("terminal_growth")
+        w = assumptions.get("wacc")
+        if has_gordon and isinstance(w, (int, float)) and g >= w:
+            problems.append(
+                f"a terminal growth rate below the discount rate -- Gordon growth needs g < WACC "
+                f"and you gave g={g} against WACC={w}. Above it the perpetuity is undefined and "
+                f"the model would return a negative value per share. Either lower the growth "
+                f"rate, raise the discount rate, or use 'exit_multiple' instead")
 
     if model.key == "lbo":
         if not forecast:

@@ -102,6 +102,17 @@ _REV_TAGS = ("RevenuesNetOfInterestExpense", "RevenueFromContractWithCustomerExc
              "Revenues", "SalesRevenueNet")
 _EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 _SHARE_TAGS = ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding")
+# Weighted-average DILUTED shares, for disclosure beside the basic count.
+#
+# Deliberately NOT used for market cap. Market cap wants shares outstanding TODAY against a price
+# today; this tag is a weighted AVERAGE over the reporting period, so substituting it would trade
+# a small dilution error for a period-mixing one. Measured across large caps the gap is 0.2-0.7%
+# -- far less than the 2-6% a treasury-stock-method calculation would show for an option-heavy
+# name, because the real TSM inputs (option counts and strikes) are reported on a dimensional
+# axis and are therefore absent from companyfacts entirely. So the honest move is to show both
+# counts and the gap, and say what a full dilution would need.
+_DILUTED_SHARE_TAGS = ("WeightedAverageNumberOfDilutedSharesOutstanding",
+                       "WeightedAverageNumberOfDilutedSharesOutstandingAdjustment")
 
 # Comps drivers. EBITDA = operating income + D&A; enterprise value = market cap + total debt
 # - cash. Each is a fallback list because filers tag the same line differently (D&A alone has
@@ -114,11 +125,30 @@ _DA_TAGS = ("DepreciationDepletionAndAmortization", "DepreciationAmortizationAnd
             # out (Microsoft, Alphabet). This understates D&A slightly, but the provenance note
             # records that the tag used was 'Depreciation' so the approximation is visible.
             "Depreciation")
+# DIFFERENT CONCEPTS, not synonyms -- read with synonyms=False so tuple order decides. The
+# fallback here folds in RESTRICTED cash, which is not available to repay debt, so it is a last
+# resort rather than an equal alternative.
 _CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue",
               "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+# Short-term investments are netted against debt alongside cash, and leaving them out is the
+# single most disputable number the engine produced. Every large-cap tech, pharma and insurer
+# parks most of its liquidity here: a company with 1bn of cash and 4bn of marketable securities
+# had its enterprise value overstated by 4bn, which on 2bn of EBITDA is two full turns.
+_STI_TAGS = ("ShortTermInvestments", "MarketableSecuritiesCurrent",
+             "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+             "OtherShortTermInvestments")
+# `LongTermDebt` is the TOTAL carrying amount including current maturities; `LongTermDebtNoncurrent`
+# excludes them. Adding the current portion on top of the former double-counts it, so which tag was
+# used has to be known -- see the assembly in fetch_company_facts.
 _LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
 _CURDEBT_TAGS = ("LongTermDebtCurrent", "DebtCurrent")
 _DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
+# The two claims that sit above the common equity and belong IN enterprise value. Omitting them
+# understates EV, which understates every EV multiple -- and asymmetrically across a peer set,
+# because only some peers have them, so the median is dragged down too.
+_MINORITY_TAGS = ("MinorityInterest",
+                  "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")
+_PREFERRED_TAGS = ("PreferredStockValue", "PreferredStockLiquidationPreferenceValue")
 
 # Interest expense. Needed to calibrate a debt schedule's cost of debt against what the company
 # actually pays, and later for interest coverage and a WACC build. Filers put it in several
@@ -223,6 +253,11 @@ def _tag_for(facts: dict, tags: tuple[str, ...], unit: str, p: dict | None) -> s
 # the target is abandoned data, not merely lagging data.
 _STALE_MONTHS = 24
 
+# The same test against the calendar. A live filer is never near this -- it exists to stop a
+# company that stopped filing from serving its last-ever figures as though they were current.
+# Wider than the relative window because a slow annual filer can legitimately be well behind.
+_ABSOLUTE_STALE_MONTHS = 30
+
 
 def _latest_end(facts: dict) -> str | None:
     """The most recent period this filer reported anything for: the yardstick for staleness.
@@ -248,7 +283,78 @@ def _months_apart(earlier: str, later: str) -> int:
     return (ly - ey) * 12 + (lm - em)
 
 
-def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD"):
+def _prior_instant(facts: dict, tags: tuple[str, ...], *, synonyms: bool = True,
+                   unit: str = "USD"):
+    """The same balance a year earlier, for averaging.
+
+    A return ratio pairs a FLOW earned across the year with a STOCK measured at one instant, so
+    the denominator belongs on an AVERAGE balance -- every CFA text, every credit committee, every
+    bank's ratio page. Using the closing balance understates ROE for a company that grew its book
+    value and overstates it for one that bought back stock, by 5-15% in ordinary cases and far
+    more after a large buyback.
+
+    Returns None when no balance roughly a year back exists, so the caller can fall back to
+    period-end and SAY so rather than silently averaging against a figure from the wrong date.
+    """
+    latest_val, latest_src = _pick(facts, tags, instant=True, unit=unit, synonyms=synonyms)
+    if latest_val is None or not (latest_src or {}).get("end"):
+        return None, None
+    tag, latest_end = latest_src.get("tag"), latest_src["end"]
+    points = _concept_points(facts, (tag,), unit) if tag else []
+    # 9 to 15 months back: wide enough for a 52/53-week calendar and a shifted quarter end,
+    # narrow enough that it cannot pick up the year before that.
+    candidates = [p for p in points
+                  if p.get("end") and 9 <= _months_apart(p["end"], latest_end) <= 15]
+    if not candidates:
+        return None, None
+    prior = max(candidates, key=lambda p: p["end"])
+    return prior.get("val"), _prov(prior, tag, basis="instant")
+
+
+def _flow_prov(annual_point: dict | None, tag: str | None, ltm: tuple[float, str] | None):
+    """Provenance for a flow that is trailing where possible and annual otherwise.
+
+    The basis and the period end are the whole point: "revenue" on a stale fiscal year and
+    "revenue" on a trailing twelve months are different claims, and a reader cannot tell them
+    apart from the number alone.
+    """
+    prov = _prov(annual_point, tag, basis="annual")
+    if not prov or ltm is None:
+        return prov
+    prov = dict(prov)
+    prov.update(basis="ltm", end=ltm[1],
+                note="trailing twelve months, summed from the filer's own quarters")
+    return prov
+
+
+def _pick_ltm(facts: dict, tags: tuple[str, ...], *, unit: str = "USD", synonyms: bool = True):
+    """A flow driver on a TRAILING TWELVE MONTH basis, falling back to the fiscal year.
+
+    This is what a comps table should quote. The provenance says which basis was used and the
+    period it runs to, because "revenue" on a stale fiscal year and "revenue" on a trailing twelve
+    months are different claims and a reader cannot tell them apart from the number.
+
+    Falls back rather than failing: a filer with too few tagged quarters still gets its annual
+    figure, labelled `annual` so the sheet can say so.
+    """
+    # Which tag to read is settled on the annual basis first, so a tag migration is resolved by
+    # the same ranking as everywhere else -- then LTM is built from that tag's own quarters.
+    annual_val, annual_src = _pick(facts, tags, instant=False, unit=unit, synonyms=synonyms)
+    if annual_val is None:
+        return None, None
+    tag = (annual_src or {}).get("tag")
+    ltm = _ltm(_concept_points(facts, (tag,), unit)) if tag else None
+    if ltm is None:
+        return annual_val, annual_src
+    value, end = ltm
+    src = dict(annual_src or {})
+    src.update(basis="ltm", end=end,
+               note="trailing twelve months, summed from the filer's own quarters")
+    return value, src
+
+
+def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD",
+          synonyms: bool = True):
     """Best value across `tags`, with its provenance: freshest data wins, not first tag listed.
 
     `instant` picks a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual
@@ -269,7 +375,26 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
     Ranking is (annual before quarterly, then most recent period, then tag order). Tag order still
     decides between tags a filer reports for the SAME period, which is the preference the tuple was
     written to express; it just no longer outranks being current.
+
+    **`synonyms=False` turns the ranking off, and some lists need that.** Freshness-first is right
+    when the alternates name the SAME concept and the filer simply migrated between them. It is
+    wrong when they name DIFFERENT concepts, because then which one is fresher is an accident of
+    filing mechanics and it silently changes what the figure means:
+
+      * `_CASH_TAGS` -- the fallback includes RESTRICTED cash, which cannot be used to retire debt.
+      * `_LTDEBT_TAGS` -- `LongTermDebt` already includes current maturities; `LongTermDebtNoncurrent`
+        does not. Picking the wrong one double-counts or omits the current portion.
+      * `_EPS_TAGS` -- diluted and basic are different numbers, and the tuple order is the answer.
+
+    For those, the first tag with data wins, which is what the tuple order was always meant to say.
     """
+    if not synonyms:
+        for tag in tags:
+            val, prov = _pick(facts, (tag,), instant=instant, unit=unit)
+            if val is not None:
+                return val, prov
+        return None, None
+
     best = None
     for i, tag in enumerate(tags):
         pts = _concept_points(facts, (tag,), unit)
@@ -298,6 +423,12 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
     # guess, and a stale number is a guess wearing a citation.
     ref, end = _latest_end(facts), best[0][1]
     if ref and end and _months_apart(end, ref) > _STALE_MONTHS:
+        return None, None
+    # And against TODAY, not only against the filer. Measuring staleness relative to a company's
+    # own last report means a company that was acquired, delisted or went dark in 2019 has all of
+    # its 2018-2019 figures within two years of ITSELF -- so they pass cleanly and get served
+    # against a 2026 share price with full provenance and no warning.
+    if end and _months_apart(end, date.today().isoformat()) > _ABSOLUTE_STALE_MONTHS:
         return None, None
     return best[1], best[2]
 
@@ -376,6 +507,60 @@ def _latest_flow(points: list[dict]):
     return _latest(_quarterly(points)) or _latest(points)
 
 
+# How far apart two consecutive quarter-ends may be and still count as contiguous. Fiscal quarters
+# run 13 weeks but 52/53-week calendars and month-end conventions move the boundary around.
+_QUARTER_GAP_DAYS = 110
+
+
+def _ltm(points: list[dict]) -> tuple[float, str] | None:
+    """Trailing twelve months, and the period end it runs to. None when it cannot be built.
+
+    This is the figure a comps table needs and the one the engine did not have. Every income
+    driver was the last completed FISCAL YEAR, so on 26 July a December filer was quoted on
+    FY2025 -- seven months stale -- and a June filer on figures thirteen months old, both against
+    a live share price and a current-quarter balance sheet. `epsTTM` claimed to be trailing and
+    was not: it returned the latest annual figure whenever one existed, which for a 10-K filer is
+    always.
+
+    Construction is the standard one, and it works around the fact that **filers do not tag a
+    standalone Q4**: they tag the full year. So each year's Q4 is DERIVED as
+    `FY - (Q1 + Q2 + Q3)`, the derived quarters are merged with the reported ones, and the last
+    four contiguous quarters are summed.
+
+    Returns None rather than guessing when the quarters do not line up -- a caller that cannot
+    have LTM should fall back to the fiscal year and SAY so, not receive a number assembled from
+    a gap.
+    """
+    quarters = {p["end"]: p for p in _quarterly(points) if isinstance(p.get("val"), (int, float))}
+
+    # Derive the missing Q4 of each fiscal year from the year less its first three quarters.
+    for year in _annual(points):
+        y_start, y_end = year.get("start"), year.get("end")
+        if not (y_start and y_end) or y_end in quarters:
+            continue
+        inside = [p for p in quarters.values()
+                  if p.get("start") and y_start <= p["start"] < y_end and p["end"] <= y_end]
+        if len(inside) != 3:
+            continue
+        q4_start = max(p["end"] for p in inside)
+        quarters[y_end] = {**year, "start": q4_start, "end": y_end,
+                           "val": year["val"] - sum(p["val"] for p in inside),
+                           "derived": "Q4 = fiscal year less Q1-Q3"}
+
+    ordered = sorted(quarters.values(), key=lambda p: p["end"])
+    if len(ordered) < 4:
+        return None
+    window = ordered[-4:]
+    for earlier, later in zip(window, window[1:]):
+        try:
+            gap = (date.fromisoformat(later["end"]) - date.fromisoformat(earlier["end"])).days
+        except ValueError:
+            return None
+        if gap > _QUARTER_GAP_DAYS:
+            return None
+    return sum(p["val"] for p in window), window[-1]["end"]
+
+
 def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
     if not ends:
         return []
@@ -388,15 +573,23 @@ def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
 
 
 def _eps_ttm(points: list[dict]) -> float | None:
+    """EPS on a genuinely trailing basis, falling back to the latest annual figure.
+
+    This used to check for an annual point FIRST and return it, so for any 10-K filer -- which is
+    every operating company in the universe -- `epsTTM` was simply the last fiscal year. The name
+    asserted trailing and the value was not, which is worse than not having the field: a reviewer
+    reading the payload stops looking.
+
+    `_ltm` derives the untagged Q4 from the fiscal year, so a December filer can now produce a
+    real trailing figure rather than falling straight through to the annual one.
+    """
     if not points:
         return None
+    ltm = _ltm(points)
+    if ltm is not None:
+        return ltm[0]
     annual = _annual(points)
-    if annual:
-        return annual[-1].get("val")
-    quarters = _quarterly(points)
-    if len(quarters) >= 4:
-        return sum(p["val"] for p in quarters[-4:])
-    return None
+    return annual[-1].get("val") if annual else None
 
 
 def fetch_company_facts(ticker: str) -> dict:
@@ -425,30 +618,68 @@ def fetch_company_facts(ticker: str) -> dict:
     assets = _latest(_concept_points(facts, ("Assets",), "USD"))
     liab = _latest(_concept_points(facts, ("Liabilities",), "USD"))
     equity = _latest(_concept_points(facts, ("StockholdersEquity",), "USD"))
+    # A year-earlier balance for each stock a return ratio divides by, so the denominator can be
+    # an AVERAGE rather than a point-in-time closing figure.
+    equity_prior, equity_prior_src = _prior_instant(facts, ("StockholdersEquity",))
+    assets_prior, assets_prior_src = _prior_instant(facts, ("Assets",))
+    debt_prior, _debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
+    cash_prior, _cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
 
     rev, ni, eps = _latest_flow(rev_pts), _latest_flow(ni_pts), _latest_flow(eps_pts)
     shares = _latest(share_pts)
+    diluted_shares, diluted_src = _pick(facts, _DILUTED_SHARE_TAGS, instant=False, unit="shares")
 
     # Comps drivers, each with provenance. EBITDA and net debt are only formed when both of
     # their components are present -- a missing piece leaves the field None so comps can render
     # n/m rather than a fabricated multiple (banks, for instance, tag none of these cleanly).
-    op_inc, op_inc_src = _pick(facts, _OPINC_TAGS, instant=False)
-    da, da_src = _pick(facts, _DA_TAGS, instant=False)
-    cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True)
+    # Comps quote a live price, so the income figures beside it must be TRAILING, not the last
+    # completed fiscal year. Each falls back to the year when the quarters do not support an
+    # LTM, and the provenance records which basis was used.
+    op_inc, op_inc_src = _pick_ltm(facts, _OPINC_TAGS)
+    da, da_src = _pick_ltm(facts, _DA_TAGS)
+    # synonyms=False: these tuples hold DIFFERENT concepts, so tuple order must decide rather than
+    # whichever tag the filer happened to update most recently.
+    cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True, synonyms=False)
+    sti, sti_src = _pick(facts, _STI_TAGS, instant=True)
     combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
-    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True)
-    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True)
+    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True, synonyms=False)
+    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True, synonyms=False)
+    minority, minority_src = _pick(facts, _MINORITY_TAGS, instant=True, synonyms=False)
+    preferred, preferred_src = _pick(facts, _PREFERRED_TAGS, instant=True, synonyms=False)
+
+    # Cash available to retire debt: cash equivalents plus short-term investments. Both are netted
+    # in the enterprise value bridge, and omitting the second overstated EV for every company that
+    # holds its liquidity in marketable securities rather than in the bank.
+    if cash_amt is not None and sti is not None:
+        cash_total = cash_amt + sti
+        cash_total_src = dict(cash_src or {})
+        cash_total_src["plus"] = {k: (sti_src or {}).get(k)
+                                  for k in ("tag", "form", "fy", "fp", "accn")}
+        cash_total_src["note"] = "cash and equivalents plus short-term investments"
+    else:
+        cash_total, cash_total_src = cash_amt, cash_src
 
     if combined_debt is not None:
         total_debt, debt_src = combined_debt, combined_src
     elif lt_debt is not None:
-        total_debt = lt_debt + (cur_debt or 0)
-        # A sum of two filing lines must trace to both. Naming only the long-term half sent an
-        # auditor to a figure smaller than the one in the workbook, with nothing saying why.
-        debt_src = dict(lt_debt_src or {})
-        if cur_debt is not None and cur_src:
-            debt_src["plus"] = {k: cur_src.get(k) for k in ("tag", "form", "fy", "fp", "accn")}
-            debt_src["note"] = "long-term debt plus the current portion; both lines listed"
+        # `LongTermDebt` is the TOTAL including current maturities, so adding the current portion
+        # on top double-counts it -- and because the tag chosen could flip between refreshes, the
+        # debt figure changed definition without the filing changing at all.
+        lt_tag = (lt_debt_src or {}).get("tag")
+        if lt_tag == "LongTermDebt":
+            total_debt = lt_debt
+            debt_src = dict(lt_debt_src or {})
+            debt_src["note"] = ("LongTermDebt already includes current maturities, so the "
+                                "current portion is NOT added on top")
+        else:
+            total_debt = lt_debt + (cur_debt or 0)
+            # A sum of two filing lines must trace to both. Naming only the long-term half sent an
+            # auditor to a figure smaller than the one in the workbook, with nothing saying why.
+            debt_src = dict(lt_debt_src or {})
+            if cur_debt is not None and cur_src:
+                debt_src["plus"] = {k: cur_src.get(k)
+                                    for k in ("tag", "form", "fy", "fp", "accn")}
+                debt_src["note"] = "long-term debt plus the current portion; both lines listed"
     else:
         total_debt, debt_src = None, None
 
@@ -475,16 +706,23 @@ def fetch_company_facts(ticker: str) -> dict:
             maturity_src[rung] = src
 
     ebitda = op_inc + da if (op_inc is not None and da is not None) else None
-    net_debt = total_debt - cash_amt if (total_debt is not None and cash_amt is not None) else None
+    net_debt = (total_debt - cash_total
+                if (total_debt is not None and cash_total is not None) else None)
 
     # Comps multiply against a consistent ANNUAL basis. The headline rev/ni above are the
     # latest quarterly flow (what the terminal displays); pairing quarterly revenue with annual
     # EBITDA in a multiple would overstate EV/Revenue ~4x, so pull the latest full-year figures
     # from the same series for the comps drivers.
+    # revAnnual/netIncomeAnnual keep their names -- consumers depend on them -- but now carry
+    # the trailing figure where one can be built, with the basis stated in `sources`. Quoting
+    # a fiscal-year revenue against a live share price is the single least defensible thing a
+    # comps table can do, and it was doing it by up to thirteen months.
     rev_annual_p = _latest(_annual(rev_pts))
     ni_annual_p = _latest(_annual(ni_pts))
-    rev_annual = rev_annual_p["val"] if rev_annual_p else None
-    ni_annual = ni_annual_p["val"] if ni_annual_p else None
+    rev_ltm = _ltm(rev_pts)
+    ni_ltm = _ltm(ni_pts)
+    rev_annual = rev_ltm[0] if rev_ltm else (rev_annual_p["val"] if rev_annual_p else None)
+    ni_annual = ni_ltm[0] if ni_ltm else (ni_annual_p["val"] if ni_annual_p else None)
 
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
@@ -493,18 +731,25 @@ def fetch_company_facts(ticker: str) -> dict:
     # ROA denominators were in before -- present in the payload, absent from the audit trail.
     sources = {k: v for k, v in {
         "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis="quarterly"),
-        "revAnnual": _prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
-                           basis="annual"),
+        "revAnnual": _flow_prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
+                                rev_ltm),
         "netIncome": _prov(ni, "NetIncomeLoss", basis="quarterly"),
-        "netIncomeAnnual": _prov(ni_annual_p, "NetIncomeLoss", basis="annual"),
+        "netIncomeAnnual": _flow_prov(ni_annual_p, "NetIncomeLoss", ni_ltm),
         "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis="quarterly"),
-        "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares), basis="instant"),
+        "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares),
+                        basis="instant"),
+        "dilutedShares": diluted_src,
+        "equityPrior": equity_prior_src,
+        "assetsPrior": assets_prior_src,
         "assets": _prov(assets, "Assets", basis="instant"),
         "liabilities": _prov(liab, "Liabilities", basis="instant"),
         "equity": _prov(equity, "StockholdersEquity", basis="instant"),
         "operatingIncome": op_inc_src,
         "da": da_src,
-        "cash": cash_src,
+        "cash": cash_total_src,
+        "shortTermInvestments": sti_src,
+        "minorityInterest": minority_src,
+        "preferredStock": preferred_src,
         "totalDebt": debt_src,
         "interestExpense": interest_src,
         "debtMaturities": ({"rungs": maturity_src} if maturity_src else None),
@@ -523,8 +768,12 @@ def fetch_company_facts(ticker: str) -> dict:
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
                     if net_debt is not None else None),
-        "epsTTM": (_derived_prov(("eps",), "latest annual EPS, else the last four quarters summed")
-                   if _eps_ttm(eps_pts) is not None else None),
+        "epsTTM": (_derived_prov(
+            ("eps",),
+            "trailing twelve months, summed from the filer's own quarters with Q4 derived from "
+            "the fiscal year; falls back to the latest annual EPS when the quarters do not "
+            "support one")
+            if _eps_ttm(eps_pts) is not None else None),
     }.items() if v}
 
     out = {
@@ -533,6 +782,11 @@ def fetch_company_facts(ticker: str) -> dict:
         "eps": eps["val"] if eps else None,
         "epsTTM": _eps_ttm(eps_pts),
         "shares": shares["val"] if shares else None,
+        "dilutedShares": diluted_shares,
+        "equityPrior": equity_prior,
+        "assetsPrior": assets_prior,
+        "totalDebtPrior": debt_prior,
+        "cashPrior": cash_prior,
         "assets": assets["val"] if assets else None,
         "liabilities": liab["val"] if liab else None,
         "equity": equity["val"] if equity else None,
@@ -541,7 +795,11 @@ def fetch_company_facts(ticker: str) -> dict:
         "operatingIncome": op_inc,
         "da": da,
         "ebitda": ebitda,
-        "cash": cash_amt,
+        "cash": cash_total,
+        "cashAndEquivalents": cash_amt,
+        "shortTermInvestments": sti,
+        "minorityInterest": minority,
+        "preferredStock": preferred,
         "totalDebt": total_debt,
         "netDebt": net_debt,
         "interestExpense": interest,

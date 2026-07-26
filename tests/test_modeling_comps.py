@@ -19,6 +19,8 @@ from server import modeling
 from server.cache import cache
 from server.modeling import schema, store
 from server.routers import model_copilot as mc
+from server.modeling import templates as T
+from openpyxl.utils import get_column_letter as gl
 
 
 def _prov(tag, fy=2025):
@@ -72,7 +74,8 @@ def _label_row(ws, label):
 def test_every_multiple_is_a_formula_not_a_value():
     _wb, ws = _sheet(_spec())
     r = _row_of(ws, "AAPL")
-    for column in ("O", "P", "Q", "R", "S", "T"):  # EV/Rev .. P/B
+    for column in tuple(gl(c) for c in (T._EVREV, T._EVEBITDA, T._EVEBIT,
+                                        T._PE, T._PS, T._PB)):  # EV/Rev .. P/B
         v = ws[f"{column}{r}"].value
         assert isinstance(v, str) and v.startswith("="), f"{column}{r} is not a formula: {v!r}"
 
@@ -81,9 +84,12 @@ def test_market_cap_and_ev_are_derived_from_their_parts():
     _wb, ws = _sheet(_spec())
     r = _row_of(ws, "AAPL")
     assert ws[f"D{r}"].value == f"=B{r}*C{r}"      # mkt cap = price x shares
-    assert ws[f"G{r}"].value == f"=F{r}-E{r}"      # net debt = debt - cash
-    assert ws[f"H{r}"].value == f"=D{r}+G{r}"      # EV = mkt cap + net debt
-    assert ws[f"L{r}"].value == f"=J{r}+K{r}"      # EBITDA = op income + D&A
+    assert ws[f"I{r}"].value == f"=F{r}-E{r}"      # net debt = debt - cash
+    # EV = market cap + net debt + minority interest + preferred. The last two are claims
+    # above the common equity: omitting them understated EV and every EV multiple, and
+    # asymmetrically across a peer set, because only some peers carry them.
+    assert ws[f"J{r}"].value == f"=D{r}+I{r}+N(G{r})+N(H{r})"
+    assert ws[f"N{r}"].value == f"=L{r}+M{r}"      # EBITDA = op income + D&A
 
 
 def test_peer_statistics_exclude_the_target():
@@ -91,7 +97,7 @@ def test_peer_statistics_exclude_the_target():
     _wb, ws = _sheet(_spec())
     target_row = _row_of(ws, "AAPL")
     median_row = _label_row(ws, "Median")
-    formula = ws[f"P{median_row}"].value       # EV/EBITDA median
+    formula = ws[f"R{median_row}"].value       # EV/EBITDA median
     assert formula.startswith("=MEDIAN(")
     first, last = formula[len("=MEDIAN("):-1].split(":")
     lo, hi = int(first[1:]), int(last[1:])
@@ -103,7 +109,7 @@ def test_all_four_statistics_are_present():
     _wb, ws = _sheet(_spec())
     for label, fn in (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max", "MAX")):
         r = _label_row(ws, label)
-        assert ws[f"P{r}"].value.startswith(f"={fn}(")
+        assert ws[f"R{r}"].value.startswith(f"={fn}(")
 
 
 def test_a_company_missing_a_driver_shows_nm_and_keeps_its_other_multiples():
@@ -111,23 +117,24 @@ def test_a_company_missing_a_driver_shows_nm_and_keeps_its_other_multiples():
     bank = _co("JPM", "JPMorgan", operatingIncome=None, da=None)
     _wb, ws = _sheet(_spec(peers=[_co("MSFT"), _co("GOOGL"), bank]))
     r = _row_of(ws, "JPM")
-    assert ws[f"P{r}"].value == "n/m"                       # EV/EBITDA
-    assert ws[f"Q{r}"].value == "n/m"                       # EV/EBIT
-    assert str(ws[f"O{r}"].value).startswith("=")           # EV/Rev still computed
-    assert str(ws[f"R{r}"].value).startswith("=")           # P/E still computed
+    assert ws[f"R{r}"].value == "n/m"                       # EV/EBITDA
+    assert ws[f"S{r}"].value == "n/m"                       # EV/EBIT
+    assert str(ws[f"Q{r}"].value).startswith("=")           # EV/Rev still computed
+    assert str(ws[f"T{r}"].value).startswith("=")           # P/E still computed
 
 
 def test_a_negative_denominator_is_nm_rather_than_a_negative_multiple():
     loss_maker = _co("XYZ", "Loss Co", netIncome=-500.0)
     _wb, ws = _sheet(_spec(peers=[_co("MSFT"), _co("GOOGL"), loss_maker]))
-    assert ws[f"R{_row_of(ws, 'XYZ')}"].value == "n/m"      # P/E on a loss
+    assert ws[f"T{_row_of(ws, 'XYZ')}"].value == "n/m"      # P/E on a loss
 
 
 def test_implied_valuation_deducts_net_debt_only_for_ev_multiples():
     _wb, ws = _sheet(_spec())
     ev_label = _label_row(ws, "EV/EBITDA: implied EV")
     bridge = ws[f"B{ev_label + 1}"].value
-    assert bridge.startswith("=") and "-G" in bridge, "an EV multiple must bridge to equity"
+    assert bridge.startswith("=") and f"-{gl(T._NETD)}" in bridge, (
+        "an EV multiple must bridge to equity")
     pe_label = _label_row(ws, "P/E: implied equity value")
     # An equity multiple already implies equity; net debt must not come off a second time.
     assert ws.cell(pe_label + 1, 1).value == "  implied value / share"
@@ -146,8 +153,8 @@ def test_sources_sheet_traces_filing_drivers_and_labels_market_data():
 def test_driver_cells_carry_a_provenance_comment():
     _wb, ws = _sheet(_spec())
     r = _row_of(ws, "AAPL")
-    assert ws[f"I{r}"].comment is not None, "the revenue cell should carry its filing note"
-    assert "10-K" in ws[f"I{r}"].comment.text
+    assert ws[f"K{r}"].comment is not None, "the revenue cell should carry its filing note"
+    assert "10-K" in ws[f"K{r}"].comment.text
 
 
 # --- evaluated formulas ---------------------------------------------------------------------
@@ -168,14 +175,14 @@ def test_the_multiples_actually_compute_the_right_numbers():
     ebitda = c["operatingIncome"] + c["da"]
 
     assert ev.value(f"D{r}") == pytest.approx(mktcap)
-    assert ev.value(f"G{r}") == pytest.approx(net_debt)
-    assert ev.value(f"H{r}") == pytest.approx(enterprise)
-    assert ev.value(f"O{r}") == pytest.approx(enterprise / c["revenue"])
-    assert ev.value(f"P{r}") == pytest.approx(enterprise / ebitda)
-    assert ev.value(f"Q{r}") == pytest.approx(enterprise / c["operatingIncome"])
-    assert ev.value(f"R{r}") == pytest.approx(mktcap / c["netIncome"])
-    assert ev.value(f"S{r}") == pytest.approx(mktcap / c["revenue"])
-    assert ev.value(f"T{r}") == pytest.approx(mktcap / c["bookValue"])
+    assert ev.value(f"I{r}") == pytest.approx(net_debt)
+    assert ev.value(f"J{r}") == pytest.approx(enterprise)
+    assert ev.value(f"Q{r}") == pytest.approx(enterprise / c["revenue"])
+    assert ev.value(f"R{r}") == pytest.approx(enterprise / ebitda)
+    assert ev.value(f"S{r}") == pytest.approx(enterprise / c["operatingIncome"])
+    assert ev.value(f"T{r}") == pytest.approx(mktcap / c["netIncome"])
+    assert ev.value(f"U{r}") == pytest.approx(mktcap / c["revenue"])
+    assert ev.value(f"V{r}") == pytest.approx(mktcap / c["bookValue"])
 
 
 def test_the_median_skips_an_nm_peer():
@@ -191,7 +198,7 @@ def test_the_median_skips_an_nm_peer():
     base = _co("X")
     enterprise = base["price"] * base["shares"] + base["debt"] - base["cash"]
     ebitda = base["operatingIncome"] + base["da"]
-    assert ev.value(f"P{median_row}") == pytest.approx(enterprise / ebitda)
+    assert ev.value(f"R{median_row}") == pytest.approx(enterprise / ebitda)
 
 
 # --- schema validation ----------------------------------------------------------------------
@@ -206,7 +213,7 @@ def test_validate_requires_a_bounded_peer_set():
     len(peers), so every otherwise-valid spec raised TypeError instead of validating."""
     _m, problems = schema.validate(_spec(peers=[_co("MSFT")]))
     assert any("between 3 and 8 peer companies" in p for p in problems)
-    _m, problems = schema.validate(_spec(peers=[_co(f"P{i}") for i in range(9)]))
+    _m, problems = schema.validate(_spec(peers=[_co(f"R{i}") for i in range(9)]))
     assert any("between 3 and 8 peer companies" in p for p in problems)
 
 
@@ -332,3 +339,60 @@ def test_a_quarterly_driver_discloses_its_basis():
                         {"tag": "OperatingIncomeLoss", "form": "10-Q", "fy": 2025, "fp": "Q3",
                          "accn": "x", "basis": "quarterly"}, None)
     assert "Period basis: quarterly" in note
+
+
+# --- a row must be on one footing -------------------------------------------------------------
+
+def test_a_driver_on_a_different_basis_is_dropped_rather_than_divided():
+    """`_pick` falls back to the latest flow of any duration when a filer tags no full year, so an
+    operating income could silently be a single QUARTER sitting beside an annual revenue. That is
+    a roughly fourfold error, and on the page it reads as 'expensive on EBITDA' rather than as a
+    mistake -- so the driver is dropped and the multiple reads n/m."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "operatingIncome": 60e6, "da": 20e6, "netIncomeAnnual": 50e6,
+        "equity": 400e6, "cash": 10e6, "totalDebt": 100e6, "shares": 100e6,
+        "sources": {
+            "revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"},
+            # A quarter, and a different period end. Both disqualify it.
+            "operatingIncome": {"tag": "OperatingIncomeLoss", "basis": "quarterly",
+                                "end": "2026-03-31"},
+            "da": {"tag": "DepreciationDepletionAndAmortization", "basis": "ltm",
+                   "end": "2026-03-31"},
+            "netIncomeAnnual": {"tag": "NetIncomeLoss", "basis": "ltm", "end": "2026-03-31"},
+        },
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    figures = mc._comps_figures("ZZ")
+    assert figures["revenue"] == pytest.approx(1000.0), "revenue is the row's own footing"
+    assert figures["operatingIncome"] is None, "a quarterly figure must not sit beside an LTM row"
+    assert figures["da"] == pytest.approx(20.0), "matching basis and period survives"
+
+
+def test_the_row_is_dated_by_its_income_figures_not_by_a_stray_quarter():
+    """The row used to be stamped with the latest quarterly revenue end while carrying annual
+    figures -- and the comps sheet then used that same date to label the live SHARE PRICE,
+    telling a reader the valuation was struck at a fiscal quarter end."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "asOf": "2026-06-30",
+        "sources": {"revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"}},
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    figures = mc._comps_figures("ZZ")
+    assert figures["asOf"] == "2026-03-31"
+    assert figures["basis"] == "ltm"
+
+
+def test_book_value_reaches_the_sheet_with_provenance():
+    """It is the P/B denominator and it had none, so the Sources sheet manufactured a blank
+    'SEC filing' row -- asserting a filing source while providing nothing checkable."""
+    cache.set("sec:facts", {"ZZ": {
+        "revAnnual": 1_000e6, "equity": 400e6,
+        "sources": {"revAnnual": {"tag": "Revenues", "basis": "ltm", "end": "2026-03-31"},
+                    "equity": {"tag": "StockholdersEquity", "form": "10-Q",
+                               "end": "2026-03-31"}},
+    }})
+    cache.set("fundamentals", {"ZZ": {"mc": 5.0}})
+    cache.set("quotes", {"ZZ": {"p": 50.0}})
+    assert mc._comps_figures("ZZ")["sources"]["bookValue"]["tag"] == "StockholdersEquity"

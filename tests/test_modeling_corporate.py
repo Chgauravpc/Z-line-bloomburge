@@ -346,3 +346,65 @@ def test_the_weekly_opening_row_does_not_collide_with_the_assumption_label():
     names = [c.value for c in ws["A"] if isinstance(c.value, str)]
     assert names.count("Opening cash") == 1, "only the assumption should carry that label"
     assert "Cash at the start of the week" in names
+
+
+# --- covenant DEFINITIONS come off the agreement, not off a convention ------------------------
+#
+# The model hardcoded net-debt leverage and EBIT coverage. Both are the conservative reading, but
+# a credit agreement says which applies, and choosing for the user silently changes the answer --
+# and, here, which covenant binds.
+
+def _capacity(**over):
+    return credit_sheet(**over).at("Incremental debt capacity (the tighter test)")
+
+
+def credit_sheet(**over):
+    a = dict(CREDIT)
+    a.update(over)
+    data, _ = modeling.build({"model_type": "credit_capacity", "company": "Northern Grid Co",
+                              "units": "USD millions", "assumptions": a})
+    return evaluator(data)
+
+
+def test_the_coverage_definition_changes_the_answer_and_the_binding_covenant():
+    """EBIT/interest is conservative, but for a capital-intensive borrower whose agreement says
+    EBITDA/interest it understates capacity by roughly D&A / min_coverage / marginal_rate -- here
+    more than the answer itself, and it flips which covenant binds."""
+    on_ebit = credit_sheet()
+    on_ebitda = credit_sheet(coverage_on_ebitda=1)
+    assert on_ebit.at("Binding covenant") == "interest coverage"
+    assert on_ebitda.at("Binding covenant") == "leverage"
+    assert on_ebitda.at("Incremental debt capacity (the tighter test)") > \
+        on_ebit.at("Incremental debt capacity (the tighter test)") * 1.4
+
+
+def test_a_total_debt_covenant_does_not_net_cash():
+    """Netting was unconditional. Applying it to a total-debt covenant overstates capacity by the
+    entire cash balance, in the permissive direction."""
+    netted = credit_sheet().at("Net debt (existing debt less cash)")
+    gross = credit_sheet(leverage_on_net_debt=0).at(
+        "Total debt (the covenant does not permit netting)")
+    assert gross - netted == pytest.approx(CREDIT["cash"])
+
+
+def test_cash_netting_can_be_capped():
+    """Where an agreement permits netting at all it is usually capped."""
+    capped = credit_sheet(max_cash_netting=50.0).at(
+        "Net debt (cash netted, up to the covenant cap)")
+    assert capped == pytest.approx(CREDIT["existing_debt"] - 50.0)
+
+
+def test_the_sheet_names_the_definitions_it_used():
+    """A reader has to be able to check them against the document."""
+    ws = openpyxl.load_workbook(io.BytesIO(modeling.build({
+        "model_type": "credit_capacity", "company": "C", "units": "USD m",
+        "assumptions": dict(CREDIT, coverage_on_ebitda=1, leverage_on_net_debt=0),
+    })[0])).active
+    text = {c.value: ws.cell(c.row, 2).value for c in ws["A"] if isinstance(c.value, str)}
+    assert text["  Leverage tested on"] == "total debt"
+    assert text["  Coverage tested on"] == "EBITDA / interest"
+
+
+def test_the_defaults_are_unchanged():
+    """The conservative reading stays the default, so an existing caller gets the same answer."""
+    assert _capacity() == pytest.approx(1190.476, abs=0.01)

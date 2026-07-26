@@ -16,12 +16,25 @@ from server.modeling.builder import (
 )
 from server.modeling.builder import (
     ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
-    TOTAL_FONT,
+    TOTAL_FONT, prepared_line,
 )
 
+# Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
+# such as credit capacity has no historical columns at all, and a footnote referring to columns
+# that are not on the page reads as a copy-paste, which is not what you want on the only line of
+# the file that says what has and has not been checked.
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
               "Every other cell is a live Excel formula -- change an assumption and the "
               "model recomputes. Nothing here has been valued, audited or verified.")
+DISCLAIMER_NO_PERIODS = ("The assumptions above are as supplied to the model builder. Every "
+                         "other cell is a live Excel formula -- change an assumption and the "
+                         "model recomputes. Nothing here has been valued, audited or verified.")
+
+# A finance file whose magnitudes are unlabelled is not usable: 1,000 could be thousands,
+# millions or dollars, and the reader has no way to tell. Saying so on the face of the sheet is
+# better than leaving the line out, which is what used to happen and read as though someone had
+# simply not filled it in.
+UNITS_UNSTATED = "Units: NOT STATED -- ask whoever supplied the figures before relying on them"
 
 # Stated on the sheet, not just in the code: the colour convention is only an auditability layer
 # if the reader knows it is there.
@@ -34,18 +47,35 @@ def _new_sheet(wb, model, spec, title=None, first=False):
     ws.title = (title or model.sheet)[:31]
     sheet = Sheet(ws, spec.get("periods") or [], spec.get("forecast_periods") or [])
     company = spec.get("company") or "Model"
-    units = spec.get("units") or ""
+    units = str(spec.get("units") or "").strip()
     sheet.title(f"{company} -- {model.title}",
-                f"Units: {units}" if units else "")
+                f"Units: {units}" if units else UNITS_UNSTATED)
     sheet.note(model.note)
     sheet.assumptions_block(model, spec.get("assumptions") or {})
     sheet.period_header()
     return sheet
 
 
+def _units_row(ws, col_idx: int, spec: dict, known: str | None = None) -> None:
+    """Write the units line under a hand-built title.
+
+    Five templates write their own title rather than going through `_new_sheet`, and every one of
+    them silently had no units line at all -- so a reader saw bare magnitudes on a comps table, a
+    SOTP and a variance with nothing to say whether they were thousands or millions. `known` is
+    for the sheets the ENGINE sources itself: comps and ratios reconcile everything to USD
+    millions on the way in, so that is a fact about the file rather than something to ask about.
+    """
+    units = known or str(spec.get("units") or "").strip()
+    ws.cell(2, col_idx, f"Units: {units}" if units else UNITS_UNSTATED).font = SUB_FONT
+    # An undated model is not a document anyone can file. The hand-built headers skipped
+    # Sheet.title, so they skipped this too.
+    ws.cell(3, col_idx, prepared_line()).font = SUB_FONT
+
+
 def _footer(sheet: Sheet) -> None:
     sheet.blank()
-    sheet.ws.cell(sheet.cursor, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    text = DISCLAIMER if sheet.periods else DISCLAIMER_NO_PERIODS
+    sheet.ws.cell(sheet.cursor, LABEL_COL, text).font = SUB_FONT
     sheet.cursor += 1
     sheet.ws.cell(sheet.cursor, LABEL_COL, FONT_LEGEND).font = SUB_FONT
 
@@ -223,9 +253,22 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     sheet.ws.cell(sheet.cursor, LABEL_COL, "DISCOUNTING").font = SECTION_FONT
     sheet.cursor += 1
+    # Cash flows arrive THROUGH the year, not on 31 December. Discounting them all at a full year
+    # understated the explicit period by (1+WACC)^0.5 - 1 -- about 4.4% at a 9% WACC, 5.4% at 11%
+    # -- in the same direction every time. A client running the same model in their own sheet gets
+    # 4-5% more and concludes the analyst does not know the convention.
+    #
+    # Mid-year is the default because it is the convention; year-end is available for a caller
+    # whose cash flows genuinely arrive at the period end, and either way the sheet says which.
+    mid_year = (spec.get("assumptions") or {}).get("mid_year_convention")
+    mid_year = True if mid_year is None else bool(mid_year)
+    offset = "-0.5" if mid_year else ""
     r_year = sheet.label_row("Discount period (years)")
+    r_disc = sheet.label_row("Discounting convention")
     r_df = sheet.label_row("Discount factor")
     r_pv = sheet.label_row("PV of free cash flow")
+    sheet.ws.cell(r_disc, FIRST_DATA_COL,
+                  "mid-year" if mid_year else "year-end").font = SUB_FONT
     for i in range(len(forecast)):
         c = fc0 + i
         cl = col(c)
@@ -234,7 +277,7 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
         # a single 1 rather than a hand-typed sequence a reader has to check.
         year = 1 if i == 0 else f"={col(c - 1)}{r_year}+1"
         sheet.ws.cell(r_year, c, year).number_format = "0"
-        _put(sheet, r_df, c, f"=1/(1+{wacc})^{cl}{r_year}", "0.0000")
+        _put(sheet, r_df, c, f"=1/(1+{wacc})^({cl}{r_year}{offset})", "0.0000")
         _put(sheet, r_pv, c, f"={cl}{rows['dcf_fcf']}*{cl}{r_df}")
 
     sheet.blank()
@@ -251,10 +294,33 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
                    f"=SUM({col(fc0)}{r_pv}:{col(fcn)}{r_pv})")
     r_tv = None
     r_tv_exit = None
+    r_norm = None
     if has_gordon:
+        # NORMALISE THE TERMINAL YEAR before capitalising it. Year N's working-capital investment
+        # is sized to the FORECAST growth rate, so feeding that cash flow straight into a
+        # perpetuity growing at a different rate carries the forecast's drag forever. On a model
+        # growing 8% and a perpetuity at 2.5% that understates the terminal value materially, and
+        # nothing on the sheet showed why.
+        last = col(fcn)
+        # The replacement drag is measured the same way the forecast measures it -- as the
+        # increment on the PRIOR year's revenue -- so g/(1+g), not g. Written the other way the
+        # adjustment stays non-zero even when the forecast and perpetuity growth rates are
+        # identical, which is the tell that the base is off by a year.
+        r_norm = _kv(
+            sheet, "Normalised terminal FCF (working capital at the perpetuity growth rate)",
+            f"={last}{rows['dcf_fcf']}-{last}{rows['dcf_nwc']}"
+            f"-{last}{rows['dcf_revenue']}*({a('terminal_growth')}/(1+{a('terminal_growth')}))"
+            f"*{a('nwc_pct_revenue')}")
         r_tv = _kv(sheet, "Terminal value (Gordon growth)",
-                   f"={col(fcn)}{rows['dcf_fcf']}*(1+{a('terminal_growth')})"
+                   f"={vc}{r_norm}*(1+{a('terminal_growth')})"
                    f"/({wacc}-{a('terminal_growth')})")
+        # In a steady state a business reinvests to hold its asset base, so capex converges on
+        # D&A. A terminal year with capex well above D&A is assuming the company under-earns its
+        # depreciation forever while still growing -- internally impossible, and invisible until
+        # the ratio is on the page.
+        _kv(sheet, "Check: terminal capex / D&A (steady state is near 1.0x)",
+            _guarded(f"-{last}{rows['dcf_capex']}/{last}{rows['dcf_da']}",
+                     f"{last}{rows['dcf_da']}"), fmt=FMT["x"])
     if has_exit:
         r_tv_exit = _kv(sheet, "Terminal value (exit multiple x terminal EBITDA)",
                         f"=({col(fcn)}{rows['dcf_ebit']}+{col(fcn)}{rows['dcf_da']})"
@@ -263,12 +329,46 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     # multiple sits beside it as a cross-check, rather than the two being averaged into a
     # number neither method produced.
     tv_row = r_tv if r_tv else r_tv_exit
+    _ = tv_row
     r_pv_tv = _kv(sheet, "PV of terminal value", f"={vc}{tv_row}*{col(fcn)}{r_df}")
     r_ev = _kv(sheet, "Enterprise value", f"={vc}{r_pv_sum}+{vc}{r_pv_tv}", bold=True)
+
+    # The cheapest credibility line in the whole file, and it was missing. A DCF where the
+    # terminal value is 85% of enterprise value is not really a DCF -- it is a terminal-multiple
+    # assumption with five years of decoration in front of it, and the reader is entitled to know
+    # which they are looking at before they argue about the growth rate.
+    _kv(sheet, "Terminal value as % of enterprise value",
+        f"={vc}{r_pv_tv}/{vc}{r_ev}", fmt=FMT["pct"])
+
     r_eq = _kv(sheet, "Less: net debt -> equity value",
                f"={vc}{r_ev}-{a('net_debt')}", bold=True)
     r_ps = _kv(sheet, "Implied value per share",
                f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
+
+    # Each method expressed in the other's units. A reviewer's first question about a Gordon TV is
+    # "what exit multiple does that imply?", and about an exit multiple "what perpetuity growth is
+    # baked in?". Both cells already existed adjacent and were never divided.
+    sheet.blank()
+    if has_gordon:
+        terminal_ebitda = f"({col(fcn)}{rows['dcf_ebit']}+{col(fcn)}{rows['dcf_da']})"
+        _kv(sheet, "Cross-check: exit multiple implied by the Gordon terminal value",
+            _guarded(f"{vc}{r_tv}/{terminal_ebitda}", terminal_ebitda), fmt=FMT["x"])
+    if has_exit:
+        # Invert the Gordon formula for g:  TV = FCF*(1+g)/(w-g)  ->  g = (TV*w - FCF)/(TV + FCF).
+        # Against the NORMALISED cash flow where there is one, so the implied growth is comparable
+        # to the growth the Gordon route actually uses.
+        last_fcf_ref = f"{vc}{r_norm}" if r_norm else f"{col(fcn)}{rows['dcf_fcf']}"
+        _kv(sheet, "Cross-check: perpetuity growth implied by the exit multiple",
+            _guarded(f"({vc}{r_tv_exit}*{wacc}-{last_fcf_ref})/({vc}{r_tv_exit}+{last_fcf_ref})",
+                     f"{vc}{r_tv_exit}+{last_fcf_ref}"),
+            fmt=FMT["pct"])
+
+    # The Gordon perpetuity is undefined at g >= WACC. Validation refuses that when both are
+    # literal inputs, but WACC may be DERIVED from CAPM components, in which case validation
+    # cannot see it -- so the sheet says so itself.
+    if has_gordon:
+        _kv(sheet, "Check: WACC less terminal growth (must be above 0)",
+            f"={wacc}-{a('terminal_growth')}", fmt=FMT["pct"])
 
     # The grid always perturbs the method that DRIVES the bridge, so its centre cell equals the
     # model's own answer. When both methods are supplied Gordon drives and the exit multiple is a
@@ -276,18 +376,21 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     # multiple is. An exit-multiple DCF used to get no sensitivity at all -- correct, in that a
     # Gordon grid would have contradicted the bridge above it, but it left the reader with a
     # single point estimate for the assumption most open to argument.
-    last_fcf = f"${col(fcn)}${rows['dcf_fcf']}"
+    # The grid must capitalise the SAME normalised terminal cash flow the bridge does, or its
+    # centre cell stops equalling the model above it.
+    last_fcf = f"${vc}${r_norm}" if r_norm else f"${col(fcn)}${rows['dcf_fcf']}"
     if has_gordon:
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
                      axis_label="terminal growth", axis_base=a("terminal_growth"),
                      axis_steps=_GROWTH_STEPS, axis_fmt=FMT["pct"],
-                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})")
+                     tv_expr=lambda w, g: f"{last_fcf}*(1+{g})/({w}-{g})",
+                     guard_axis=True, offset=offset)
     elif has_exit:
         terminal_ebitda = f"(${col(fcn)}${rows['dcf_ebit']}+${col(fcn)}${rows['dcf_da']})"
         _sensitivity(sheet, rows["dcf_fcf"], r_year, fc0, fcn, a, wacc,
                      axis_label="exit multiple", axis_base=a("exit_multiple"),
                      axis_steps=_EXIT_STEPS, axis_fmt=FMT["x"],
-                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}")
+                     tv_expr=lambda w, m: f"{terminal_ebitda}*{m}", offset=offset)
 
     _footer(sheet)
     finish(wb)
@@ -317,7 +420,8 @@ _EXIT_STEPS = (-1.0, -0.5, 0.0, 0.5, 1.0)
 
 
 def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, a, wacc: str, *,
-                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr) -> None:
+                 axis_label: str, axis_base: str, axis_steps, axis_fmt: str, tv_expr,
+                 guard_axis: bool = False, offset: str = "") -> None:
     """WACC against a second driver, as a grid of implied value per share.
 
     Each cell re-runs the WHOLE valuation at its own pair of inputs, as one formula: SUMPRODUCT
@@ -328,6 +432,10 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
     `x`, which is the only part that differs between the two methods. Deliberately NOT a native
     Excel what-if Data Table -- see docs/MODELING.md section 3e for why a `TABLE()` cell would be
     a worse artifact here, and one this suite could not check.
+
+    `guard_axis` is for the Gordon grid, whose second axis is a growth rate: the grid steps WACC
+    down and growth up, so its corner cells can cross g >= WACC where the perpetuity is undefined.
+    The exit-multiple grid has no such crossing and needs no guard.
     """
     sheet.blank(2)
     sheet.ws.cell(sheet.cursor, LABEL_COL,
@@ -360,11 +468,18 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
         w = f"$A${r}"
         for j, x in enumerate(axis_cells):
             c = FIRST_DATA_COL + j
-            formula = (
-                f"=(SUMPRODUCT({fcf_rng},(1+{w})^-{yr_rng})"
-                f"+{tv_expr(w, x)}*(1+{w})^-{n}"
-                f"-{a('net_debt')})/{a('shares_outstanding')}"
-            )
+            # The grid recomputes discounting inline rather than reading the discount-factor
+            # row, so it needs the same convention or its centre cell stops equalling the
+            # model above it -- the one property that makes the grid trustworthy.
+            body = (f"(SUMPRODUCT({fcf_rng},(1+{w})^-({yr_rng}{offset}))"
+                    f"+{tv_expr(w, x)}*(1+{w})^-({n}{offset})"
+                    f"-{a('net_debt')})/{a('shares_outstanding')}")
+            # A Gordon grid steps the WACC DOWN and the growth UP, so on a low-WACC model the
+            # corner cells cross g >= w -- where the perpetuity is undefined. Unguarded, this grid
+            # printed -2.3e17 in one cell and #DIV/0! in another, on the page a client looks at
+            # longest. `n/m` is the same answer the rest of the engine gives for an undefined
+            # figure, and it degrades the corner instead of destroying the table.
+            formula = f"=IF({w}<={x},\"n/m\",{body})" if guard_axis else f"={body}"
             cell = sheet.ws.cell(r, c, formula)
             cell.number_format = "#,##0.00"
         sheet.cursor += 1
@@ -375,9 +490,13 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
 # Column geometry. Sourced literals first, then the columns the engine derives. Column 1 is
 # the company label. Market cap is computed from price x shares when both are supplied, so it
 # is listed among the derived columns even though it can also arrive as a figure.
-_PRICE, _SHARES, _MC, _CASH, _DEBT, _NETD, _EV = range(2, 9)
-_REV, _OPI, _DA, _EBITDA, _NI, _BV = range(9, 15)
-_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(15, 21)
+_PRICE, _SHARES, _MC, _CASH, _DEBT, _MI, _PREF, _NETD, _EV = range(2, 11)
+_REV, _OPI, _DA, _EBITDA, _NI, _BV = range(11, 17)
+_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
+# A comps table that puts a September, a June and a December year-end side by side and calls
+# the median a peer multiple is comparing four non-overlapping periods. Naming the period each
+# row is on is the standard footnote, and the data was already captured and discarded.
+_DILUTED, _DILUTION, _PERIOD = 23, 24, 25
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -388,16 +507,21 @@ _COMPS_INPUTS = [
     (_MC, "mktCap", "Mkt Cap", True),
     (_CASH, "cash", "Cash", False),
     (_DEBT, "debt", "Debt", False),
+    (_MI, "minorityInterest", "Minority Int", False),
+    (_PREF, "preferredStock", "Preferred", False),
     (_REV, "revenue", "Revenue", False),
     (_OPI, "operatingIncome", "Op Inc (EBIT)", False),
     (_DA, "da", "D&A", False),
     (_NI, "netIncome", "Net Income", False),
     (_BV, "bookValue", "Book Value", False),
+    (_DILUTED, "dilutedShares", "Diluted sh (wtd avg)", False),
 ]
-_COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt", "Net Debt",
+_COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
+                  "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
                   "Book Value",
-                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"]
+                  "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B",
+                  "Diluted sh (wtd avg)", "Dilution", "Income period"]
 
 # The multiples, and the metric each one implies a value from. `metric` is the denominator
 # column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
@@ -441,7 +565,15 @@ def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | No
 
 def _prov_parts(src: dict) -> list[str]:
     parts = [f"Source: {src.get('form') or 'SEC filing'}"]
-    if src.get("fy"):
+    # The FACT's own period, not the filing's fiscal-year frame. Labelling an annual revenue
+    # "FY2025 Q3" because it appeared in a Q3 filing is worse than saying nothing, and `end` was
+    # already being captured in `_prov` and then thrown away here.
+    if src.get("end"):
+        basis = src.get("basis")
+        label = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
+                 "instant": "as at"}.get(basis, "period to")
+        parts.append(f"{label} {src['end']}")
+    elif src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
     if src.get("tag"):
         parts.append(f"XBRL {src['tag']}")
@@ -469,9 +601,8 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{model.title} -- {tgt_ticker}").font = TITLE_FONT
-    if units:
-        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+    _units_row(ws, LABEL_COL, spec, known=units or "USD millions")
+    ws.cell(4, LABEL_COL, model.note).font = SUB_FONT
 
     head_row = 5
     for i, h in enumerate(_COMPS_HEADERS, start=1):
@@ -509,6 +640,27 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         label.font = TOTAL_FONT
 
     src = c.get("sources") or {}
+
+    # What period this row's income figures are on, so a reader can see at a glance that the
+    # table mixes fiscal year ends -- or, once everything is trailing, that it does not.
+    basis = c.get("basis")
+    as_of = c.get("asOf")
+    if as_of:
+        period = ws.cell(row, _PERIOD,
+                         f"{'LTM' if basis == 'ltm' else 'FY'} to {as_of}")
+        period.font = SUB_FONT
+        period.alignment = Alignment(horizontal="right")
+
+    # The dilution gap, disclosed rather than silently applied. Market cap uses shares
+    # OUTSTANDING against a price today; the diluted figure is a weighted average over the
+    # reporting period, so substituting it would trade a small dilution error for a
+    # period-mixing one. A full treasury-stock-method dilution needs option counts and strikes,
+    # which are reported on a dimensional axis and are absent from companyfacts entirely.
+    if _is_num(c.get("shares")) and _is_num(c.get("dilutedShares")):
+        gap = ws.cell(row, _DILUTION,
+                      f"={col(_DILUTED)}{row}/{col(_SHARES)}{row}-1")
+        gap.number_format = FMT["pct"]
+
     have = {}
     for ci, key, _h, is_mkt in _COMPS_INPUTS:
         v = c.get(key)
@@ -531,7 +683,9 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         ws.cell(row, _NETD, f"={col(_DEBT)}{row}-{col(_CASH)}{row}").number_format = MONEY
     ev_ok = have["mktCap"] and have["cash"] and have["debt"]
     if ev_ok:
-        ws.cell(row, _EV, f"={col(_MC)}{row}+{col(_NETD)}{row}").number_format = MONEY
+        ws.cell(row, _EV,
+                f"={col(_MC)}{row}+{col(_NETD)}{row}"
+                f"+N({col(_MI)}{row})+N({col(_PREF)}{row})").number_format = MONEY
     ebitda_ok = have["operatingIncome"] and have["da"]
     if ebitda_ok:
         ws.cell(row, _EBITDA, f"={col(_OPI)}{row}+{col(_DA)}{row}").number_format = MONEY
@@ -643,13 +797,20 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
 
 def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
     ws = wb.create_sheet("Sources")
+    # This sheet carries figures in its Value column, so it needs the same header block as any
+    # other: what the numbers are denominated in, and when they were read. A provenance appendix
+    # that cannot say as-of when it was pulled is not much of a citation.
+    ws.cell(1, 1, "Sources -- every driver, and where it came from").font = TITLE_FONT
+    ws.cell(2, 1, "Units: USD millions, except price (USD) and shares (millions)").font = SUB_FONT
+    ws.cell(3, 1, prepared_line()).font = SUB_FONT
     headers = ["Company", "Driver", "Value", "Source / XBRL tag", "Form",
                "Fiscal period", "Accession", "EDGAR"]
+    head_row = 5
     for i, h in enumerate(headers, start=1):
-        cell = ws.cell(1, i, h)
+        cell = ws.cell(head_row, i, h)
         cell.font = HEAD_FONT
         cell.fill = HEAD_FILL
-    r = 2
+    r = head_row + 1
     for c in companies:
         tkr = str(c.get("ticker") or "").upper()
         src = c.get("sources") or {}
@@ -771,7 +932,15 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
     sheet.blank()
     r_swept = sheet.label_row("Total debt repaid (amortisation and sweep)", TOTAL_FONT)
     r_close = sheet.label_row("Total closing debt", TOTAL_FONT)
-    r_after = sheet.label_row("Cash retained after debt service")
+    sheet.blank()
+    # Cash is a BALANCE, and it was not being carried. Every period charged the business for its
+    # minimum cash again, and whatever it retained evaporated before the next column -- so an exit
+    # bridge crediting "cash retained" picked up one year's residual instead of the whole hold.
+    # With a partial sweep that leaks the unswept free cash flow of every year but the last, which
+    # is easily 15-25% of exit equity. The value-creation bridge still tied, because both sides
+    # used the same wrong number.
+    r_cash_open = sheet.label_row("Cash balance, opening")
+    r_cash_close = sheet.label_row("Cash balance, closing", TOTAL_FONT)
     r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
 
     # --- pass two: write the terms, then the formulas -------------------------------------
@@ -807,12 +976,18 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
              "=" + "+".join(f"{cl}{rows['interest']}" for _t, rows in blocks))
         _put(sheet, r_mandatory, c,
              "=" + "+".join(f"{cl}{rows['mandatory']}" for _t, rows in blocks))
-        # Cash left for the sweep: what debt service did not consume, less the cash the business
-        # is required to keep, times the share the agreement actually sweeps. Floored at zero --
-        # a shortfall does not become a negative repayment.
+        # Minimum cash is funded once at close and then CARRIED, so the opening balance is the
+        # minimum in period one and the prior close thereafter.
+        if ci == 0:
+            _put(sheet, r_cash_open, c, f"={a('minimum_cash')}")
+        else:
+            _put(sheet, r_cash_open, c, f"={prev}{r_cash_close}")
+        # Cash left for the sweep: the balance in hand plus what debt service did not consume,
+        # less the cash the business must keep, times the share the agreement actually sweeps.
+        # Floored at zero -- a shortfall does not become a negative repayment.
         _put(sheet, r_pool, c,
-             f"=MAX(0,({cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}-{a('minimum_cash')})"
-             f"*{a('sweep_pct')})")
+             f"=MAX(0,({cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}"
+             f"-{a('minimum_cash')})*{a('sweep_pct')})")
 
         prior_pool = f"{cl}{r_pool}"
         for (t, rows), pool_row in zip(blocks, pool_rows):
@@ -836,15 +1011,21 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
              f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
         _put(sheet, r_close, c,
              "=" + "+".join(f"{cl}{rows['closing']}" for _t, rows in blocks))
-        # What the business keeps once debt service is done. With a full sweep this is the minimum
-        # cash balance; with a partial sweep the unswept remainder accumulates here.
-        _put(sheet, r_after, c, f"={cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
+        # The balance carried into the next period. With a full sweep this settles at the minimum
+        # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
+        # period, which is what makes it a balance rather than a residual.
+        _put(sheet, r_cash_close, c,
+             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c,
              "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
 
     return {"interest": r_interest, "mandatory": r_mandatory, "pool": r_pool, "swept": r_swept,
-            "closing": r_close, "after_service": r_after, "check": r_check}
+            "closing": r_close, "cash_open": r_cash_open, "cash_close": r_cash_close,
+            # `after_service` now names the closing cash BALANCE, which is what every caller
+            # actually wanted -- the exit bridge in particular, which was crediting a single
+            # period's residual as though it were the cash on the balance sheet at exit.
+            "after_service": r_cash_close, "check": r_check}
 
 
 # --- ratios -----------------------------------------------------------------------------
@@ -869,6 +1050,14 @@ _RATIO_INPUT_ROWS = (
     ("totalDebt", "Total debt"),
     ("cash", "Cash and equivalents"),
     ("equity", "Total equity"),
+    # Prior-year balances, so a return ratio can divide a full year of income by an AVERAGE
+    # balance rather than by the closing one. Apple's equity moved 62% in a single year on a live
+    # probe -- on a closing denominator that understates ROE by about a quarter.
+    ("capex", "Capital expenditure"),
+    ("assetsPrior", "Total assets, prior year"),
+    ("equityPrior", "Total equity, prior year"),
+    ("totalDebtPrior", "Total debt, prior year"),
+    ("cashPrior", "Cash and equivalents, prior year"),
 )
 
 # (key, label, format, needs, guard, formula). `formula` receives a resolver that turns a driver or
@@ -894,10 +1083,20 @@ _RATIO_GROUPS = (
          lambda r: f"{r('ebitda')}/{r('revenue')}"),
         ("net_margin", "Net margin", "pct", ("netIncome", "revenue"), "revenue",
          lambda r: f"{r('netIncome')}/{r('revenue')}"),
-        ("roe", "Return on equity (ROE)", "pct", ("netIncome", "equity"), "equity",
-         lambda r: f"{r('netIncome')}/{r('equity')}"),
-        ("roa", "Return on assets (ROA)", "pct", ("netIncome", "assets"), "assets",
-         lambda r: f"{r('netIncome')}/{r('assets')}"),
+        # A return ratio pairs a FLOW earned across the year with a STOCK measured at one
+        # instant, so the denominator belongs on an AVERAGE balance. The average variants are
+        # listed first and win wherever a prior-year balance exists; the period-end forms below
+        # are the fallback, and their labels say so rather than leaving the reader to assume.
+        ("roe", "Return on equity (ROE, average equity)", "pct",
+         ("netIncome", "equity", "equityPrior"), "equity",
+         lambda r: f"{r('netIncome')}/(({r('equity')}+{r('equityPrior')})/2)"),
+        ("roe", "Return on equity (ROE, period-end equity)", "pct", ("netIncome", "equity"),
+         "equity", lambda r: f"{r('netIncome')}/{r('equity')}"),
+        ("roa", "Return on assets (ROA, average assets)", "pct",
+         ("netIncome", "assets", "assetsPrior"), "assets",
+         lambda r: f"{r('netIncome')}/(({r('assets')}+{r('assetsPrior')})/2)"),
+        ("roa", "Return on assets (ROA, period-end assets)", "pct", ("netIncome", "assets"),
+         "assets", lambda r: f"{r('netIncome')}/{r('assets')}"),
         # ROIC's intermediate steps are rows of their own. Folding them into one expression would
         # hide an effective tax rate that a reader has every reason to want to see.
         ("effective_tax", "Effective tax rate", "pct", ("taxExpense", "pretaxIncome"),
@@ -908,8 +1107,15 @@ _RATIO_GROUPS = (
         ("invested_capital", "Invested capital (debt + equity - cash)", "money",
          ("totalDebt", "equity", "cash"), None,
          lambda r: f"{r('totalDebt')}+{r('equity')}-{r('cash')}"),
-        ("roic", "Return on invested capital (ROIC)", "pct", ("nopat", "invested_capital"),
-         "invested_capital", lambda r: f"{r('nopat')}/{r('invested_capital')}"),
+        ("invested_capital_prior", "Invested capital, prior year", "money",
+         ("totalDebtPrior", "equityPrior", "cashPrior"), None,
+         lambda r: f"{r('totalDebtPrior')}+{r('equityPrior')}-{r('cashPrior')}"),
+        ("roic", "Return on invested capital (ROIC, average capital)", "pct",
+         ("nopat", "invested_capital", "invested_capital_prior"), "invested_capital",
+         lambda r: f"{r('nopat')}/(({r('invested_capital')}+{r('invested_capital_prior')})/2)"),
+        ("roic", "Return on invested capital (ROIC, period-end capital)", "pct",
+         ("nopat", "invested_capital"), "invested_capital",
+         lambda r: f"{r('nopat')}/{r('invested_capital')}"),
     )),
     ("LIQUIDITY", (
         ("current_ratio", "Current ratio", "x", ("currentAssets", "currentLiabilities"),
@@ -919,14 +1125,36 @@ _RATIO_GROUPS = (
          lambda r: f"({r('currentAssets')}-{r('inventory')})/{r('currentLiabilities')}"),
     )),
     ("LEVERAGE", (
-        ("debt_ebitda", "Debt / EBITDA", "x", ("totalDebt", "ebitda"), "ebitda",
+        ("debt_ebitda", "Gross debt / EBITDA", "x", ("totalDebt", "ebitda"), "ebitda",
          lambda r: f"{r('totalDebt')}/{r('ebitda')}"),
+        # NET leverage is the ratio every credit committee, every covenant and every rating
+        # agency actually quotes. Gross alone reads a full turn or two higher for a cash-rich
+        # issuer than the number in their own credit deck -- and `cash` was already a driver on
+        # this sheet, used two rows above for invested capital.
+        ("net_debt_ebitda", "Net debt / EBITDA", "x", ("totalDebt", "cash", "ebitda"), "ebitda",
+         lambda r: f"({r('totalDebt')}-{r('cash')})/{r('ebitda')}"),
         ("debt_equity", "Debt / equity", "x", ("totalDebt", "equity"), "equity",
          lambda r: f"{r('totalDebt')}/{r('equity')}"),
         # A company with no debt reports no interest expense, so this guard fires in practice.
+        # ABS on the denominator because filers tag interest expense with inconsistent sign: a
+        # negatively-tagged expense produced a NEGATIVE coverage ratio, which is meaningless and
+        # reads as a broken model rather than as a sign convention.
         ("interest_cover", "Interest coverage (EBIT / interest)", "x",
          ("operatingIncome", "interestExpense"), "interestExpense",
-         lambda r: f"{r('operatingIncome')}/{r('interestExpense')}"),
+         lambda r: f"{r('operatingIncome')}/ABS({r('interestExpense')})"),
+        # What a credit page leads with, and neither was here. EBITDA-less-capex coverage is the
+        # cash test -- a capital-intensive borrower can cover interest comfortably on EBITDA and
+        # not at all once it has funded its maintenance capex.
+        ("ebitda_less_capex_cover", "EBITDA less capex / interest", "x",
+         ("ebitda", "capex", "interestExpense"), "interestExpense",
+         lambda r: f"({r('ebitda')}-ABS({r('capex')}))/ABS({r('interestExpense')})"),
+        # Fixed-charge coverage: the test that actually binds in most middle-market and
+        # sponsor-backed credits, because it charges the borrower for its amortisation and its
+        # cash taxes rather than only its interest.
+        ("fccr", "Fixed-charge coverage (EBITDA less capex and cash tax / interest)", "x",
+         ("ebitda", "capex", "taxExpense", "interestExpense"), "interestExpense",
+         lambda r: f"({r('ebitda')}-ABS({r('capex')})-ABS({r('taxExpense')}))"
+                   f"/ABS({r('interestExpense')})"),
     )),
     ("EFFICIENCY", (
         ("dso", "Days sales outstanding (DSO)", "num", ("receivables", "revenue"), "revenue",
@@ -963,9 +1191,8 @@ def build_ratios(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{company} -- {model.title}").font = TITLE_FONT
-    if units:
-        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+    _units_row(ws, LABEL_COL, spec, known=units or "USD millions")
+    ws.cell(4, LABEL_COL, model.note).font = SUB_FONT
 
     head = 5
     ws.cell(head, LABEL_COL, "").fill = HEAD_FILL
@@ -1234,9 +1461,10 @@ def build_precedents(model: schema.ModelType, spec: dict) -> Workbook:
     target = spec.get("target") or ""
 
     ws.cell(1, _PT_ACQ, f"{model.title}{' -- ' + target if target else ''}").font = TITLE_FONT
+    _units_row(ws, _PT_ACQ, spec)
     if units:
         ws.cell(2, _PT_ACQ, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _PT_ACQ, model.note).font = SUB_FONT
+    ws.cell(4, _PT_ACQ, model.note).font = SUB_FONT
 
     head = 5
     for i, h in enumerate(_PT_HEADERS, start=1):
@@ -1462,36 +1690,67 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "PRO-FORMA EARNINGS").font = SECTION_FONT
     sheet.cursor += 1
-    r_combined = _kv(sheet, "Combined pre-tax income",
-                     f"={b}{ar['pretax_income']}+{b}{tr['pretax_income']}")
-    r_syn = _kv(sheet, "Plus: pre-tax synergies", f"={a('synergies')}"
+    # Start from the two companies' REPORTED net income, and tax only the DEAL ADJUSTMENTS.
+    #
+    # This block used to add the two PRE-TAX incomes and apply one `tax_rate` to the total, while
+    # the standalone EPS it is compared against used the acquirer's actual reported net income.
+    # That silently re-taxes the acquirer's own earnings at an assumed rate, so the "accretion"
+    # partly measures a tax-rate change rather than the deal. It is not a rounding item and it can
+    # flip the sign: an acquirer earning 500 on 700 pre-tax (28.6% effective) against a 21%
+    # assumption reported 13.05% accretion where the truth was 3.45%.
+    #
+    # Each side keeps its own effective rate by construction, because each side's reported net
+    # income already embeds it. Only the adjustments -- synergies, interest, foregone interest,
+    # amortisation -- are new income or expense, so only they are taxed.
+    r_combined = _kv(sheet, "Combined net income (as reported, both sides)",
+                     f"={b}{ar['net_income']}+{b}{tr['net_income']}")
+
+    ws.cell(sheet.cursor, LABEL_COL, "  Deal adjustments, pre-tax").font = SUB_FONT
+    sheet.cursor += 1
+    r_syn = _kv(sheet, "  Plus: pre-tax synergies", f"={a('synergies')}"
                 if _is_num((spec.get('assumptions') or {}).get('synergies')) else "=0")
-    r_int = _kv(sheet, "Less: interest on new debt",
+    r_int = _kv(sheet, "  Less: interest on new debt",
                 f"=-{b}{r_newdebt}*{a('cost_of_debt')}")
     # The cost of paying cash. Easy to leave out, and leaving it out makes every cash deal look
     # better than it is -- the acquirer gives up the return it was earning on that balance.
-    r_foregone = _kv(sheet, "Less: interest foregone on cash used",
+    r_foregone = _kv(sheet, "  Less: interest foregone on cash used",
                      f"=-{b}{r_cash}*{a('interest_on_cash')}")
-    r_fees_exp = _kv(sheet, "Less: transaction fees expensed", f"=-{b}{r_fees}")
     r_amort_exp = None
     if r_amort is not None:
-        r_amort_exp = _kv(sheet, "Less: amortisation of acquired intangibles",
+        r_amort_exp = _kv(sheet, "  Less: amortisation of acquired intangibles",
                           f"=-{b}{r_amort}")
-    pf_terms = f"{b}{r_combined}+{b}{r_syn}+{b}{r_int}+{b}{r_foregone}+{b}{r_fees_exp}"
+    adj_terms = f"{b}{r_syn}+{b}{r_int}+{b}{r_foregone}"
     if r_amort_exp is not None:
-        pf_terms += f"+{b}{r_amort_exp}"
-    r_pfpre = _kv(sheet, "Pro-forma pre-tax income", f"={pf_terms}")
-    r_pfni = _kv(sheet, "Pro-forma net income",
-                 f"={b}{r_pfpre}*(1-{a('tax_rate')})", bold=True)
+        adj_terms += f"+{b}{r_amort_exp}"
+    r_adj = _kv(sheet, "Total deal adjustments, pre-tax", f"={adj_terms}")
+    r_adj_tax = _kv(sheet, "Less: tax on the adjustments",
+                    f"=-{b}{r_adj}*{a('tax_rate')}")
 
+    # Transaction fees sit BELOW the tax line, not inside the adjustments. They are expensed under
+    # ASC 805, but advisory and equity-issuance costs are largely non-deductible facilitative
+    # costs, so giving them a full tax shield -- which the old ordering did -- overstates earnings.
+    r_fees_exp = _kv(sheet, "Less: transaction fees expensed (not tax-effected)",
+                     f"=-{b}{r_fees}")
+    r_pfni = _kv(sheet, "Pro-forma net income",
+                 f"={b}{r_combined}+{b}{r_adj}+{b}{r_adj_tax}+{b}{r_fees_exp}", bold=True)
+    # Kept for the breakeven solve below, which works in pre-tax terms.
     # --- the answer --------------------------------------------------------------------
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "ACCRETION / (DILUTION)").font = SECTION_FONT
     sheet.cursor += 1
     r_sa_eps = _kv(sheet, "Acquirer standalone EPS",
                    f"={b}{ar['net_income']}/{b}{ar['shares']}", fmt="#,##0.00")
-    r_pf_eps = _kv(sheet, "Pro-forma EPS", f"={b}{r_pfni}/{b}{r_pfsh}", bold=True,
-                   fmt="#,##0.00")
+
+    # Both bases, side by side. "Dilutive by 4% before synergies, accretive by 3% with 200 of
+    # run-rate" is the entire conversation, and a headline that silently includes synergies invites
+    # a reader to quote it as though the deal works unconditionally.
+    r_pf_eps_pre = _kv(sheet, "Pro-forma EPS, before synergies",
+                       f"=({b}{r_pfni}-{b}{r_syn}*(1-{a('tax_rate')}))/{b}{r_pfsh}",
+                       fmt="#,##0.00")
+    _kv(sheet, "Accretion / (dilution) %, before synergies",
+        f"={b}{r_pf_eps_pre}/{b}{r_sa_eps}-1", fmt=FMT["pct"])
+    r_pf_eps = _kv(sheet, "Pro-forma EPS, with synergies", f"={b}{r_pfni}/{b}{r_pfsh}",
+                   bold=True, fmt="#,##0.00")
     _kv(sheet, "Accretion / (dilution) per share", f"={b}{r_pf_eps}-{b}{r_sa_eps}",
         fmt="#,##0.00")
     _kv(sheet, "Accretion / (dilution) %", f"={b}{r_pf_eps}/{b}{r_sa_eps}-1", bold=True,
@@ -1501,14 +1760,19 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "BREAKEVEN").font = SECTION_FONT
     sheet.cursor += 1
-    # Solve pro-forma EPS = standalone EPS for the synergies. Rearranged so every term on the right
-    # is a cell already on the sheet: required pre-tax income, less what the deal already produces.
-    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality "
-                       "(standalone EPS x pro-forma shares / (1 - tax rate))",
-                f"={b}{r_sa_eps}*{b}{r_pfsh}/(1-{a('tax_rate')})")
-    _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
-        if _is_num((spec.get('assumptions') or {}).get('synergies'))
-        else f"={b}{r_req}-{b}{r_pfpre}", bold=True)
+    # Solve pro-forma EPS = standalone EPS for the synergies, through the corrected tax treatment.
+    #
+    #   pro-forma NI = combined NI + adjustments x (1 - t) - fees
+    # so for EPS neutrality:
+    #   adjustments = (standalone EPS x pro-forma shares - combined NI + fees) / (1 - t)
+    # and the synergies needed are that, less the adjustments the deal already produces excluding
+    # whatever synergies were assumed.
+    r_req = _kv(sheet, "Net income needed for EPS neutrality",
+                f"={b}{r_sa_eps}*{b}{r_pfsh}")
+    r_req_adj = _kv(sheet, "Pre-tax adjustments needed to get there",
+                    f"=({b}{r_req}-{b}{r_combined}-{b}{r_fees_exp})/(1-{a('tax_rate')})")
+    _kv(sheet, "Synergies required to break even",
+        f"={b}{r_req_adj}-{b}{r_adj}+{b}{r_syn}", bold=True)
 
     # --- pro-forma combined balance sheet --------------------------------------------------
     # Needs both sides' totals AND the allocation, since goodwill and the deferred tax are what
@@ -1589,9 +1853,10 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, _SOTP_NAME, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _SOTP_NAME, spec)
     if units:
         ws.cell(2, _SOTP_NAME, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _SOTP_NAME, model.note).font = SUB_FONT
+    ws.cell(4, _SOTP_NAME, model.note).font = SUB_FONT
 
     # The assumptions sit above the table so the per-share bridge can reference them absolutely.
     sheet_rows = {}
@@ -1700,40 +1965,80 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
     a = sheet.assumption
     b = col(FIRST_DATA_COL)
 
+    asm = spec.get("assumptions") or {}
+    # The agreement's definitions, not this model's assumptions. Both default to the conservative
+    # reading, and the sheet names which was used so a reader can check it against the document.
+    net_basis = asm.get("leverage_on_net_debt")
+    net_basis = True if net_basis is None else bool(net_basis)
+    cover_on_ebitda = bool(asm.get("coverage_on_ebitda"))
+    cover_metric = a("ebitda") if cover_on_ebitda else a("ebit")
+    cover_name = "EBITDA" if cover_on_ebitda else "EBIT"
+
+    sheet.blank()
+    ws.cell(sheet.cursor, LABEL_COL, "COVENANT DEFINITIONS USED").font = SECTION_FONT
+    sheet.cursor += 1
+    ws.cell(sheet.label_row("  Leverage tested on"), FIRST_DATA_COL,
+            "net debt" if net_basis else "total debt").font = SUB_FONT
+    ws.cell(sheet.label_row("  Coverage tested on"), FIRST_DATA_COL,
+            f"{cover_name} / interest").font = SUB_FONT
+
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "WHERE THE COVENANTS STAND TODAY").font = SECTION_FONT
     sheet.cursor += 1
-    r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
-                    f"={a('existing_debt')}-{a('cash')}")
-    r_lev = _kv(sheet, "Net debt / EBITDA", f"={b}{r_netdebt}/{a('ebitda')}", fmt=FMT["x"])
-    r_cov = _kv(sheet, "EBIT / interest", f"={a('ebit')}/{a('existing_interest')}", fmt=FMT["x"])
+    if not net_basis:
+        r_netdebt = _kv(sheet, "Total debt (the covenant does not permit netting)",
+                        f"={a('existing_debt')}")
+    elif _is_num(asm.get("max_cash_netting")):
+        # Netting was unconditional. Where an agreement permits it at all it usually caps it, and
+        # applying uncapped netting to a capped covenant overstates capacity by the excess cash.
+        r_netdebt = _kv(sheet, "Net debt (cash netted, up to the covenant cap)",
+                        f"={a('existing_debt')}-MIN({a('cash')},{a('max_cash_netting')})")
+    else:
+        r_netdebt = _kv(sheet, "Net debt (existing debt less cash)",
+                        f"={a('existing_debt')}-{a('cash')}")
+    # Guarded, like the ratio sheet. A debt-free company reports no interest expense -- and "how
+    # much more can we borrow?" is exactly the question such a company asks -- so zero here is
+    # ordinary, not exotic. Unguarded it put #DIV/0! in three cells and propagated into the
+    # binding-covenant and total-debt rows.
+    r_lev = _kv(sheet, "Net debt / EBITDA",
+                _guarded(f"{b}{r_netdebt}/{a('ebitda')}", a('ebitda')), fmt=FMT["x"])
+    r_cov = _kv(sheet, f"{cover_name} / interest",
+                _guarded(f"{cover_metric}/{a('existing_interest')}", a('existing_interest')),
+                fmt=FMT["x"])
     _kv(sheet, "Headroom on the leverage covenant (turns)",
-        f"={a('max_leverage')}-{b}{r_lev}", fmt=FMT["x"])
+        _guarded(f"{a('max_leverage')}-{b}{r_lev}", a('ebitda')), fmt=FMT["x"])
     _kv(sheet, "Headroom on the coverage covenant (turns)",
-        f"={b}{r_cov}-{a('min_coverage')}", fmt=FMT["x"])
+        _guarded(f"{b}{r_cov}-{a('min_coverage')}", a('existing_interest')), fmt=FMT["x"])
 
     sheet.blank()
     ws.cell(sheet.cursor, LABEL_COL, "CAPACITY UNDER EACH TEST").font = SECTION_FONT
     sheet.cursor += 1
     # Leverage: net debt may reach cap x EBITDA, so the incremental amount is that less what is
     # already drawn.
-    r_maxlev = _kv(sheet, "Maximum net debt at the leverage covenant",
-                   f"={a('max_leverage')}*{a('ebitda')}")
+    r_maxlev = _kv(sheet, f"Maximum {'net' if net_basis else 'total'} debt at the leverage "
+                          f"covenant", f"={a('max_leverage')}*{a('ebitda')}")
     r_caplev = _kv(sheet, "  incremental debt available", f"={b}{r_maxlev}-{b}{r_netdebt}")
     # Coverage: interest may rise until EBIT/interest hits the floor. The room left, divided by the
     # rate on new money, is how much more can be borrowed.
     r_maxint = _kv(sheet, "Maximum interest at the coverage covenant",
-                   f"={a('ebit')}/{a('min_coverage')}")
+                   _guarded(f"{cover_metric}/{a('min_coverage')}", a('min_coverage')))
     r_capcov = _kv(sheet, "  incremental debt available",
-                   f"=({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}")
+                   _guarded(f"({b}{r_maxint}-{a('existing_interest')})/{a('marginal_rate')}",
+                            a('marginal_rate')))
 
     sheet.blank()
+    # Two cell REFERENCES, not a range: r_maxint sits between the two capacity rows and a range
+    # would sweep it in. Excel's MIN ignores text in reference arguments, so an "n/m" from either
+    # guarded test drops out and the other test's answer stands, rather than the n/m propagating
+    # into the headline.
     r_bind = _kv(sheet, "Incremental debt capacity (the tighter test)",
                  f"=MIN({b}{r_caplev},{b}{r_capcov})", bold=True)
     # Naming the binding covenant matters more than the number: it tells the reader which lever to
     # pull -- grow EBITDA, or refinance cheaper.
+    # General, not money: this cell returns a word. A currency format on a text result is the
+    # kind of detail that makes a reader wonder what else was not looked at.
     _kv(sheet, "Binding covenant",
-        f'=IF({b}{r_caplev}<{b}{r_capcov},"leverage","interest coverage")')
+        f'=IF({b}{r_caplev}<{b}{r_capcov},"leverage","interest coverage")', fmt="General")
     _kv(sheet, "Total debt after drawing it",
         f"={a('existing_debt')}+MAX(0,{b}{r_bind})")
 
@@ -1832,9 +2137,10 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, _VAR_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _VAR_LABEL, spec)
     if units:
         ws.cell(2, _VAR_LABEL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _VAR_LABEL, model.note).font = SUB_FONT
+    ws.cell(4, _VAR_LABEL, model.note).font = SUB_FONT
 
     head = 5
     for i, h in enumerate(["Line item", "Actual", "Budget", "Variance", "Variance %",
