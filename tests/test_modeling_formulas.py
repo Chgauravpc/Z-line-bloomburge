@@ -144,6 +144,17 @@ def _require(vals, fn):
     return vals
 
 
+def N(v):
+    """Excel's N: a number passes through, anything else becomes 0.
+
+    The enterprise value bridge adds minority interest and preferred stock, and most companies
+    have neither -- so those cells are blank or read `n/m`. Without N a single absent claim would
+    turn the whole EV into an error, which is the opposite of what "this company has no minority
+    interest" should mean.
+    """
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
+
+
 def ABS(v):
     """Excel's ABS. Used where a percentage is taken against a figure that may be negative -- a
     variance over a budgeted cost divides by the magnitude, or the sign flips twice and reads

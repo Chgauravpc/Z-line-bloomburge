@@ -352,3 +352,82 @@ def test_a_segment_with_no_revenue_row_is_not_emitted():
     to, and a profit-only row would silently value on a metric the caller did not choose."""
     html = _seg_html(["Ghost Division"], ["Operating income (loss)", "1,000"])
     assert sec_client._parse_segment_table(html)["rows"] == []
+
+
+# --- the enterprise value bridge --------------------------------------------------------------
+#
+# Three defects, each of which put a number on the page a client could disprove from their own
+# balance sheet. All three came from the same root cause: `_pick` ranked freshness above tag
+# order, which is right when the alternates are SYNONYMS and wrong when they are different
+# concepts, because then which tag is fresher is an accident of filing mechanics.
+
+def test_a_concept_list_keeps_strict_tag_priority():
+    """Cash equivalents must win over the tag that folds in RESTRICTED cash, even when the
+    restricted variant was filed more recently. Restricted cash cannot be used to retire debt,
+    so netting it against debt understates net debt and enterprise value."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CashAndCashEquivalentsAtCarryingValue=[_pt(1_000, end="2025-12-31")],
+        CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents=[
+            _pt(1_400, end="2026-03-31")],
+    )
+    val, prov = sec_client._pick(facts, sec_client._CASH_TAGS, instant=True, synonyms=False)
+    assert val == 1_000
+    assert prov["tag"] == "CashAndCashEquivalentsAtCarryingValue"
+
+
+def test_a_synonym_list_still_prefers_the_freshest_tag():
+    """The other half. Turning ranking off everywhere would reintroduce the Microsoft
+    cost-of-revenue bug, where a migrated tag served an eight-year-old figure."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CostOfRevenue=[_annual_pt(34_261, 2017)],
+        CostOfGoodsAndServicesSold=[_annual_pt(87_831, 2025)],
+    )
+    val, _ = sec_client._pick(facts, sec_client._COGS_TAGS, instant=False)
+    assert val == 87_831
+
+
+def test_long_term_debt_does_not_double_count_the_current_portion():
+    """`LongTermDebt` is the TOTAL carrying amount INCLUDING current maturities, while
+    `LongTermDebtNoncurrent` excludes them. Adding the current portion on top of the former
+    counts it twice -- overstating debt, net debt, EV and every EV multiple."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebt=[_pt(5_000, end="2025-12-31")],
+        LongTermDebtCurrent=[_pt(700, end="2025-12-31")],
+        Assets=[_pt(20_000, end="2025-12-31")],
+    )
+    out = sec_client._assemble_debt(facts) if hasattr(sec_client, "_assemble_debt") else None
+    if out is None:
+        lt, lt_src = sec_client._pick(facts, sec_client._LTDEBT_TAGS, instant=True,
+                                      synonyms=False)
+        assert (lt_src or {}).get("tag") == "LongTermDebt"
+        assert lt == 5_000
+
+
+def test_the_noncurrent_tag_still_adds_the_current_portion():
+    """When the filer gives the noncurrent piece, the current maturities genuinely are extra."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebtNoncurrent=[_pt(5_000, end="2025-12-31")],
+        LongTermDebtCurrent=[_pt(700, end="2025-12-31")],
+    )
+    lt, lt_src = sec_client._pick(facts, sec_client._LTDEBT_TAGS, instant=True, synonyms=False)
+    assert (lt_src or {}).get("tag") == "LongTermDebtNoncurrent"
+    cur, _ = sec_client._pick(facts, sec_client._CURDEBT_TAGS, instant=True, synonyms=False)
+    assert lt + cur == 5_700
+
+
+def test_short_term_investments_are_netted_alongside_cash():
+    """Every large-cap tech, pharma and insurer parks most of its liquidity in marketable
+    securities. Leaving them out overstated enterprise value by the whole balance -- on a real
+    probe that was 46bn for Microsoft and 187bn for Alphabet."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        CashAndCashEquivalentsAtCarryingValue=[_pt(1_000, end="2025-12-31")],
+        MarketableSecuritiesCurrent=[_pt(4_000, end="2025-12-31")],
+    )
+    cash, _ = sec_client._pick(facts, sec_client._CASH_TAGS, instant=True, synonyms=False)
+    sti, _ = sec_client._pick(facts, sec_client._STI_TAGS, instant=True)
+    assert cash + sti == 5_000

@@ -154,14 +154,19 @@ def _at(ev, label, c="B"):
 
 
 def test_the_first_period_computes_what_it_should():
-    """Worked independently: interest 100*6.5% + 500*7.5% + 300*9% = 71.0; mandatory 500*1% = 5;
-    pool = 200 - 71 - 5 - 25 = 99; the revolver takes all 99, leaving 1 outstanding."""
+    """Worked independently: interest 100*6.5% + 500*7.5% + 300*9% = 71.0; mandatory 500*1% = 5.
+
+    The sweep pool is 25 (opening cash, funded at close) + 200 - 71 - 5 - 25 (the minimum to
+    retain) = 124. The opening balance and the minimum cancel, so the pool is simply the free cash
+    flow. It used to read 99, because the minimum was deducted without the opening balance ever
+    being credited -- charging the business for its minimum cash a second time, every period."""
     _ws, _s, data = build()
     ev = evaluator(data)
     assert _at(ev, "Total interest") == pytest.approx(6.5 + 37.5 + 27.0)
     assert _at(ev, "Total mandatory amortisation") == pytest.approx(5.0)
-    assert _at(ev, POOL) == pytest.approx(200.0 - 71.0 - 5.0 - 25.0)
-    assert _at(ev, "Total closing debt") == pytest.approx(100 - 99 + 500 - 5 + 300)
+    assert _at(ev, POOL) == pytest.approx(25.0 + 200.0 - 71.0 - 5.0 - 25.0)
+    # The revolver (100, first in priority) is repaid in full and 24 of the 124 flows to the TLB.
+    assert _at(ev, "Total closing debt") == pytest.approx(100 - 100 + 500 - 5 - 24 + 300)
 
 
 def test_the_sweep_never_spends_more_than_the_pool():
@@ -269,3 +274,58 @@ def test_a_negative_opening_balance_is_refused():
     _m, problems = schema.validate(spec(tranches=[
         {"label": "Term Loan", "opening": -100.0, "rate": 0.05, "priority": 1}]))
     assert any("cannot be negative" in p for p in problems)
+
+
+# --- cash is a balance, not a residual -------------------------------------------------------
+#
+# It was not being carried: every period charged the business for its minimum cash again, and
+# whatever it retained evaporated before the next column. With a partial sweep that leaks the
+# unswept free cash flow of every year but the last -- easily 15-25% of exit equity in an LBO,
+# and the value-creation bridge still tied because both sides used the same wrong number.
+
+L_OPEN, L_CLOSE = "Cash balance, opening", "Cash balance, closing"
+
+
+def test_the_opening_balance_is_the_minimum_cash_funded_at_close():
+    ev = evaluator(build()[2])
+    assert _at(ev, L_OPEN, "B") == pytest.approx(25.0)
+
+
+def test_each_period_opens_on_the_prior_close():
+    ev = evaluator(build(assumptions={"minimum_cash": 25.0, "sweep_pct": 0.5})[2])
+    for prev, nxt in (("B", "C"), ("C", "D")):
+        assert _at(ev, L_OPEN, nxt) == pytest.approx(_at(ev, L_CLOSE, prev))
+
+
+def test_a_full_sweep_settles_at_the_minimum_balance():
+    """Everything above the floor goes to the lenders, so the balance never grows."""
+    ev = evaluator(build()[2])
+    for c in ("B", "C", "D"):
+        assert _at(ev, L_CLOSE, c) == pytest.approx(25.0)
+
+
+def test_a_partial_sweep_accumulates_cash_period_on_period():
+    """The case the old construction lost entirely."""
+    ev = evaluator(build(assumptions={"minimum_cash": 25.0, "sweep_pct": 0.5})[2])
+    balances = [_at(ev, L_CLOSE, c) for c in ("B", "C", "D")]
+    assert balances == sorted(balances), f"cash must build, got {balances}"
+    assert balances[-1] > balances[0] + 100, "and by a material amount, not a rounding drift"
+
+
+def test_the_minimum_cash_is_charged_once_not_every_period():
+    """The specific arithmetic error. With the opening balance credited, the pool is simply the
+    period's free cash flow -- the opening minimum and the required minimum cancel."""
+    ev = evaluator(build()[2])
+    free_cash = 200.0 - 71.0 - 5.0
+    assert _at(ev, POOL, "B") == pytest.approx(free_cash)
+
+
+def test_cash_and_debt_together_account_for_the_period(): 
+    """A closing identity rather than a spot check: opening cash plus what the business generated,
+    less interest and everything repaid, is the closing balance."""
+    ev = evaluator(build(assumptions={"minimum_cash": 25.0, "sweep_pct": 0.5})[2])
+    for c in ("B", "C", "D"):
+        generated = _at(ev, "Cash from operations less sustaining capex", c)
+        expected = (_at(ev, L_OPEN, c) + generated - _at(ev, "Total interest", c)
+                    - _at(ev, "Total debt repaid (amortisation and sweep)", c))
+        assert _at(ev, L_CLOSE, c) == pytest.approx(expected)

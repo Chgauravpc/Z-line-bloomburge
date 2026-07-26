@@ -446,9 +446,9 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
 # Column geometry. Sourced literals first, then the columns the engine derives. Column 1 is
 # the company label. Market cap is computed from price x shares when both are supplied, so it
 # is listed among the derived columns even though it can also arrive as a figure.
-_PRICE, _SHARES, _MC, _CASH, _DEBT, _NETD, _EV = range(2, 9)
-_REV, _OPI, _DA, _EBITDA, _NI, _BV = range(9, 15)
-_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(15, 21)
+_PRICE, _SHARES, _MC, _CASH, _DEBT, _MI, _PREF, _NETD, _EV = range(2, 11)
+_REV, _OPI, _DA, _EBITDA, _NI, _BV = range(11, 17)
+_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -459,13 +459,16 @@ _COMPS_INPUTS = [
     (_MC, "mktCap", "Mkt Cap", True),
     (_CASH, "cash", "Cash", False),
     (_DEBT, "debt", "Debt", False),
+    (_MI, "minorityInterest", "Minority Int", False),
+    (_PREF, "preferredStock", "Preferred", False),
     (_REV, "revenue", "Revenue", False),
     (_OPI, "operatingIncome", "Op Inc (EBIT)", False),
     (_DA, "da", "D&A", False),
     (_NI, "netIncome", "Net Income", False),
     (_BV, "bookValue", "Book Value", False),
 ]
-_COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt", "Net Debt",
+_COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
+                  "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
                   "Book Value",
                   "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B"]
@@ -601,7 +604,9 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         ws.cell(row, _NETD, f"={col(_DEBT)}{row}-{col(_CASH)}{row}").number_format = MONEY
     ev_ok = have["mktCap"] and have["cash"] and have["debt"]
     if ev_ok:
-        ws.cell(row, _EV, f"={col(_MC)}{row}+{col(_NETD)}{row}").number_format = MONEY
+        ws.cell(row, _EV,
+                f"={col(_MC)}{row}+{col(_NETD)}{row}"
+                f"+N({col(_MI)}{row})+N({col(_PREF)}{row})").number_format = MONEY
     ebitda_ok = have["operatingIncome"] and have["da"]
     if ebitda_ok:
         ws.cell(row, _EBITDA, f"={col(_OPI)}{row}+{col(_DA)}{row}").number_format = MONEY
@@ -848,7 +853,15 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
     sheet.blank()
     r_swept = sheet.label_row("Total debt repaid (amortisation and sweep)", TOTAL_FONT)
     r_close = sheet.label_row("Total closing debt", TOTAL_FONT)
-    r_after = sheet.label_row("Cash retained after debt service")
+    sheet.blank()
+    # Cash is a BALANCE, and it was not being carried. Every period charged the business for its
+    # minimum cash again, and whatever it retained evaporated before the next column -- so an exit
+    # bridge crediting "cash retained" picked up one year's residual instead of the whole hold.
+    # With a partial sweep that leaks the unswept free cash flow of every year but the last, which
+    # is easily 15-25% of exit equity. The value-creation bridge still tied, because both sides
+    # used the same wrong number.
+    r_cash_open = sheet.label_row("Cash balance, opening")
+    r_cash_close = sheet.label_row("Cash balance, closing", TOTAL_FONT)
     r_check = sheet.label_row("Check: sweep never exceeds the cash available (must be 0 or less)")
 
     # --- pass two: write the terms, then the formulas -------------------------------------
@@ -884,12 +897,18 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
              "=" + "+".join(f"{cl}{rows['interest']}" for _t, rows in blocks))
         _put(sheet, r_mandatory, c,
              "=" + "+".join(f"{cl}{rows['mandatory']}" for _t, rows in blocks))
-        # Cash left for the sweep: what debt service did not consume, less the cash the business
-        # is required to keep, times the share the agreement actually sweeps. Floored at zero --
-        # a shortfall does not become a negative repayment.
+        # Minimum cash is funded once at close and then CARRIED, so the opening balance is the
+        # minimum in period one and the prior close thereafter.
+        if ci == 0:
+            _put(sheet, r_cash_open, c, f"={a('minimum_cash')}")
+        else:
+            _put(sheet, r_cash_open, c, f"={prev}{r_cash_close}")
+        # Cash left for the sweep: the balance in hand plus what debt service did not consume,
+        # less the cash the business must keep, times the share the agreement actually sweeps.
+        # Floored at zero -- a shortfall does not become a negative repayment.
         _put(sheet, r_pool, c,
-             f"=MAX(0,({cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}-{a('minimum_cash')})"
-             f"*{a('sweep_pct')})")
+             f"=MAX(0,({cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_mandatory}"
+             f"-{a('minimum_cash')})*{a('sweep_pct')})")
 
         prior_pool = f"{cl}{r_pool}"
         for (t, rows), pool_row in zip(blocks, pool_rows):
@@ -913,15 +932,21 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int) 
              f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
         _put(sheet, r_close, c,
              "=" + "+".join(f"{cl}{rows['closing']}" for _t, rows in blocks))
-        # What the business keeps once debt service is done. With a full sweep this is the minimum
-        # cash balance; with a partial sweep the unswept remainder accumulates here.
-        _put(sheet, r_after, c, f"={cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
+        # The balance carried into the next period. With a full sweep this settles at the minimum
+        # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
+        # period, which is what makes it a balance rather than a residual.
+        _put(sheet, r_cash_close, c,
+             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c,
              "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
 
     return {"interest": r_interest, "mandatory": r_mandatory, "pool": r_pool, "swept": r_swept,
-            "closing": r_close, "after_service": r_after, "check": r_check}
+            "closing": r_close, "cash_open": r_cash_open, "cash_close": r_cash_close,
+            # `after_service` now names the closing cash BALANCE, which is what every caller
+            # actually wanted -- the exit bridge in particular, which was crediting a single
+            # period's residual as though it were the cash on the balance sheet at exit.
+            "after_service": r_cash_close, "check": r_check}
 
 
 # --- ratios -----------------------------------------------------------------------------

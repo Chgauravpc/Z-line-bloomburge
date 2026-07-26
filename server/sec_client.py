@@ -114,11 +114,30 @@ _DA_TAGS = ("DepreciationDepletionAndAmortization", "DepreciationAmortizationAnd
             # out (Microsoft, Alphabet). This understates D&A slightly, but the provenance note
             # records that the tag used was 'Depreciation' so the approximation is visible.
             "Depreciation")
+# DIFFERENT CONCEPTS, not synonyms -- read with synonyms=False so tuple order decides. The
+# fallback here folds in RESTRICTED cash, which is not available to repay debt, so it is a last
+# resort rather than an equal alternative.
 _CASH_TAGS = ("CashAndCashEquivalentsAtCarryingValue",
               "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+# Short-term investments are netted against debt alongside cash, and leaving them out is the
+# single most disputable number the engine produced. Every large-cap tech, pharma and insurer
+# parks most of its liquidity here: a company with 1bn of cash and 4bn of marketable securities
+# had its enterprise value overstated by 4bn, which on 2bn of EBITDA is two full turns.
+_STI_TAGS = ("ShortTermInvestments", "MarketableSecuritiesCurrent",
+             "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+             "OtherShortTermInvestments")
+# `LongTermDebt` is the TOTAL carrying amount including current maturities; `LongTermDebtNoncurrent`
+# excludes them. Adding the current portion on top of the former double-counts it, so which tag was
+# used has to be known -- see the assembly in fetch_company_facts.
 _LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
 _CURDEBT_TAGS = ("LongTermDebtCurrent", "DebtCurrent")
 _DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
+# The two claims that sit above the common equity and belong IN enterprise value. Omitting them
+# understates EV, which understates every EV multiple -- and asymmetrically across a peer set,
+# because only some peers have them, so the median is dragged down too.
+_MINORITY_TAGS = ("MinorityInterest",
+                  "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest")
+_PREFERRED_TAGS = ("PreferredStockValue", "PreferredStockLiquidationPreferenceValue")
 
 # Interest expense. Needed to calibrate a debt schedule's cost of debt against what the company
 # actually pays, and later for interest coverage and a WACC build. Filers put it in several
@@ -248,7 +267,8 @@ def _months_apart(earlier: str, later: str) -> int:
     return (ly - ey) * 12 + (lm - em)
 
 
-def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD"):
+def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD",
+          synonyms: bool = True):
     """Best value across `tags`, with its provenance: freshest data wins, not first tag listed.
 
     `instant` picks a point-in-time balance-sheet figure (cash, debt); otherwise the latest annual
@@ -269,7 +289,26 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
     Ranking is (annual before quarterly, then most recent period, then tag order). Tag order still
     decides between tags a filer reports for the SAME period, which is the preference the tuple was
     written to express; it just no longer outranks being current.
+
+    **`synonyms=False` turns the ranking off, and some lists need that.** Freshness-first is right
+    when the alternates name the SAME concept and the filer simply migrated between them. It is
+    wrong when they name DIFFERENT concepts, because then which one is fresher is an accident of
+    filing mechanics and it silently changes what the figure means:
+
+      * `_CASH_TAGS` -- the fallback includes RESTRICTED cash, which cannot be used to retire debt.
+      * `_LTDEBT_TAGS` -- `LongTermDebt` already includes current maturities; `LongTermDebtNoncurrent`
+        does not. Picking the wrong one double-counts or omits the current portion.
+      * `_EPS_TAGS` -- diluted and basic are different numbers, and the tuple order is the answer.
+
+    For those, the first tag with data wins, which is what the tuple order was always meant to say.
     """
+    if not synonyms:
+        for tag in tags:
+            val, prov = _pick(facts, (tag,), instant=instant, unit=unit)
+            if val is not None:
+                return val, prov
+        return None, None
+
     best = None
     for i, tag in enumerate(tags):
         pts = _concept_points(facts, (tag,), unit)
@@ -434,21 +473,49 @@ def fetch_company_facts(ticker: str) -> dict:
     # n/m rather than a fabricated multiple (banks, for instance, tag none of these cleanly).
     op_inc, op_inc_src = _pick(facts, _OPINC_TAGS, instant=False)
     da, da_src = _pick(facts, _DA_TAGS, instant=False)
-    cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True)
+    # synonyms=False: these tuples hold DIFFERENT concepts, so tuple order must decide rather than
+    # whichever tag the filer happened to update most recently.
+    cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True, synonyms=False)
+    sti, sti_src = _pick(facts, _STI_TAGS, instant=True)
     combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
-    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True)
-    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True)
+    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True, synonyms=False)
+    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True, synonyms=False)
+    minority, minority_src = _pick(facts, _MINORITY_TAGS, instant=True, synonyms=False)
+    preferred, preferred_src = _pick(facts, _PREFERRED_TAGS, instant=True, synonyms=False)
+
+    # Cash available to retire debt: cash equivalents plus short-term investments. Both are netted
+    # in the enterprise value bridge, and omitting the second overstated EV for every company that
+    # holds its liquidity in marketable securities rather than in the bank.
+    if cash_amt is not None and sti is not None:
+        cash_total = cash_amt + sti
+        cash_total_src = dict(cash_src or {})
+        cash_total_src["plus"] = {k: (sti_src or {}).get(k)
+                                  for k in ("tag", "form", "fy", "fp", "accn")}
+        cash_total_src["note"] = "cash and equivalents plus short-term investments"
+    else:
+        cash_total, cash_total_src = cash_amt, cash_src
 
     if combined_debt is not None:
         total_debt, debt_src = combined_debt, combined_src
     elif lt_debt is not None:
-        total_debt = lt_debt + (cur_debt or 0)
-        # A sum of two filing lines must trace to both. Naming only the long-term half sent an
-        # auditor to a figure smaller than the one in the workbook, with nothing saying why.
-        debt_src = dict(lt_debt_src or {})
-        if cur_debt is not None and cur_src:
-            debt_src["plus"] = {k: cur_src.get(k) for k in ("tag", "form", "fy", "fp", "accn")}
-            debt_src["note"] = "long-term debt plus the current portion; both lines listed"
+        # `LongTermDebt` is the TOTAL including current maturities, so adding the current portion
+        # on top double-counts it -- and because the tag chosen could flip between refreshes, the
+        # debt figure changed definition without the filing changing at all.
+        lt_tag = (lt_debt_src or {}).get("tag")
+        if lt_tag == "LongTermDebt":
+            total_debt = lt_debt
+            debt_src = dict(lt_debt_src or {})
+            debt_src["note"] = ("LongTermDebt already includes current maturities, so the "
+                                "current portion is NOT added on top")
+        else:
+            total_debt = lt_debt + (cur_debt or 0)
+            # A sum of two filing lines must trace to both. Naming only the long-term half sent an
+            # auditor to a figure smaller than the one in the workbook, with nothing saying why.
+            debt_src = dict(lt_debt_src or {})
+            if cur_debt is not None and cur_src:
+                debt_src["plus"] = {k: cur_src.get(k)
+                                    for k in ("tag", "form", "fy", "fp", "accn")}
+                debt_src["note"] = "long-term debt plus the current portion; both lines listed"
     else:
         total_debt, debt_src = None, None
 
@@ -475,7 +542,8 @@ def fetch_company_facts(ticker: str) -> dict:
             maturity_src[rung] = src
 
     ebitda = op_inc + da if (op_inc is not None and da is not None) else None
-    net_debt = total_debt - cash_amt if (total_debt is not None and cash_amt is not None) else None
+    net_debt = (total_debt - cash_total
+                if (total_debt is not None and cash_total is not None) else None)
 
     # Comps multiply against a consistent ANNUAL basis. The headline rev/ni above are the
     # latest quarterly flow (what the terminal displays); pairing quarterly revenue with annual
@@ -504,7 +572,10 @@ def fetch_company_facts(ticker: str) -> dict:
         "equity": _prov(equity, "StockholdersEquity", basis="instant"),
         "operatingIncome": op_inc_src,
         "da": da_src,
-        "cash": cash_src,
+        "cash": cash_total_src,
+        "shortTermInvestments": sti_src,
+        "minorityInterest": minority_src,
+        "preferredStock": preferred_src,
         "totalDebt": debt_src,
         "interestExpense": interest_src,
         "debtMaturities": ({"rungs": maturity_src} if maturity_src else None),
@@ -541,7 +612,11 @@ def fetch_company_facts(ticker: str) -> dict:
         "operatingIncome": op_inc,
         "da": da,
         "ebitda": ebitda,
-        "cash": cash_amt,
+        "cash": cash_total,
+        "cashAndEquivalents": cash_amt,
+        "shortTermInvestments": sti,
+        "minorityInterest": minority,
+        "preferredStock": preferred,
         "totalDebt": total_debt,
         "netDebt": net_debt,
         "interestExpense": interest,
