@@ -259,6 +259,23 @@ marks a facility that cannot be prepaid — senior notes usually — which the s
 merely ranking last. The sheet carries a visible check row: total sweep less the pool it came from,
 which must read zero.
 
+**The pool and the sweep are reconciled**, because they diverge. The pool is what the business
+*could* apply; the sweep is what it *did*, and once the sweepable facilities are repaid or excluded
+the two part company. A live run had 322.6 available to sweep and 6.0 of debt repaid printed on the
+same page with nothing connecting them — both figures right, the gap between them invisible. So
+`Cash sweep applied` and `Excess cash no sweepable tranche could take` are now rows of their own,
+the second reading zero in an ordinary schedule and naming the leak when there is one. A facility
+excluded from the sweep also says so in its own heading (`Term Loan B  (EXCLUDED from the cash
+sweep)`) instead of being identifiable only by a hardcoded zero four rows down, and the exclusion
+comes back in `omitted_blocks` so the copilot has to mention it.
+
+**A revolver with no `commitment` is reported as a missing facility.** Structurally a tranche
+without one *is* a term loan, so the only signal that a facility was intended and lost is what the
+caller named it — matched on "revolver", "RCF", "ABL" and the like. A live run asked for "a revolver
+of 120 with a 250 commitment", the commitment never reached the spec, and the workbook shipped a
+fixed 120 balance that could not draw, showed no undrawn capacity and charged no commitment fee,
+with nothing anywhere saying so.
+
 SEC drivers added for this: `interestExpense`, to calibrate a schedule's rates against what a
 company actually pays, and `debtMaturities` — the non-dimensional five-year ladder. Per-tranche
 detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore absent from

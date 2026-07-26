@@ -29,11 +29,26 @@ def build(spec: dict) -> tuple[bytes, dict]:
     buf = io.BytesIO()
     wb.save(buf)
 
-    return buf.getvalue(), _summary(model, spec)
+    # Read off the finished workbook, not restated. What the copilot tells the user the file
+    # contains has to come from the file.
+    return buf.getvalue(), _summary(model, spec) | {"sheets": list(wb.sheetnames)}
 
 
 def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+# Matched on the caller's own label, because nothing else identifies a revolver: a tranche with
+# no `commitment` is structurally a term loan, so the only signal that a facility was intended
+# and then lost is what the user called it. A live run supplied "a revolver of 120 with a 250
+# commitment", the commitment never reached the spec, and the workbook shipped a fixed 120
+# balance with nothing anywhere saying the facility had gone.
+_REVOLVER_WORDS = ("revolv", "rcf", " abl", "abl ", "credit facility", "working capital facility")
+
+
+def _looks_like_a_revolver(label: str) -> bool:
+    low = f" {label.strip().lower()} "
+    return any(w in low for w in _REVOLVER_WORDS)
 
 
 def omitted_blocks(model, spec: dict) -> list[dict]:
@@ -73,6 +88,26 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
                  "target.book_equity plus assets and liabilities on BOTH parties",
                  "no combined balance sheet, so nothing proves the funding and the "
                  "allocation describe the same transaction")
+
+    if model.key in ("debt_schedule", "lbo"):
+        for t in spec.get("tranches") or []:
+            if not isinstance(t, dict):
+                continue
+            label = str(t.get("label") or "")
+            if _looks_like_a_revolver(label) and not _num(t.get("commitment")):
+                miss(f"revolver facility on '{label}'",
+                     "commitment (and commitment_fee for the undrawn charge) on that tranche",
+                     "it is modelled as a fixed balance, not a facility: it cannot draw when "
+                     "cash is short, no undrawn capacity is shown, and no commitment fee is "
+                     "charged")
+            if not t.get("sweepable", True):
+                # Not a missing input -- a stated exclusion. Reported anyway, because it changes
+                # what the schedule answers: with the sweepable tranches repaid, a "100% sweep"
+                # model stops repaying anything at all, and that is not obvious from the file.
+                miss(f"cash sweep on '{label}'", "nothing -- it was excluded deliberately",
+                     "the sweep never touches this tranche, so once the other facilities are "
+                     "repaid the excess cash accumulates in the cash balance instead of "
+                     "deleveraging")
 
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []

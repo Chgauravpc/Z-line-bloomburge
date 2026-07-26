@@ -545,8 +545,14 @@ def _build_model(session: Session, spec) -> str:
         "periods": summary["periods"],
         "scenarios": summary.get("scenarios") or {},
         "forecastPeriods": summary["forecastPeriods"],
+        # The workbook's actual sheet names. Without them a live run described a five-sheet
+        # workbook -- Assumptions, Cash Available, Tranches, Debt Schedule, Scenarios -- for a
+        # file with ONE sheet. It had nothing truthful to read, so it described the workbook it
+        # expected. Same failure as the stale comps multiples list, same fix.
+        "sheets": summary.get("sheets") or [],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
-                 "the model computes to."),
+                 "the model computes to. Describe ONLY the sheets listed above: do not invent "
+                 "tabs, and do not tell the user to look at one that is not there."),
     }
     if omitted:
         # The workbook is real but LESS than the user may have asked for, and nothing in the file
