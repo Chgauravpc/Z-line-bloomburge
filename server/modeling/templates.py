@@ -1096,6 +1096,11 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
     blocks = []
     for t in tranches:
         label = str(t.get("label"))
+        # An excluded tranche changes what the whole schedule answers -- with the only sweepable
+        # facility repaid, a "100% cash sweep" model stops repaying anything and the reader has
+        # to infer that from a hardcoded zero four rows down. Say it in the heading.
+        if not t.get("sweepable", True):
+            label += "  (EXCLUDED from the cash sweep)"
         ws.cell(sheet.cursor, LABEL_COL, label).font = TOTAL_FONT
         sheet.cursor += 1
         rows = {}
@@ -1147,6 +1152,13 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
     r_pool = sheet.label_row("Cash available to sweep (after interest, amortisation and minimum "
                              "cash)")
     pool_rows = [sheet.label_row(f"  Remaining after {t.get('label')}") for t, _ in blocks]
+    # The pool is what the business COULD apply; the sweep is what it did. The two diverge the
+    # moment the sweepable tranches are repaid or excluded, and the sheet used to print both
+    # without connecting them -- 322.6 available to sweep on the same page as 6.0 of debt
+    # repaid, leaving the reader to work out that the difference simply piles up in cash.
+    r_applied = sheet.label_row("Cash sweep applied", TOTAL_FONT)
+    r_unapplied = sheet.label_row(
+        "Excess cash no sweepable tranche could take -- accumulates in cash")
     sheet.blank()
     r_swept = sheet.label_row("Total debt repaid (amortisation and sweep)", TOTAL_FONT)
     r_close = sheet.label_row("Total closing debt", TOTAL_FONT)
@@ -1287,8 +1299,10 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
                 _put(sheet, rows["undrawn"], c,
                      f"={cl}{rows['commitment']}-{cl}{rows['closing']}")
 
-        _put(sheet, r_swept, c,
-             f"={cl}{r_mandatory}+" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks))
+        sweeps = "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks)
+        _put(sheet, r_applied, c, f"={sweeps}")
+        _put(sheet, r_unapplied, c, f"={cl}{r_pool}-{cl}{r_applied}")
+        _put(sheet, r_swept, c, f"={cl}{r_mandatory}+{cl}{r_applied}")
         _put(sheet, r_close, c,
              "=" + "+".join(f"{cl}{rows['closing']}" for _t, rows in blocks))
         # The balance carried into the next period. With a full sweep this settles at the minimum
@@ -1298,8 +1312,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
              f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
              f"{draw_term}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
-        _put(sheet, r_check, c,
-             "=" + "+".join(f"{cl}{rows['sweep']}" for _t, rows in blocks) + f"-{cl}{r_pool}")
+        _put(sheet, r_check, c, f"={cl}{r_applied}-{cl}{r_pool}")
         if r_gap:
             # A shortfall the facilities could not cover. Non-zero here means the company runs
             # out of money in that period, which is the single most important thing a debt

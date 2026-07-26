@@ -420,3 +420,98 @@ def test_a_commitment_below_the_opening_balance_is_refused():
     with pytest.raises(modeling.SpecIncomplete) as exc:
         modeling.build(dict(BURN, tranches=bad))
     assert any("opening balance" in p for p in exc.value.problems)
+
+
+# --- what the sweep actually did, versus what it could have done -------------------------
+
+def _excluded_spec():
+    """The live case: a revolver plus a term loan the caller excluded from the sweep. Once the
+    revolver is repaid there is nothing left to sweep INTO, so a '100% cash sweep' schedule
+    stops repaying anything and the excess piles up in cash."""
+    return {
+        "model_type": "debt_schedule", "company": "Copperline Industries",
+        "units": "USD millions", "periods": ["FY2026", "FY2027", "FY2028"],
+        "sections": {"cash_available": [
+            {"label": "Cash available", "values": [180.0, 210.0, 240.0]}]},
+        "assumptions": {"minimum_cash": 25, "sweep_pct": 1.0},
+        "tranches": [
+            {"label": "Revolver", "opening": 120, "rate": 0.07, "priority": 1},
+            {"label": "Term Loan B", "opening": 600, "rate": 0.09, "amortisation": 0.01,
+             "priority": 2, "sweepable": False},
+        ],
+    }
+
+
+def test_the_waterfall_reconciles_what_it_applied_against_what_was_available():
+    """The sheet used to print 322.6 available to sweep and 6.0 of debt repaid on the same page
+    and never connect them, leaving the reader to work out that the difference simply piles up
+    in cash. Both figures were right; the omission was the gap between them."""
+    from tests.test_modeling_formulas import Evaluator
+
+    data, _ = modeling.build(_excluded_spec())
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    ev = Evaluator(wb, wb.active)
+    pool = ev.at("Cash available to sweep (after interest, amortisation and minimum cash)", col=4)
+    applied = ev.at("Cash sweep applied", col=4)
+    unapplied = ev.at("Excess cash no sweepable tranche could take -- accumulates in cash", col=4)
+    assert pool == pytest.approx(322.6, abs=0.05)
+    assert applied == pytest.approx(0.0)
+    assert unapplied == pytest.approx(pool)
+
+
+def test_the_reconciliation_is_zero_when_the_sweep_can_take_everything():
+    """It is a proof, not a warning -- an ordinary schedule shows nothing unapplied."""
+    from tests.test_modeling_formulas import Evaluator
+
+    spec = _excluded_spec()
+    spec["tranches"][1]["sweepable"] = True
+    data, _ = modeling.build(spec)
+    wb = openpyxl.load_workbook(io.BytesIO(data))
+    ev = Evaluator(wb, wb.active)
+    for c in (2, 3, 4):
+        assert ev.at("Excess cash no sweepable tranche could take -- accumulates in cash",
+                     col=c) == pytest.approx(0.0)
+
+
+def test_an_excluded_tranche_says_so_in_its_own_heading():
+    """Otherwise the only sign is a hardcoded zero four rows down."""
+    data, _ = modeling.build(_excluded_spec())
+    ws = openpyxl.load_workbook(io.BytesIO(data)).active
+    heads = [c.value for c in ws["A"] if c.value and str(c.value).startswith("Term Loan B")]
+    assert heads == ["Term Loan B  (EXCLUDED from the cash sweep)"]
+
+
+def test_a_revolver_with_no_commitment_is_reported_as_an_omission():
+    """A live run supplied 'a revolver of 120 with a 250 commitment', the commitment never
+    reached the spec, and the workbook shipped a fixed 120 balance with nothing anywhere saying
+    the facility had gone."""
+    _data, summary = modeling.build(_excluded_spec())
+    blocks = {o["block"]: o for o in summary["omitted"]}
+    assert "revolver facility on 'Revolver'" in blocks
+    assert "commitment" in blocks["revolver facility on 'Revolver'"]["needs"]
+    assert "cash sweep on 'Term Loan B'" in blocks
+
+
+def test_a_term_loan_is_not_mistaken_for_a_revolver():
+    """The label heuristic must not put a commitment omission on every tranche in every
+    schedule, which would make the report noise the reader learns to skip."""
+    spec = _excluded_spec()
+    spec["tranches"][0] = {"label": "Term Loan A", "opening": 120, "rate": 0.07, "priority": 1}
+    _data, summary = modeling.build(spec)
+    assert not any("facility" in o["block"] for o in summary["omitted"])
+
+
+def test_a_commitment_that_did_arrive_reports_nothing():
+    spec = _excluded_spec()
+    spec["tranches"][0]["commitment"] = 250
+    spec["tranches"][1]["sweepable"] = True
+    _data, summary = modeling.build(spec)
+    assert summary["omitted"] == []
+
+
+def test_the_summary_names_the_sheets_the_workbook_actually_has():
+    """Read off the finished workbook. Without it a live run described a five-sheet workbook --
+    Assumptions, Cash Available, Tranches, Debt Schedule, Scenarios -- for a file with one
+    sheet: it had nothing truthful to read, so it described the workbook it expected."""
+    _data, summary = modeling.build(_excluded_spec())
+    assert summary["sheets"] == ["Debt Schedule"]
