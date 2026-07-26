@@ -19,9 +19,22 @@ from server.modeling.builder import (
     TOTAL_FONT,
 )
 
+# Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
+# such as credit capacity has no historical columns at all, and a footnote referring to columns
+# that are not on the page reads as a copy-paste, which is not what you want on the only line of
+# the file that says what has and has not been checked.
 DISCLAIMER = ("Figures in the historical columns are as supplied to the model builder. "
               "Every other cell is a live Excel formula -- change an assumption and the "
               "model recomputes. Nothing here has been valued, audited or verified.")
+DISCLAIMER_NO_PERIODS = ("The assumptions above are as supplied to the model builder. Every "
+                         "other cell is a live Excel formula -- change an assumption and the "
+                         "model recomputes. Nothing here has been valued, audited or verified.")
+
+# A finance file whose magnitudes are unlabelled is not usable: 1,000 could be thousands,
+# millions or dollars, and the reader has no way to tell. Saying so on the face of the sheet is
+# better than leaving the line out, which is what used to happen and read as though someone had
+# simply not filled it in.
+UNITS_UNSTATED = "Units: NOT STATED -- ask whoever supplied the figures before relying on them"
 
 # Stated on the sheet, not just in the code: the colour convention is only an auditability layer
 # if the reader knows it is there.
@@ -34,18 +47,32 @@ def _new_sheet(wb, model, spec, title=None, first=False):
     ws.title = (title or model.sheet)[:31]
     sheet = Sheet(ws, spec.get("periods") or [], spec.get("forecast_periods") or [])
     company = spec.get("company") or "Model"
-    units = spec.get("units") or ""
+    units = str(spec.get("units") or "").strip()
     sheet.title(f"{company} -- {model.title}",
-                f"Units: {units}" if units else "")
+                f"Units: {units}" if units else UNITS_UNSTATED)
     sheet.note(model.note)
     sheet.assumptions_block(model, spec.get("assumptions") or {})
     sheet.period_header()
     return sheet
 
 
+def _units_row(ws, col_idx: int, spec: dict, known: str | None = None) -> None:
+    """Write the units line under a hand-built title.
+
+    Five templates write their own title rather than going through `_new_sheet`, and every one of
+    them silently had no units line at all -- so a reader saw bare magnitudes on a comps table, a
+    SOTP and a variance with nothing to say whether they were thousands or millions. `known` is
+    for the sheets the ENGINE sources itself: comps and ratios reconcile everything to USD
+    millions on the way in, so that is a fact about the file rather than something to ask about.
+    """
+    units = known or str(spec.get("units") or "").strip()
+    ws.cell(2, col_idx, f"Units: {units}" if units else UNITS_UNSTATED).font = SUB_FONT
+
+
 def _footer(sheet: Sheet) -> None:
     sheet.blank()
-    sheet.ws.cell(sheet.cursor, LABEL_COL, DISCLAIMER).font = SUB_FONT
+    text = DISCLAIMER if sheet.periods else DISCLAIMER_NO_PERIODS
+    sheet.ws.cell(sheet.cursor, LABEL_COL, text).font = SUB_FONT
     sheet.cursor += 1
     sheet.ws.cell(sheet.cursor, LABEL_COL, FONT_LEGEND).font = SUB_FONT
 
@@ -469,6 +496,7 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{model.title} -- {tgt_ticker}").font = TITLE_FONT
+    _units_row(ws, LABEL_COL, spec, known="USD millions")
     if units:
         ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
     ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
@@ -963,6 +991,7 @@ def build_ratios(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, LABEL_COL, spec, known="USD millions")
     if units:
         ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
     ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
@@ -1234,6 +1263,7 @@ def build_precedents(model: schema.ModelType, spec: dict) -> Workbook:
     target = spec.get("target") or ""
 
     ws.cell(1, _PT_ACQ, f"{model.title}{' -- ' + target if target else ''}").font = TITLE_FONT
+    _units_row(ws, _PT_ACQ, spec)
     if units:
         ws.cell(2, _PT_ACQ, f"Units: {units}").font = SUB_FONT
     ws.cell(3, _PT_ACQ, model.note).font = SUB_FONT
@@ -1589,6 +1619,7 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, _SOTP_NAME, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _SOTP_NAME, spec)
     if units:
         ws.cell(2, _SOTP_NAME, f"Units: {units}").font = SUB_FONT
     ws.cell(3, _SOTP_NAME, model.note).font = SUB_FONT
@@ -1732,8 +1763,10 @@ def build_credit_capacity(model: schema.ModelType, spec: dict) -> Workbook:
                  f"=MIN({b}{r_caplev},{b}{r_capcov})", bold=True)
     # Naming the binding covenant matters more than the number: it tells the reader which lever to
     # pull -- grow EBITDA, or refinance cheaper.
+    # General, not money: this cell returns a word. A currency format on a text result is the
+    # kind of detail that makes a reader wonder what else was not looked at.
     _kv(sheet, "Binding covenant",
-        f'=IF({b}{r_caplev}<{b}{r_capcov},"leverage","interest coverage")')
+        f'=IF({b}{r_caplev}<{b}{r_capcov},"leverage","interest coverage")', fmt="General")
     _kv(sheet, "Total debt after drawing it",
         f"={a('existing_debt')}+MAX(0,{b}{r_bind})")
 
@@ -1832,6 +1865,7 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, _VAR_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _VAR_LABEL, spec)
     if units:
         ws.cell(2, _VAR_LABEL, f"Units: {units}").font = SUB_FONT
     ws.cell(3, _VAR_LABEL, model.note).font = SUB_FONT
