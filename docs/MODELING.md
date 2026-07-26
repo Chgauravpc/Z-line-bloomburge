@@ -259,6 +259,54 @@ marks a facility that cannot be prepaid — senior notes usually — which the s
 merely ranking last. The sheet carries a visible check row: total sweep less the pool it came from,
 which must read zero.
 
+**The pool and the sweep are reconciled**, because they diverge. The pool is what the business
+*could* apply; the sweep is what it *did*, and once the sweepable facilities are repaid or excluded
+the two part company. A live run had 322.6 available to sweep and 6.0 of debt repaid printed on the
+same page with nothing connecting them — both figures right, the gap between them invisible. So
+`Cash sweep applied` and `Excess cash no sweepable tranche could take` are now rows of their own,
+the second reading zero in an ordinary schedule and naming the leak when there is one. A facility
+excluded from the sweep also says so in its own heading (`Term Loan B  (EXCLUDED from the cash
+sweep)`) instead of being identifiable only by a hardcoded zero four rows down, and the exclusion
+comes back in `omitted_blocks` so the copilot has to mention it.
+
+**A revolver with no `commitment` is reported as a missing facility.** Structurally a tranche
+without one *is* a term loan, so the only signal that a facility was intended and lost is what the
+caller named it — matched on "revolver", "RCF", "ABL" and the like. A live run asked for "a revolver
+of 120 with a 250 commitment", the commitment never reached the spec, and the workbook shipped a
+fixed 120 balance that could not draw, showed no undrawn capacity and charged no commitment fee,
+with nothing anywhere saying so.
+
+#### Linking the schedule into a three-statement model is not circular
+
+Recorded before the code, because the first instinct on reading "the P&L's interest comes from the
+debt schedule, and the schedule's sweep comes from the cash flow" is that it must be a loop — and
+under §10's rules a loop is unshippable, so the question decides whether the feature exists at all.
+
+It is a chain. With interest on the **opening** balance, period *n*'s interest is fixed by period
+*n−1*'s close before anything in *n* happens:
+
+```
+closing_{n-1} ─► opening_n ─► interest_n ─► net income_n ─► CFO_n ─► pool_n ─► sweep_n ─► closing_n
+                                   │                                              │
+                                   └──► P&L interest expense                      ├─► balance-sheet debt
+                                                                                  └─► cash-flow repayment
+```
+
+Every edge points forward or back to *n−1*. Two places a cycle *would* appear, both avoidable and
+both worth naming because they are the natural things to reach for:
+
+- **The sweep pool must read the operating subtotal, not ending cash.** Ending cash includes
+  financing, financing includes the repayment, and the repayment is what the pool is being used to
+  compute.
+- **The schedule's opening cash must read the cash flow's *beginning* cash, not its ending cash.**
+  Beginning cash is the prior period's close, which is already settled.
+
+One trap that is arithmetic rather than structural: **the figure handed to the sweep must be
+pre-interest.** The waterfall deducts interest itself, so a post-interest operating cash flow
+charges it twice and understates every repayment — the same error §3d records for CFADS, arriving
+from the other direction. The LBO gets this right by computing `cfads` as
+`ebitda + tax + capex + nwc`, deliberately excluding its own interest row.
+
 SEC drivers added for this: `interestExpense`, to calibrate a schedule's rates against what a
 company actually pays, and `debtMaturities` — the non-dimensional five-year ladder. Per-tranche
 detail (`DebtInstrumentFaceAmount` and friends) is *dimensional* and therefore absent from
@@ -571,9 +619,26 @@ that it will receive rows at all.
 So SOTP still takes its segments from the user, each naming its source, exactly as precedent
 transactions do. Three filers in ten is not a foundation for a model whose entire output is
 per-segment value, and feeding it one anyway would produce a wrong valuation wearing the appearance
-of a sourced one — the specific failure this engine exists to prevent. What has changed is that
-`fetch_segments` is now good enough to **suggest** segments for the user to confirm, which is the
-pattern comps already uses for peers. That is the natural next step and is not wired up.
+of a sourced one — the specific failure this engine exists to prevent.
+
+What `fetch_segments` *is* good enough for is **suggesting** segments the user confirms, and
+`get_segment_candidates(ticker)` now does that — the pattern comps already uses for peers. Four
+things keep a suggestion from turning into a citation:
+
+- **It gates on the universe before fetching.** `sec_client.memoized` caches per ticker and caches
+  the empty result too, so an ungated tool would let arbitrary strings from a chat turn grow a
+  cache dict with no eviction.
+- **An empty result is reported as an empty result.** Seven filers in ten return nothing, and
+  "no segments could be read" is not "the company has one segment" — the single most misreadable
+  outcome here, so it carries an explicit `WARNING:` and states the coverage out loud.
+- **It reports per segment which measures came back.** A row survives the parser only if it has
+  revenue; segment profit is often absent. A SOTP values each part on a metric, so a revenue-only
+  suggestion silently picks a revenue multiple for the user. Those segments are named in a warning
+  rather than passed on quietly.
+- **The filing reference is material, not a citation.** `form`, `filingDate` and `url` come back so
+  the user can cite them; `_validate_sotp` still requires a `source` per segment and still refuses
+  the build without one, and no build path reads this tool. A test pins that last part, because it
+  is the whole guarantee.
 
 ### 3i. Debt capacity and covenant headroom
 
@@ -765,6 +830,78 @@ The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
 to agree rather than asserted to.
 
+### The capex and depreciation schedule
+
+Give a `three_statement` a `capex` object — `{opening_ppe, additions, life, salvage, method}` — and
+it gains a fourth (or fifth) sheet rolling PP&E forward: opening, additions, gross base,
+depreciation, closing. Depreciation drives the row tagged `role="da"`, additions drive
+`role="capex"` in investing, and the closing balance drives `role="ppe"` on the balance sheet.
+Opt-in, like the debt schedule: no `capex`, no schedule, and the D&A row stays whatever the user
+wrote. A depreciation line nobody chose is exactly the thing this engine does not do.
+
+**The method is a cell, and that costs a `CHOOSE` over both arms.** An Excel formula cannot take
+its function name from a cell, so straight-line and declining-balance are both computed and the
+selector picks:
+
+```
+=CHOOSE($B$8, SLN(gross base, salvage, life), DDB(gross base, salvage, life, asset age))
+```
+
+Deciding the method in Python and emitting one function would produce a workbook that looks
+identical and ships a selector wired to nothing — the reader changes the cell, the model does not
+move, and there is nothing on the page to explain why. That is the same class of failure as a
+wrong figure, since the reader cannot tell. `DDB` needs to know which period of the life it is in
+and `SLN` does not, which is the only reason the asset-age row exists; it is a counter seeded at
+1 with `=prior+1` after it, the same construction as the DCF's discount period and exempted from
+the no-fabrication audit the same way — by model key, row label **and** value.
+
+**Nothing is defaulted, including salvage.** Zero is the usual answer and still has to be the
+user's answer: salvage and life set the depreciation charge, which sets EBIT, which sets tax. A
+defaulted life would fail the no-fabrication audit, correctly.
+
+**What it depreciates is stated on the sheet.** The charge is on the **gross** asset base —
+opening PP&E plus everything added since — not the written-down balance, and every addition is
+depreciated over the same life from the period it arrives. Per-asset vintages would need a life
+for each addition, which this block does not collect. That is a real limitation, so it is in a
+note row rather than in this file only.
+
+The `role="da"` sign hazard from §3l applies with more force here than to a supplied row: the
+add-back reads the row's orientation, so a generated charge arriving with the wrong sign would put
+EBITDA out by twice the depreciation while every figure on the page still looked reasonable. The
+link derives its sign from the section it lands in, and a test asserts the add-back comes out at
+`+85` whether the caller's cost block is positive or negative.
+
+### Only the linked rows project, so the totals stop where the drivers do
+
+Two roles link, and a balance sheet has more rows than that. Everything else has no forecast
+basis, which for a while produced the worst available outcome: the subtotals were written across
+the forecast column anyway, `SUM` read the undriven rows as zero, and a one-forecast-period model
+showed **assets 0, liabilities 0, equity 625 and an `assets − liabilities − equity` check of
+−625**. The single relationship this model type exists to prove, false on the face of the sheet.
+
+Three assertions covered that column and all three were true. The tie-out test evaluated the
+historical column. The role-link test asserted a formula *string* in the forecast column and never
+evaluated it. And the no-fabrication audit's own `three_statement` spec carries no
+`forecast_periods`, so it never built a forecast column at all. The lesson is narrow and worth
+keeping: **a check is only tested where it is evaluated**, so
+`test_three_statement_checks_hold_in_every_column_not_just_the_first` now walks every column and
+requires every check written in it to be zero.
+
+What happens now: the **links still project** — they are correct, and they are the mechanism the
+debt and capex schedules will extend. The **totals stop** at the last column that can carry an
+honest one (`builder.write_statement`'s `totals_through`), because a subtotal is a claim about
+every row in its range, and one that silently zeroes half of them is wrong rather than missing. A
+missing total a reader can see; a wrong one they cannot.
+
+`schema.balance_sheet_forecastable` decides, and `omitted_blocks` reports the omission naming the
+caller's own blocking labels — *"'Regulatory assets', 'First mortgage bonds' have none"* — so the
+copilot can say which row to fix rather than leaving the reader to notice absent columns.
+
+**No real spec satisfies it yet.** `liabilities` is a required section and there is no liability
+role, so every balance sheet currently has at least one undriven row. `FORECAST_DRIVEN_BS_ROLES`
+is the list that changes: `debt` joins it when the debt schedule is wired in, `ppe` when the capex
+schedule is, and the forecast columns come back on their own.
+
 ## 6. Inputs
 
 Three sources, in the order the copilot should reach for them:
@@ -895,9 +1032,11 @@ combined P&L would need both parties' full expense breakdowns — which filings 
 it would be assembled almost entirely from figures the user typed twice. The EPS bridge answers the
 same question from data that exists.
 
-**Forecasting a standalone balance sheet.** Needs working-capital and financing drivers this
-model type does not collect. Forecast a balance sheet through `three_statement`, where the
-links supply them, or supply the periods directly.
+**Forecasting a balance sheet.** Needs working-capital and financing drivers neither
+`balance_sheet` nor `three_statement` collects today. **This entry used to say "forecast a balance
+sheet through `three_statement`, where the links supply them", and that was wrong** — the links
+supply exactly two rows, and a balance sheet is not two rows. See §4 for what shipped as a result.
+Supply the periods directly instead.
 
 **PDF upload.** Extracting a statement from a PDF is a parsing problem with its own failure
 modes, and a misread figure here is exactly the outcome the whole design exists to prevent.

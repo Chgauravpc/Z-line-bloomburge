@@ -7,7 +7,7 @@ turns on and the one thing no filing or feed can supply, so a response that pres
 would be the exact failure the modelling engine was kept clear of.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -37,7 +37,23 @@ def _quotes(monkeypatch, mapping):
     monkeypatch.setattr(router_mod.stream_client, "merged_quotes", lambda: mapping)
 
 
-IN_A_YEAR = (date.today() + timedelta(days=365)).isoformat()
+
+def _today() -> date:
+    """The same calendar day the endpoint measures from.
+
+    `options._years_to` counts from `datetime.now(timezone.utc).date()`, so a test that builds
+    an expiry out of the RUNNER's local `_today()` is asserting against a different clock.
+    The two disagree for part of every day in any zone that is not UTC -- in UTC+5:30 it is the
+    five and a half hours after local midnight -- and the two tests that pin the boundary cases
+    (expiry yesterday, expiry today) failed in exactly that window, on main, every day.
+
+    Using the implementation's own clock makes them deterministic wherever CI happens to run,
+    which is what these assertions were always trying to say.
+    """
+    return datetime.now(timezone.utc).date()
+
+
+IN_A_YEAR = (_today() + timedelta(days=365)).isoformat()
 
 
 def body(**over):
@@ -101,9 +117,9 @@ def test_the_risk_free_rate_is_interpolated_to_the_expiry(client):
     """Not the 10-year for everything. This curve is inverted at the short end, so a one-month
     option priced off the long end would use a rate a full point too low."""
     short = client.post("/api/options/price", json=body(
-        expiry=(date.today() + timedelta(days=30)).isoformat())).json()
+        expiry=(_today() + timedelta(days=30)).isoformat())).json()
     long = client.post("/api/options/price", json=body(
-        expiry=(date.today() + timedelta(days=365 * 10)).isoformat())).json()
+        expiry=(_today() + timedelta(days=365 * 10)).isoformat())).json()
     assert short["riskFreeRate"] > long["riskFreeRate"]
     assert short["riskFreeRate"] == pytest.approx(0.053, abs=0.002)
     assert "interpolated" in short["riskFreeRateSource"]
@@ -232,14 +248,14 @@ def test_bad_inputs_are_refused(client, bad):
 
 def test_an_expiry_in_the_past_is_refused(client):
     r = client.post("/api/options/price",
-                    json=body(expiry=(date.today() - timedelta(days=1)).isoformat()))
+                    json=body(expiry=(_today() - timedelta(days=1)).isoformat()))
     assert r.status_code == 400
     assert "past" in r.json()["detail"]
 
 
 def test_expiring_today_is_priced_at_intrinsic_rather_than_refused(client):
     d = client.post("/api/options/price",
-                    json=body(expiry=date.today().isoformat(), strike=90.0)).json()
+                    json=body(expiry=_today().isoformat(), strike=90.0)).json()
     assert d["yearsToExpiry"] == 0.0
     assert d["price"] == pytest.approx(10.0)
 

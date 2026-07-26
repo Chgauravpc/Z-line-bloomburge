@@ -31,10 +31,12 @@ from server import config
 # three-statement linker reaches the income statement through the derived `net_income` ROW key,
 # never through a role -- so it is gone.
 #
-# `debt` is still declared but not yet consumed. It is kept deliberately, as the interface the
-# debt schedule will read (roadmap issue #37, Phase 1); until then it is inert, and that is
-# recorded here rather than left for the next reader to discover.
-ROLES = ("cash", "retained_earnings", "debt", "da")
+# `debt`, `interest` and `debt_repayment` are the three the debt schedule links through when a
+# three-statement spec carries tranches: the closing balance onto the balance sheet, the interest
+# charge onto the P&L, and the repayment into cash-flow financing. One role would not do it --
+# `debt` names a balance, and the other two name flows on different statements.
+ROLES = ("cash", "retained_earnings", "debt", "da", "interest", "debt_repayment",
+         "ppe", "capex")
 
 
 @dataclass(frozen=True)
@@ -241,6 +243,44 @@ DCF = ModelType(
 WACC_COMPONENTS = ("risk_free_rate", "equity_risk_premium", "beta", "cost_of_debt",
                    "market_equity", "market_debt")
 
+# Balance-sheet roles the three-statement linker can actually project a forecast column from.
+# `da`, `interest`, `debt_repayment` and `capex` are deliberately absent: they identify P&L and
+# cash-flow lines, not balances. `debt` joined with the debt schedule, `ppe` with the capex one.
+FORECAST_DRIVEN_BS_ROLES = ("cash", "retained_earnings", "debt", "ppe")
+
+
+def balance_sheet_forecastable(spec: dict) -> bool:
+    """Whether every balance-sheet row has a driver, so a forecast column can balance.
+
+    A balance sheet forecasts here only through linked rows. A row with no driver gets no
+    forecast value, its section subtotal sums to zero, and the `assets - liabilities - equity`
+    check -- the one thing this model type exists to prove -- reads a large non-zero. That is
+    what shipped: cash and retained earnings projected, every other row did not, and a
+    one-forecast-period model showed assets 0, liabilities 0, equity 625 and a check of -625.
+
+    So the column is projected only when it can be honest, and `omitted_blocks` reports the
+    omission rather than leaving the reader to notice the missing columns. Partial projection
+    is the one option not on the table: it is a balance sheet that does not balance, which is
+    worse than one that stops at the periods it was given.
+    """
+    if not (spec.get("forecast_periods") or []):
+        return False
+    sections = spec.get("sections") or {}
+    rows = [r for key in ("assets", "liabilities", "equity") for r in (sections.get(key) or [])]
+    if not rows:
+        return False
+    return all(isinstance(r, dict) and r.get("role") in FORECAST_DRIVEN_BS_ROLES for r in rows)
+
+
+def undriven_balance_sheet_rows(spec: dict) -> list[str]:
+    """The balance-sheet rows blocking a forecast column, by the caller's own label."""
+    sections = spec.get("sections") or {}
+    return [str(r.get("label") or "?")
+            for key in ("assets", "liabilities", "equity")
+            for r in (sections.get(key) or [])
+            if isinstance(r, dict) and r.get("role") not in FORECAST_DRIVEN_BS_ROLES]
+
+
 THREE_STATEMENT = ModelType(
     key="three_statement",
     title="Three-Statement Model",
@@ -415,13 +455,21 @@ MERGER = ModelType(
 # renewables arm are not the same asset and the market does not price them as one.
 #
 # Segment figures are SUPPLIED, not sourced, and that is a deliberate call rather than a gap left
-# for later. The terminal's segment scraper reads a filing's R-file tables, and measured across ten
-# large filers it returned clean segments for one: NextEra came back as a single "Corporate And
-# Eliminations" line, Disney as revenue categories (theme park admissions, merchandise licensing)
-# rather than business segments, Caterpillar as a table header, and five returned nothing at all.
-# It also captures no segment profit. Feeding that into a model whose entire output is per-segment
-# value would produce a wrong valuation wearing the appearance of a sourced one -- so the segments
-# come from the user, each with the source they name.
+# for later. The terminal's segment scraper reads a filing's R-file tables, and it is a great deal
+# better than it was: report selection now picks the right table for 9 of 9 filers that publish
+# one, and the parser keeps segment profit as well as revenue. The measurement that matters is
+# still the coverage, and it is 3 of 10 large filers -- KO, PG and DIS usable, the other seven
+# returning nothing.
+#
+# That is the good failure rather than the old one: the seven return NOTHING instead of table
+# headers, eliminations rows and revenue categories dressed as businesses. A caller can trust that
+# a row it receives is a real segment; it cannot trust that it will receive rows at all. Three in
+# ten is not a foundation for a model whose entire output is per-segment value, so the segments
+# still come from the user, each with the source they name.
+#
+# What the scraper IS good enough for is suggesting segments the user confirms, which is what
+# model_copilot.get_segment_candidates does -- the pattern comps already uses for peers. A
+# confirmed suggestion is still a user-supplied segment: `source` below stays required.
 SOTP = ModelType(
     key="sotp",
     title="Sum of the Parts",
@@ -923,6 +971,98 @@ def _validate_ratios(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+def _validate_composite_debt(spec: dict) -> list[str]:
+    """What a three-statement model needs before a debt schedule can be linked into it.
+
+    The load-bearing one is `cash_available`, and it is required rather than read off the cash
+    flow statement on purpose. The sweep waterfall deducts interest ITSELF -- the LBO honours
+    that by building CFADS as EBITDA + tax + capex + NWC with its own interest row excluded --
+    so the figure handed to it has to be stated PRE-interest. This engine's cash flow is not an
+    indirect-method reconciliation; `operating` is whatever rows the caller typed, and whether
+    they are struck before or after interest is not knowable from the spec. Reading it anyway
+    would charge interest twice, make every repayment too small, and leave a deleveraging
+    profile that looks entirely reasonable on the page. So it is asked for, on the one basis
+    the schedule can state in its own label.
+
+    One figure per column, historical and forecast alike: the schedule spans the whole model,
+    and a blank column would sweep against zero cash rather than skip.
+    """
+    problems: list[str] = []
+    rows = (spec.get("sections") or {}).get("cash_available") or []
+    if not rows:
+        return ["section 'cash_available': cash available for debt service in each period, "
+                "stated BEFORE interest -- the sweep deducts interest itself, so a figure "
+                "already net of it would charge interest twice and understate every repayment"]
+
+    want = len(spec.get("periods") or []) + len(spec.get("forecast_periods") or [])
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        got = len(row.get("values") or [])
+        if want and got != want:
+            problems.append(
+                f"'{row.get('label')}' in 'cash_available' has {got} figure(s) but the model "
+                f"has {want} period(s) -- the debt schedule runs across every column, "
+                f"forecast ones included, so it needs a figure for each")
+    for key in ("minimum_cash", "sweep_pct"):
+        v = (spec.get("assumptions") or {}).get(key)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            problems.append(f"assumption '{key}' (the debt schedule needs it)")
+    return problems
+
+
+# The two depreciation methods the block offers, in selector order. The METHOD is a cell, not a
+# branch taken in Python: a workbook whose method was decided here would ship a selector that
+# does nothing, and the reader could not tell. See templates._write_capex_block.
+DEPRECIATION_METHODS = ("straight_line", "declining_balance")
+
+
+def _validate_capex(spec: dict) -> list[str]:
+    """The capex and depreciation block's inputs, all of which the caller supplies.
+
+    Nothing here has a default, and that is the point rather than an inconvenience. A salvage
+    value of zero or a useful life of ten are perfectly ordinary assumptions and completely
+    indefensible as *guesses* -- they set the depreciation charge, which sets EBIT, which sets
+    tax. `tests/test_modeling_no_fabrication.py` allows exactly one literal in the whole engine
+    and it is a column counter, so a defaulted life would fail that audit, correctly.
+    """
+    capex = spec.get("capex")
+    if not isinstance(capex, dict):
+        return ["capex (an object: {opening_ppe, additions, life, salvage, method})"]
+
+    problems: list[str] = []
+    for key, what in (("opening_ppe", "the PP&E balance the schedule opens with"),
+                      ("life", "the useful life in periods"),
+                      ("salvage", "the residual value at the end of that life -- state it "
+                                  "even when it is zero, rather than letting the engine "
+                                  "assume so")):
+        v = capex.get(key)
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            problems.append(f"capex.{key} -- {what}")
+        elif v < 0:
+            problems.append(f"capex.{key} cannot be negative")
+    life = capex.get("life")
+    if isinstance(life, (int, float)) and not isinstance(life, bool) and 0 < life < 1:
+        problems.append("capex.life is in PERIODS, not a fraction -- a life below one period "
+                        "would depreciate more than the asset in a single column")
+
+    method = capex.get("method")
+    if method is not None and method not in DEPRECIATION_METHODS:
+        problems.append(f"capex.method must be one of {', '.join(DEPRECIATION_METHODS)}")
+
+    want = len(spec.get("periods") or []) + len(spec.get("forecast_periods") or [])
+    additions = capex.get("additions")
+    if not isinstance(additions, list) or not additions:
+        problems.append("capex.additions -- capital expenditure in each period, one figure per "
+                        "column (use 0 for a period with none)")
+    elif want and len(additions) != want:
+        problems.append(f"capex.additions has {len(additions)} figure(s) but the model has "
+                        f"{want} period(s) -- the schedule rolls PP&E across every column")
+    elif not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in additions):
+        problems.append("every figure in capex.additions must be a number")
+    return problems
+
+
 def _validate_tranches(spec: dict) -> list[str]:
     """Each tranche needs a label, an opening balance and a rate; the rest have defaults.
 
@@ -1065,6 +1205,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     tranche_problems = (_validate_tranches(spec)
                         if model.key in ("debt_schedule", "lbo") else [])
 
+    # A three-statement model gains a debt schedule when, and only when, it is given tranches.
+    # Opt-in rather than always-on: a company with no debt should not be made to describe one.
+    if model.key == "three_statement" and (spec.get("tranches") or []):
+        tranche_problems = list(tranche_problems) + _validate_tranches(spec)
+        tranche_problems += _validate_composite_debt(spec)
+
+    # Same opt-in shape as the debt block: present the driver, get the schedule. A model whose
+    # caller gave no capex keeps whatever D&A row they wrote, rather than gaining a depreciation
+    # charge nobody chose.
+    if model.key == "three_statement" and spec.get("capex") is not None:
+        tranche_problems = list(tranche_problems) + _validate_capex(spec)
+
     # Shape-check before anything reads these. A model writing the spec sends wrong-typed
     # fields regularly -- 'forecast_periods: 5' for "project 5 years" was the first thing a
     # live run produced -- and a TypeError deep in validation would surface as an opaque
@@ -1135,6 +1287,25 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                         f"role 'da' on '{row.get('label')}' in section '{sec.key}': mark the "
                         f"depreciation and amortisation line inside a cost section, since the "
                         f"EBITDA row adds it back to EBIT and only a deducted line can be")
+                    break
+                # Same reasoning as 'da', one statement over: the row is REPLACED by a link to
+                # the schedule's total interest, so it has to sit where a charge against
+                # earnings belongs. Deliberately NOT a `deduction` test -- interest most
+                # naturally goes in 'Other income / (expense)', which is ADDED to EBIT with the
+                # caller supplying a negative, and that is every bit as valid as a deducted cost
+                # section. What is never valid is tagging it on revenue, where the link would
+                # raise income by the interest bill.
+                if role == "interest" and sec.key == "revenue":
+                    problems.append(
+                        f"role 'interest' on '{row.get('label')}' in section 'revenue': the "
+                        f"debt schedule drives this row as a charge against earnings, so put "
+                        f"it in other_income_expense or a cost section, not in revenue")
+                    break
+                if role == "debt_repayment" and sec.key != "financing":
+                    problems.append(
+                        f"role 'debt_repayment' on '{row.get('label')}' in section "
+                        f"'{sec.key}': repayment of debt is a financing cash flow, and the debt "
+                        f"schedule drives that row from the total repaid")
                     break
             else:
                 problems += _section_problems(sec, rows)

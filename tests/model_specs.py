@@ -22,12 +22,20 @@ SPECS = {
  "three_statement": dict(periods=P, sections={"revenue":[{"label":"Rev","values":[100]}],
         "operating_expenses":[{"label":"SGA","values":[40]},
                               {"label":"D&A","values":[10],"role":"da"}],
-        "assets":[{"label":"Cash","values":[100],"role":"cash"}],
+        "assets":[{"label":"Cash","values":[100],"role":"cash"},
+                  {"label":"Plant","values":[200],"role":"ppe"}],
         "liabilities":[{"label":"AP","values":[30]}],
         "equity":[{"label":"RE","values":[70],"role":"retained_earnings"}],
-        "operating":[{"label":"NI","values":[10]}],"investing":[{"label":"Capex","values":[5]}],
+        "operating":[{"label":"NI","values":[10]}],
+        # role='capex' and the capex block below are here so the no-fabrication audit actually
+        # BUILDS the capex schedule. A block is only audited if some spec exercises it, and the
+        # audit is parameterised over this file -- so an optional block nobody added a driver for
+        # is silently exempt from the one guarantee the engine exists to keep.
+        "investing":[{"label":"Capex","values":[5],"role":"capex"}],
         "financing":[{"label":"Debt","values":[2]}]},
-        assumptions={"opening_cash":50,"tax_rate":0.25}),
+        assumptions={"opening_cash":50,"tax_rate":0.25},
+        capex={"opening_ppe":200,"additions":[5],"life":10,"salvage":0,
+               "method":"straight_line"}),
  "dcf": dict(periods=P, sections={"revenue":[{"label":"Rev","values":[1000]}]},
         forecast_periods=["FY2025","FY2026"],
         assumptions={"revenue_growth":0.05,"ebit_margin":0.2,"tax_rate":0.25,

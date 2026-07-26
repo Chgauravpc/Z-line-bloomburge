@@ -433,6 +433,75 @@ def _comps_figures(ticker: str) -> dict:
     }
 
 
+def _get_segment_candidates(ticker: str) -> str:
+    """Segments scraped from a filing, for the USER to confirm -- never an input to a build.
+
+    Same contract as get_peer_candidates and for the same reason: a suggestion the user edits,
+    not a sourced figure. `schema._validate_sotp` still demands a `source` on every segment and
+    still refuses the build without one, so nothing here can become a citation on its own.
+
+    The coverage is the honest part and it is poor: three of ten large filers. `fetch_segments`
+    was fixed to pick the right table (9 of 9 filers that publish one) and to keep segment profit
+    as well as revenue, but seven of ten still return nothing -- which is the good failure, since
+    they used to return table headers and eliminations rows dressed as businesses. So this tool
+    says plainly when it has nothing, and says per segment which measures actually came back.
+
+    That last part matters more than it looks. A row is kept only if it has REVENUE; segment
+    profit is optional. A SOTP values each part on a metric, so a revenue-only suggestion quietly
+    pushes the user onto a revenue multiple -- a modelling decision they should make deliberately
+    rather than inherit from a scraper.
+    """
+    t = (ticker or "").upper().strip()
+    # Gate on the universe before fetching. `sec_client.memoized` stores per ticker and caches
+    # the empty result too, so an ungated tool lets arbitrary strings from a chat turn grow a
+    # cache dict that has no eviction.
+    if not _UNIVERSE_BY_TICKER.get(t):
+        return (f"'{t}' is not in the covered universe -- ask the user for the segments and "
+                f"their source")
+    if not config.SEC_ENABLED:
+        return "SEC data is disabled, so segments cannot be suggested -- ask the user for them"
+
+    seg = sec_client.memoized("sec:segments", t, sec_client.fetch_segments) or {}
+    rows = seg.get("rows") or []
+    if not rows:
+        return json.dumps({
+            "ticker": t, "segments": [],
+            "note": ("WARNING: no segments could be read from this filer's tables. That is the "
+                     "common case -- roughly seven filers in ten return nothing -- and it is "
+                     "NOT evidence the company has one segment. Say so plainly and ask the user "
+                     "to name the segments and where each figure came from."),
+        })
+
+    out = []
+    for r in rows:
+        measures = [m for m in ("values", "profit") if r.get(m)]
+        out.append({
+            "segment": r.get("segment"),
+            "measures": ["revenue" if m == "values" else "segment profit" for m in measures],
+            "revenue": (r.get("values") or [None])[0],
+            "profit": (r.get("profit") or [None])[0],
+        })
+    without_profit = [s["segment"] for s in out if "segment profit" not in s["measures"]]
+
+    return json.dumps({
+        "ticker": t,
+        "periods": seg.get("periods") or [],
+        "segments": out,
+        "filing": {"form": seg.get("form"), "filed": seg.get("filingDate"),
+                   "url": seg.get("url")},
+        "note": ("SUGGESTIONS ONLY, scraped from the filing's own tables and not verified. Show "
+                 "them and ask the user to confirm, correct or replace them, exactly as you do "
+                 "with peer candidates. Every segment in a build needs a `source` the USER "
+                 "stands behind -- the filing details above are material for them to cite, not "
+                 "a citation you may supply on their behalf. A SOTP values each part on a "
+                 "metric, so ask which metric and which multiple per segment; do not choose."
+                 + ("" if not without_profit else
+                    f" WARNING: no segment profit came back for {', '.join(without_profit)}, "
+                    f"only revenue. Do not silently value those on a revenue multiple -- tell "
+                    f"the user the profit figure is missing and ask for it.")),
+    })
+
+
 def _get_comps_financials(tickers: list[str]) -> str:
     """Read-only: the figures a comps table would use, so they can be discussed before building.
 
@@ -488,8 +557,14 @@ def _build_model(session: Session, spec) -> str:
         "periods": summary["periods"],
         "scenarios": summary.get("scenarios") or {},
         "forecastPeriods": summary["forecastPeriods"],
+        # The workbook's actual sheet names. Without them a live run described a five-sheet
+        # workbook -- Assumptions, Cash Available, Tranches, Debt Schedule, Scenarios -- for a
+        # file with ONE sheet. It had nothing truthful to read, so it described the workbook it
+        # expected. Same failure as the stale comps multiples list, same fix.
+        "sheets": summary.get("sheets") or [],
         "note": ("Every derived cell is a formula -- you do not know and must not state what "
-                 "the model computes to."),
+                 "the model computes to. Describe ONLY the sheets listed above: do not invent "
+                 "tabs, and do not tell the user to look at one that is not there."),
     }
     if omitted:
         # The workbook is real but LESS than the user may have asked for, and nothing in the file
@@ -757,6 +832,24 @@ def _spec_doc() -> str:
                  "amortisation?, priority?, sweepable?}. Rates and amortisation are FRACTIONS "
                  "(7.5% is 0.075). Priority 1 sweeps first. sweepable=false for a facility that "
                  "cannot be prepaid, such as senior notes.")
+    lines.append("- three_statement takes the same `tranches` OPTIONALLY, and then builds the "
+                 "debt schedule as a fourth sheet and links it in: the P&L row you tag "
+                 "role='interest', the financing row you tag role='debt_repayment', and the "
+                 "balance-sheet row you tag role='debt' are all driven from it. With tranches "
+                 "you must also give sections.cash_available -- one figure per period, forecast "
+                 "columns included -- and assumptions minimum_cash and sweep_pct. That figure "
+                 "must be cash available for debt service BEFORE interest: the sweep deducts "
+                 "interest itself, so a figure already net of it charges interest twice and "
+                 "understates every repayment. Ask the user for it on that basis; do not reuse "
+                 "an operating cash-flow figure unless they confirm it is pre-interest.")
+    lines.append("- three_statement also takes an OPTIONAL `capex` object: {opening_ppe, "
+                 "additions (one figure per period), life (in periods), salvage, method}. method "
+                 "is 'straight_line' or 'declining_balance' and becomes a CELL the reader can "
+                 "switch. Given it, the model gains a capex schedule rolling PP&E forward, and "
+                 "the rows you tag role='da', role='capex' and role='ppe' are driven from it. "
+                 "Ask for salvage and life outright -- there is no default, because both set the "
+                 "depreciation charge and therefore EBIT and tax. Salvage is often zero, but it "
+                 "has to be the user saying so.")
     lines.append("- lbo takes the same `tranches`, the entry revenue as sections.revenue, and the "
                  "holding period in forecast_periods. Do not supply sponsor equity; it is derived.")
     lines.append("- merger takes `acquirer` and `target` objects {name, net_income, pretax_income, "
@@ -834,9 +927,36 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_peer_candidates",
             "description": (
-                "Suggest peer companies for a comps model -- same GICS sector, ranked by "
-                "market-cap proximity to the target. Call this when the user wants a comps "
-                "model but hasn't named peers themselves."
+                "Suggest peer companies for a comps model, ranked by INDUSTRY first (the "
+                "filer's own SIC code from its SEC submissions), then by market-cap proximity "
+                "within each industry tier. Sector alone is far too coarse to pick comparables "
+                "from. Call this when the user wants a comps model but hasn't named peers "
+                "themselves. The result reports how many candidates share the target's "
+                "industry, and warns when none do -- pass that warning on rather than "
+                "presenting a same-sector list as a peer set."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {"ticker": {"type": "string"}},
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_segment_candidates",
+            "description": (
+                "Suggest business segments for a sum-of-the-parts, scraped from the filer's own "
+                "segment table. SUGGESTIONS ONLY -- show them and have the user confirm, correct "
+                "or replace them, the same way you do with get_peer_candidates. Coverage is poor "
+                "and honest about it: roughly three filers in ten return anything, and an empty "
+                "result means the table could not be read, NOT that the company has one segment. "
+                "Segment profit is often missing where revenue is present, and the result says "
+                "so per segment -- do not value a segment on revenue just because that is what "
+                "came back. Every segment in a build still needs a `source` the user stands "
+                "behind; the filing reference here is material for them to cite, not a citation "
+                "you may supply for them."
             ),
             "parameters": {
                 "type": "object",
@@ -850,9 +970,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "get_comps_financials",
             "description": (
-                "Fetch price, shares, EPS, revenue and book value per share for a list of "
-                "tickers, for use as comps model inputs. A null field means that figure is "
-                "genuinely unavailable -- do not substitute a guess."
+                "Read-only: the figures a comps table would use, so they can be shown to the "
+                "user and discussed BEFORE building. This is NOT an input path -- build_comps "
+                "re-reads every figure server-side from the same caches, so do not retype "
+                "anything from here into a build. A null field means that figure is genuinely "
+                "unavailable -- report it as unavailable, never substitute a guess."
             ),
             "parameters": {
                 "type": "object",
@@ -868,8 +990,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "build_model",
             "description": (
-                "Build a DCF valuation workbook (model_type 'dcf') from raw inputs and "
-                "assumptions. For comparable-company analysis use build_comps instead. Every "
+                "Build a financial model workbook from raw inputs and assumptions. This is the "
+                "tool for EVERY model type listed below -- statements, DCF, debt schedule, LBO, "
+                "merger, SOTP, precedents, credit capacity, 13-week cash flow and budget "
+                "variance -- selected with model_type. Only comps and ratios have tools of their "
+                "own (build_comps, build_ratios), because those source their own figures. Every "
                 "derived cell is written as a live Excel formula by the engine -- you supply ONLY "
                 "actual figures and assumption values, never a subtotal, margin, EBIT, net "
                 "income, free cash flow or valuation. If anything is missing this returns "
@@ -978,11 +1103,36 @@ TOOL_SCHEMAS = [
 ]
 
 
+# Tool name -> the function that implements it, unwrapped.
+#
+# `_tools` below binds most of these into session-carrying lambdas, and a lambda has no
+# docstring -- which is why the schema/docstring agreement that `copilot.py` has been held to
+# since the `get_quote` incident was never extended to this router. It went unchecked long
+# enough for three descriptions to drift into saying the opposite of their implementations:
+# `get_peer_candidates` advertised the sector-and-size ranking its own docstring records as
+# discarded, `build_model` introduced itself as the DCF tool after the scope lock had been
+# lifted to thirteen types, and `get_comps_financials` invited use as a model input while the
+# docstring called it explicitly not an input path. These are prompt text, so each one was a
+# live behaviour bug rather than a documentation nit.
+TOOL_IMPLS = {
+    "get_sec_financials": _get_sec_financials,
+    "get_uploaded_inputs": _get_uploaded_inputs,
+    "get_peer_candidates": _get_peer_candidates,
+    "get_segment_candidates": _get_segment_candidates,
+    "get_comps_financials": _get_comps_financials,
+    "build_model": _build_model,
+    "build_comps": _build_comps,
+    "build_ratios": _build_ratios,
+    "get_cost_of_capital": _get_cost_of_capital,
+}
+
+
 def _tools(session: Session) -> dict:
     return {
         "get_sec_financials": _get_sec_financials,
         "get_uploaded_inputs": lambda **_: _get_uploaded_inputs(session),
         "get_peer_candidates": _get_peer_candidates,
+        "get_segment_candidates": _get_segment_candidates,
         "get_comps_financials": lambda tickers=None, **_: _get_comps_financials(tickers),
         "build_model": lambda spec=None, **_: _build_model(session, spec),
         "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,

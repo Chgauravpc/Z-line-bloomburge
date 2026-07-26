@@ -29,11 +29,26 @@ def build(spec: dict) -> tuple[bytes, dict]:
     buf = io.BytesIO()
     wb.save(buf)
 
-    return buf.getvalue(), _summary(model, spec)
+    # Read off the finished workbook, not restated. What the copilot tells the user the file
+    # contains has to come from the file.
+    return buf.getvalue(), _summary(model, spec) | {"sheets": list(wb.sheetnames)}
 
 
 def _num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+# Matched on the caller's own label, because nothing else identifies a revolver: a tranche with
+# no `commitment` is structurally a term loan, so the only signal that a facility was intended
+# and then lost is what the user called it. A live run supplied "a revolver of 120 with a 250
+# commitment", the commitment never reached the spec, and the workbook shipped a fixed 120
+# balance with nothing anywhere saying the facility had gone.
+_REVOLVER_WORDS = ("revolv", "rcf", " abl", "abl ", "credit facility", "working capital facility")
+
+
+def _looks_like_a_revolver(label: str) -> bool:
+    low = f" {label.strip().lower()} "
+    return any(w in low for w in _REVOLVER_WORDS)
 
 
 def omitted_blocks(model, spec: dict) -> list[dict]:
@@ -73,6 +88,58 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
                  "target.book_equity plus assets and liabilities on BOTH parties",
                  "no combined balance sheet, so nothing proves the funding and the "
                  "allocation describe the same transaction")
+
+    if model.key in ("debt_schedule", "lbo"):
+        for t in spec.get("tranches") or []:
+            if not isinstance(t, dict):
+                continue
+            label = str(t.get("label") or "")
+            if _looks_like_a_revolver(label) and not _num(t.get("commitment")):
+                miss(f"revolver facility on '{label}'",
+                     "commitment (and commitment_fee for the undrawn charge) on that tranche",
+                     "it is modelled as a fixed balance, not a facility: it cannot draw when "
+                     "cash is short, no undrawn capacity is shown, and no commitment fee is "
+                     "charged")
+            if not t.get("sweepable", True):
+                # Not a missing input -- a stated exclusion. Reported anyway, because it changes
+                # what the schedule answers: with the sweepable tranches repaid, a "100% sweep"
+                # model stops repaying anything at all, and that is not obvious from the file.
+                miss(f"cash sweep on '{label}'", "nothing -- it was excluded deliberately",
+                     "the sweep never touches this tranche, so once the other facilities are "
+                     "repaid the excess cash accumulates in the cash balance instead of "
+                     "deleveraging")
+
+    if model.key == "three_statement" and (spec.get("forecast_periods") or []):
+        if not schema.balance_sheet_forecastable(spec):
+            undriven = schema.undriven_balance_sheet_rows(spec)
+            shown = ", ".join(f"'{r}'" for r in undriven[:4])
+            more = f" and {len(undriven) - 4} more" if len(undriven) > 4 else ""
+            miss("forecast columns on the balance sheet",
+                 f"a driver for every balance-sheet row -- {shown}{more} "
+                 f"{'have' if len(undriven) != 1 else 'has'} none. Only role='cash' and "
+                 f"role='retained_earnings' project today",
+                 "the balance sheet is presented for the historical periods only. A partial "
+                 "projection would total the driven rows and zero the rest, so the "
+                 "assets = liabilities + equity check would read a large non-zero")
+
+    if model.key == "three_statement" and isinstance(spec.get("capex"), dict):
+        # The schedule builds whether or not anything reads it, so an untagged model gets a
+        # correct capex sheet whose figures reach none of the three statements -- a workbook
+        # that looks complete and quietly is not. Each row is reported on its own, because
+        # tagging one and forgetting another is the likely mistake, not forgetting all three.
+        tagged = {r.get("role") for rows in (spec.get("sections") or {}).values()
+                  if isinstance(rows, list) for r in rows if isinstance(r, dict)}
+        for role, where, cost in (
+                ("da", "the depreciation and amortisation line in a cost section",
+                 "the schedule's depreciation never reaches the P&L, so EBIT and every figure "
+                 "below it ignore it, and there is no EBITDA row"),
+                ("capex", "the capital expenditure line in the investing section",
+                 "the cash flow does not show the spending the schedule is depreciating"),
+                ("ppe", "the property, plant and equipment line on the balance sheet",
+                 "the balance sheet keeps its supplied PP&E instead of the schedule's, so the "
+                 "two can disagree with nothing on the page to say so")):
+            if role not in tagged:
+                miss(f"capex schedule link to role='{role}'", f"role='{role}' on {where}", cost)
 
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []
