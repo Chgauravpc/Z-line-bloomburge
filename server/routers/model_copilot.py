@@ -23,7 +23,7 @@ from fastapi import APIRouter, File, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from server import config, llm, llm_budget, modeling, sec_client
+from server import config, llm, llm_budget, modeling, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
 from server.modeling import schema, store, uploads
@@ -80,7 +80,11 @@ SYSTEM_PROMPT = (
     "and writes every multiple as a formula. get_comps_financials is for showing figures to the "
     "user, never for feeding them back into a build. Never pass or state a multiple. If a "
     "metric is n/m for a company, explain why (e.g. banks do not report EBITDA's components "
-    "cleanly), do not fill it.\n\n"
+    "cleanly), do not fill it. The table carries FORWARD multiples (Fwd P/E, Fwd EV/Rev) beside "
+    "the trailing ones, off sell-side consensus for the current fiscal year. Say plainly that "
+    "those two are ESTIMATES, not as-filed figures -- the sheet names the fiscal year and the "
+    "analyst count for each row -- and note that a company with no analyst coverage reads n/m "
+    "there while its trailing multiples still stand.\n\n"
 
     "DCF. Gather RAW INPUTS (historical revenue as the user's own line items) and ASSUMPTIONS "
     "(growth, margins, tax rate, WACC, terminal growth or exit multiple, net debt, shares), "
@@ -370,6 +374,23 @@ def _get_peer_candidates(ticker: str) -> str:
     })
 
 
+def _memo_estimates(ticker: str) -> dict:
+    """Consensus for one ticker, cached per process. Never raises: a comps table that fails to
+    build because Yahoo throttled the estimates call would be a worse outcome than one whose
+    forward columns read n/m, and the trailing multiples do not depend on this at all."""
+    store = cache.get("estimates")
+    if not isinstance(store, dict):
+        store = {}
+        cache.set("estimates", store)
+    if ticker not in store:
+        try:
+            store[ticker] = yf_client.fetch_estimates(ticker)
+        except Exception:
+            log.info("estimates unavailable for %s -- forward multiples will read n/m", ticker)
+            return {}
+    return store[ticker] or {}
+
+
 def _comps_figures(ticker: str) -> dict:
     """Every comps driver for one ticker, in USD millions, with its filing provenance.
 
@@ -411,6 +432,11 @@ def _comps_figures(ticker: str) -> dict:
         return value
 
     mc_b = funds.get("mc")
+    # Sell-side consensus, memoised per ticker for the life of the process cache like SEC facts.
+    # A separate fetch rather than part of the fundamentals sweep: only comps needs it, it is the
+    # slowest call in the set, and an empty result is a perfectly good answer (a company with no
+    # analyst coverage renders n/m and says so).
+    est = _memo_estimates(t)
     return {
         "ticker": t,
         "name": meta[0] if meta else t,
@@ -438,6 +464,13 @@ def _comps_figures(ticker: str) -> dict:
         # for itself; `_comps_figures` never got the fix.
         "asOf": (src.get("revAnnual") or {}).get("end") or facts.get("asOf"),
         "basis": (src.get("revAnnual") or {}).get("basis"),
+        # Consensus, for the forward multiples. Revenue arrives absolute and is reconciled to
+        # USD millions with everything else on the row; EPS is already per share and stays so.
+        "fwdEps": est.get("fwdEps"),
+        "fwdRevenue": mm(est.get("fwdRevenue")),
+        "fwdPeriodEnd": est.get("fwdPeriodEnd"),
+        "fwdEpsAnalysts": est.get("fwdEpsAnalysts"),
+        "fwdRevenueAnalysts": est.get("fwdRevenueAnalysts"),
         "sources": {k: v for k, v in {
             "revenue": src.get("revAnnual") or src.get("rev"),
             "operatingIncome": src.get("operatingIncome"),

@@ -496,11 +496,18 @@ def _sensitivity(sheet: Sheet, fcf_row: int, year_row: int, fc0: int, fcn: int, 
 # is listed among the derived columns even though it can also arrive as a figure.
 _PRICE, _SHARES, _MC, _CASH, _DEBT, _MI, _PREF, _NETD, _EV = range(2, 11)
 _REV, _OPI, _DA, _EBITDA, _NI, _BV = range(11, 17)
-_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(17, 23)
+# Consensus estimates sit next to the trailing figures they extend, and the trailing multiples
+# are followed by their forward counterparts, because that is the order a reader compares them
+# in. They are a different KIND of figure -- not as-filed, revised weekly -- so every one is
+# labelled E, carries the fiscal year it applies to and the number of contributing analysts,
+# and says so again in its cell comment and on the Sources sheet.
+_FWD_REV, _FWD_EPS = 17, 18
+_EVREV, _EVEBITDA, _EVEBIT, _PE, _PS, _PB = range(19, 25)
+_FWD_EVREV, _FWD_PE = 25, 26
 # A comps table that puts a September, a June and a December year-end side by side and calls
 # the median a peer multiple is comparing four non-overlapping periods. Naming the period each
 # row is on is the standard footnote, and the data was already captured and discarded.
-_DILUTED, _DILUTION, _PERIOD = 23, 24, 25
+_DILUTED, _DILUTION, _PERIOD, _FWD_PERIOD = 27, 28, 29, 30
 
 # (column, driver key, header, is_market): the literal inputs, each carrying a source note.
 # is_market marks live market data rather than an as-filed figure -- the two get different
@@ -518,26 +525,39 @@ _COMPS_INPUTS = [
     (_DA, "da", "D&A", False),
     (_NI, "netIncome", "Net Income", False),
     (_BV, "bookValue", "Book Value", False),
+    (_FWD_REV, "fwdRevenue", "Revenue FY1E", False),
+    (_FWD_EPS, "fwdEps", "EPS FY1E", False),
     (_DILUTED, "dilutedShares", "Diluted sh (wtd avg)", False),
 ]
 _COMPS_HEADERS = ["Company", "Price", "Shares (mm)", "Mkt Cap", "Cash", "Debt",
                   "Minority Int", "Preferred", "Net Debt",
                   "EV", "Revenue", "Op Inc (EBIT)", "D&A", "EBITDA", "Net Income",
-                  "Book Value",
+                  "Book Value", "Revenue FY1E", "EPS FY1E",
                   "EV/Rev", "EV/EBITDA", "EV/EBIT", "P/E", "P/S", "P/B",
-                  "Diluted sh (wtd avg)", "Dilution", "Income period"]
+                  "Fwd EV/Rev", "Fwd P/E",
+                  "Diluted sh (wtd avg)", "Dilution", "Income period", "Estimate period"]
 
 # The multiples, and the metric each one implies a value from. `metric` is the denominator
 # column, used by the implied-valuation block; `ev_based` decides whether an implied figure is
-# an enterprise value (net debt must come off to reach equity) or already an equity value.
+# an enterprise value (net debt must come off to reach equity) or already an equity value;
+# `per_share` marks a multiple whose denominator is already PER SHARE, so multiplying it by the
+# peer median gives a share price directly -- no net-debt bridge and no division by the share
+# count, both of which would be applied a second time.
 _MULT_COLS = [
-    (_EVREV, "EV/Rev", _REV, True),
-    (_EVEBITDA, "EV/EBITDA", _EBITDA, True),
-    (_EVEBIT, "EV/EBIT", _OPI, True),
-    (_PE, "P/E", _NI, False),
-    (_PS, "P/S", _REV, False),
-    (_PB, "P/B", _BV, False),
+    (_EVREV, "EV/Rev", _REV, True, False),
+    (_EVEBITDA, "EV/EBITDA", _EBITDA, True, False),
+    (_EVEBIT, "EV/EBIT", _OPI, True, False),
+    (_PE, "P/E", _NI, False, False),
+    (_PS, "P/S", _REV, False, False),
+    (_PB, "P/B", _BV, False, False),
+    (_FWD_EVREV, "Fwd EV/Rev (FY1E)", _FWD_REV, True, False),
+    (_FWD_PE, "Fwd P/E (FY1E)", _FWD_EPS, False, True),
 ]
+
+# Denominator column -> the driver key that has to be present for the multiple to mean anything.
+# EBITDA is absent because it is derived on the sheet from two other drivers.
+_METRIC_KEYS = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome", _BV: "bookValue",
+                _FWD_REV: "fwdRevenue", _FWD_EPS: "fwdEps"}
 
 # Peer statistics, per #35's spec: over exactly the peer range, never including the target.
 # `n` last, and it is not decoration. Excel's MEDIAN steps over the literal "n/m" this sheet
@@ -551,6 +571,40 @@ _COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max
 
 def _is_num(v) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+_FWD_KEYS = ("fwdEps", "fwdRevenue")
+
+
+def _estimate_period(c: dict) -> str:
+    """'FY1E to 2026-12-31 · 15 analysts', or empty when the row carries no estimate."""
+    if not any(_is_num(c.get(k)) for k in _FWD_KEYS):
+        return ""
+    end = str(c.get("fwdPeriodEnd") or "").strip()
+    # The EPS and revenue consensus rarely have the same contributor count. A range rather than
+    # one of the two, so the column agrees with both cell comments instead of contradicting one.
+    counts = sorted({int(c.get(f"{k}Analysts")) for k in _FWD_KEYS
+                     if _is_num(c.get(f"{k}Analysts")) and c.get(f"{k}Analysts") > 0})
+    parts = [f"FY1E to {end}" if end else "FY1E (period not stated)"]
+    if counts:
+        span = f"{counts[0]}" if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
+        parts.append(f"{span} analyst{'' if counts[-1] == 1 else 's'}")
+    return " · ".join(parts)
+
+
+def _estimate_note(key: str, c: dict) -> str:
+    """The cell comment for a consensus figure. Says what it is not, first."""
+    what = "Consensus revenue" if key == "fwdRevenue" else "Consensus EPS"
+    n = c.get(f"{key}Analysts")
+    end = str(c.get("fwdPeriodEnd") or "").strip()
+    lines = ["CONSENSUS ESTIMATE -- not an as-filed figure and not derivable from a filing.",
+             f"{what} for the fiscal year ending {end}." if end
+             else f"{what} for the current fiscal year (end date not stated).",
+             f"Contributing analysts: {int(n)}." if _is_num(n) and n > 0
+             else "Number of contributing analysts not stated.",
+             "Source: Yahoo Finance. Estimates are revised continuously; this is the figure as "
+             "at the prepared timestamp on this sheet."]
+    return "\n".join(lines)
 
 
 def _source_note(key: str, is_market: bool, src: dict | None, as_of) -> str | None:
@@ -636,7 +690,7 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(ws.max_row + 1, LABEL_COL, FONT_LEGEND).font = SUB_FONT
     finish(wb)
     # Comps runs wider than the default metric columns; widen them to fit the headers.
-    for i in range(FIRST_DATA_COL, _PB + 1):
+    for i in range(FIRST_DATA_COL, _FWD_PE + 1):
         ws.column_dimensions[col(i)].width = 13
     return wb
 
@@ -661,6 +715,15 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         period.font = SUB_FONT
         period.alignment = Alignment(horizontal="right")
 
+    # What the consensus columns are ON, and how many people it is a consensus of. A forward
+    # multiple with no period and no analyst count is a number the reader cannot check -- and a
+    # "consensus" of two is a different object from a consensus of forty.
+    fwd_note = _estimate_period(c)
+    if fwd_note:
+        cell = ws.cell(row, _FWD_PERIOD, fwd_note)
+        cell.font = SUB_FONT
+        cell.alignment = Alignment(horizontal="right")
+
     # The dilution gap, disclosed rather than silently applied. Market cap uses shares
     # OUTSTANDING against a price today; the diluted figure is a weighted average over the
     # reporting period, so substituting it would trade a small dilution error for a
@@ -682,7 +745,12 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
         if have[key]:
             cell = ws.cell(row, ci, v)
             cell.number_format = FMT["num"] if key == "shares" else MONEY
-            note = _source_note(key, is_mkt, src.get(key), c.get("asOf"))
+            # EPS is per share, so it is quoted to the cent like the price beside it rather
+            # than in the millions format every other figure on the row uses.
+            if key == "fwdEps":
+                cell.number_format = "#,##0.00"
+            note = (_estimate_note(key, c) if key in _FWD_KEYS
+                    else _source_note(key, is_mkt, src.get(key), c.get("asOf")))
             if note:
                 cell.comment = Comment(note, "ZLCG")
 
@@ -708,12 +776,19 @@ def _comps_row(ws, c: dict, row: int, *, is_target: bool) -> None:
 
     ev = f"={col(_EV)}{row}"
     mc = f"={col(_MC)}{row}"
+    px = f"={col(_PRICE)}{row}"
     _mult(ws, row, _EVREV, ev_ok and pos("revenue"), f"{ev}/{col(_REV)}{row}")
     _mult(ws, row, _EVEBITDA, ev_ok and ebitda_ok, f"{ev}/{col(_EBITDA)}{row}")
     _mult(ws, row, _EVEBIT, ev_ok and pos("operatingIncome"), f"{ev}/{col(_OPI)}{row}")
     _mult(ws, row, _PE, have["mktCap"] and pos("netIncome"), f"{mc}/{col(_NI)}{row}")
     _mult(ws, row, _PS, have["mktCap"] and pos("revenue"), f"{mc}/{col(_REV)}{row}")
     _mult(ws, row, _PB, have["mktCap"] and pos("bookValue"), f"{mc}/{col(_BV)}{row}")
+    # Forward P/E is price over consensus EPS -- both per share -- while trailing P/E is market
+    # cap over net income. The two reach the same ratio by different routes and the estimate
+    # only exists per share, so this is the honest construction rather than grossing the EPS up
+    # by a share count the consensus was not built from.
+    _mult(ws, row, _FWD_PE, have["price"] and pos("fwdEps"), f"{px}/{col(_FWD_EPS)}{row}")
+    _mult(ws, row, _FWD_EVREV, ev_ok and pos("fwdRevenue"), f"{ev}/{col(_FWD_REV)}{row}")
 
 
 def _mult(ws, row: int, ci: int, ok: bool, formula: str, fmt: str = "x") -> None:
@@ -740,7 +815,7 @@ def _comps_stats(ws, peer_first: int, peer_last: int) -> dict[str, int]:
         rr = r + i
         ws.cell(rr, LABEL_COL, label).font = TOTAL_FONT
         rows[fn] = rr
-        for mult_col, _h, _metric, _ev in _MULT_COLS:
+        for mult_col, _h, _metric, _ev, _ps in _MULT_COLS:
             rng = f"{col(mult_col)}{peer_first}:{col(mult_col)}{peer_last}"
             cell = ws.cell(rr, mult_col, f"={fn}({rng})")
             cell.number_format = FMT["num"] if fn == "COUNT" else FMT["x"]
@@ -776,12 +851,21 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
     b = col(FIRST_DATA_COL)
     net_debt_ok = _is_num(tgt.get("cash")) and _is_num(tgt.get("debt"))
     ebitda_ok = _is_num(tgt.get("operatingIncome")) and _is_num(tgt.get("da"))
-    for mult_col, label, metric_col, ev_based in _MULT_COLS:
-        metric_key = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome",
-                      _BV: "bookValue"}.get(metric_col)
+    for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
+        metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
             _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
         if not ok or (ev_based and not net_debt_ok):
+            continue
+        # A per-share denominator gives a share price in one step. Bridging it for net debt or
+        # dividing it by the share count would apply both a second time.
+        if per_share:
+            cell = ws.cell(r, LABEL_COL, f"{label}: implied value / share")
+            cell.font = TOTAL_FONT
+            vc = ws.cell(r, FIRST_DATA_COL,
+                         f"={col(mult_col)}{median_row}*{col(metric_col)}{target_row}")
+            vc.number_format, vc.font = "#,##0.00", TOTAL_FONT
+            r += 2
             continue
         top = r
         ws.cell(top, LABEL_COL, f"{label}: implied {'EV' if ev_based else 'equity value'}")
@@ -828,19 +912,21 @@ def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_deb
     r += 1
 
     first_row = r
-    for mult_col, label, metric_col, ev_based in _MULT_COLS:
-        metric_key = {_REV: "revenue", _OPI: "operatingIncome", _NI: "netIncome",
-                      _BV: "bookValue"}.get(metric_col)
+    for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
+        metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
             _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         ws.cell(r, LABEL_COL, label)
         for i, stat in enumerate(("MIN", "MEDIAN", "MAX")):
-            bridge = f"-{col(_NETD)}{target_row}" if ev_based else ""
-            cell = ws.cell(r, LABEL_COL + 1 + i,
-                           f"=({col(mult_col)}{stat_rows[stat]}*{col(metric_col)}{target_row}"
-                           f"{bridge})/{b}{shares_row}")
+            product = f"{col(mult_col)}{stat_rows[stat]}*{col(metric_col)}{target_row}"
+            if per_share:
+                formula = f"={product}"
+            else:
+                bridge = f"-{col(_NETD)}{target_row}" if ev_based else ""
+                formula = f"=({product}{bridge})/{b}{shares_row}"
+            cell = ws.cell(r, LABEL_COL + 1 + i, formula)
             cell.number_format = "#,##0.00"
         # The span is what the floating bar is drawn from: an invisible bar up to the low, then a
         # visible one across the range. openpyxl has no native floating-bar type, and this is the
@@ -908,7 +994,16 @@ def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
                 ws.cell(r, 4, "derived on the Comps sheet: price x shares")
                 r += 1
                 continue
-            if is_mkt:
+            if key in _FWD_KEYS:
+                # An estimate has no form, no accession and no filing to link to, and writing
+                # "SEC filing" beside it -- which the else-branch default would have done --
+                # would credit a source that does not exist for this number.
+                n = c.get(f"{key}Analysts")
+                source, form, accn, url = "CONSENSUS ESTIMATE (Yahoo Finance)", "", "", ""
+                period = _estimate_period(c) or "current fiscal year"
+                if _is_num(n) and n > 0:
+                    source += f" -- {int(n)} analysts"
+            elif is_mkt:
                 source, form, period, accn, url = "market data (yfinance)", "", \
                     (f"as of {c.get('asOf')}" if c.get("asOf") else ""), "", ""
             else:

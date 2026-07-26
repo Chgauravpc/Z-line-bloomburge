@@ -139,7 +139,7 @@ Declared in `schema.MODEL_TYPES`. `*` marks a required section.
 | `income_statement` | `revenue*`, `cost_of_revenue`, `operating_expenses`, `other_income_expense` | Forecasts by growth assumption per section |
 | `balance_sheet` | `assets*`, `liabilities*`, `equity*` | Presents supplied periods and proves they balance; does not forecast on its own (that needs working-capital and financing drivers this type does not ask for) |
 | `cash_flow` | `operating*`, `investing`, `financing` | Opening cash is an assumption; later periods roll forward |
-| `three_statement` | all of the above | Three linked sheets — see §4 |
+| `three_statement` | all of the above | Three linked sheets — see §5 |
 | `dcf` | `revenue*` | FCF bridge, discounting, Gordon and/or exit-multiple terminal value, 5×5 sensitivity grid on WACC × whichever terminal method drives the bridge |
 | `comps` | — (cross-sectional) | Peer table of trading multiples — see §3a |
 | `debt_schedule` | `cash_available*` | Tranched debt, mandatory amortisation and a cash sweep — see §3b |
@@ -194,6 +194,40 @@ spec is `{target: {...}, peers: [...]}` rather than periods and sections.
   share, so every absolute figure in a row shares one unit.
 - **Bounded peer set.** 3–8 peers, each company once. A comps table is a judgement: two names is
   not a peer set and twenty is a sector index, and the median of either misleads.
+- **`n` on every statistic row.** A median over two of seven peers is formatted identically to a
+  median over seven, and for EV/EBITDA that happens routinely — banks and any filer without a
+  clean D&A tag drop out. "Peer median 9.4x" that is the average of two names is a diligence
+  finding, so the count is on the page.
+- **A football field.** Low / median / high implied value per share by method, plus a stacked
+  horizontal bar chart of the range (openpyxl has no floating-bar type; the first series is drawn
+  with no fill, which is the standard construction). The deliverable a client expects is a range:
+  a single number invites agreement, a range invites the argument the valuation is actually about.
+
+#### Forward multiples
+
+`Fwd P/E` and `Fwd EV/Rev` sit beside their trailing counterparts, off sell-side consensus for the
+**current fiscal year** (FY1). Consensus is a different kind of figure from everything else in the
+table — not as-filed, not derivable from a filing, revised weekly — so it is labelled as one in
+four places: the column header carries `E`, the cell comment opens with *CONSENSUS ESTIMATE — not
+an as-filed figure*, an `Estimate period` column names the fiscal year and the analyst count, and
+the Sources sheet writes `CONSENSUS ESTIMATE (Yahoo Finance) — n analysts` with no form and no
+accession, because there is no filing behind it.
+
+Four decisions worth stating:
+
+- **FY1, not FY2.** Yahoo's own `forwardPE` uses next year (`+1y`), which for a December filer in
+  July is an estimate seventeen months out — further than "forward" means to anyone reading a
+  comps table. FY1 is the year in progress, and the sheet names it rather than implying it.
+- **Forward P/E is price ÷ consensus EPS**, both per share, where trailing P/E is market cap ÷ net
+  income. The estimate exists only per share, and grossing it up by a share count the consensus
+  was not built from would be an invented number. The implied-valuation block knows the
+  denominator is per share (`per_share` on `_MULT_COLS`) and skips the net-debt bridge and the
+  division by shares, which would otherwise be applied twice.
+- **Non-USD consensus is dropped, not converted.** Canadian Pacific's consensus is in CAD; dividing
+  it into a USD price gives a forward P/E wrong by the exchange rate, and an FX rate is another
+  figure nobody supplied. The row reads `n/m`.
+- **No coverage is `n/m`,** and the trailing multiples still stand. That is the honest answer for a
+  small cap, and the peer-count row shows how many peers the forward median actually covers.
 
 ### 3b. Debt schedule and cash sweep
 
@@ -210,7 +244,7 @@ consequences worth stating, because they are easy to get wrong later:
 
 - It is the convention a banker expects, so this is not a compromise for the tool's benefit.
 - It is the only version this repo can **verify**. The formula evaluator is a single-pass walk with
-  no fixed point; a genuinely circular workbook raises rather than converging (§9).
+  no fixed point; a genuinely circular workbook raises rather than converging (§10).
 - A "circularity switch" would not rescue an average-balance version. Multiplying a circular term
   by a switch cell still recurses into that term. And if such a model were shipped, a passing
   formula test would only prove the *broken-loop* workbook right — Excel's seed value, not its
@@ -673,7 +707,35 @@ walks all fifteen types and requires each to either emit a `CHOOSE` or refuse th
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
 
-## 4. Statements are linked by role, not by label
+## 4. Conventions — what basis every figure is on
+
+Most of the defects a finance review found in this engine were not arithmetic. The maths was
+internally consistent and the *convention* was wrong or unstated: an annual cost beside a quarterly
+revenue, a period-end balance in a return ratio, a year-end discount factor on cash flows that
+arrive through the year. Every one of them was invisible from the number alone. So the convention
+is stated here, and — where it matters to a reader — on the face of the sheet.
+
+| Question | The engine's answer | Where the sheet says so |
+| --- | --- | --- |
+| **Trailing or fiscal year?** | **LTM** wherever the filer's quarters or year-to-date figures support one, built as `FY − (Q1+Q2+Q3)` stitching or `prior FY + YTD − prior YTD`. Falls back to the fiscal year, never silently. | `Income period` column: "LTM to 2026-06-30" or "FY to 2025-12-31", per row |
+| **Basic or diluted shares?** | Market cap uses shares **outstanding** against a price today; the weighted-average **diluted** count is shown beside it with the gap as a percentage. Not applied, because substituting a period-average count into a market cap trades a small dilution error for a period-mixing one, and a treasury-stock dilution needs option strikes that `companyfacts` does not carry. | `Diluted sh (wtd avg)` and `Dilution` columns |
+| **Trailing or forward multiple?** | Both. Forward is **FY1** (the fiscal year in progress) off sell-side consensus, never mixed into a trailing column. | `E` in the header, `Estimate period` column, cell comments |
+| **Gross or net debt?** | Comps net debt is `Debt − Cash − short-term investments`; restricted cash is never netted. Ratios show **both** gross and net leverage. Credit capacity lets the covenant choose, and caps the cash netting. | `Cash`, `Debt`, `Net Debt` columns; `COVENANT DEFINITIONS USED` block |
+| **What is in "total debt"?** | Noncurrent + current maturities **as at one balance-sheet date**. `LongTermDebt` already includes the current portion and is not added to; a current portion tagged at a different date is left out and the omission is written into the provenance note rather than summed across two balance sheets. | Cell comment on the `Debt` column; Sources sheet names both lines |
+| **Period-end or average balances?** | Return ratios (ROE, ROA, ROIC) use an **average** balance where a comparable balance 9–15 months back exists, and are explicitly labelled period-end when it does not. | The ratio row's own label |
+| **Mid-year or year-end discounting?** | **Mid-year** by default — cash flows arrive through the year, and discounting them all at a full year understates the explicit period by about 4.4% at a 9% WACC, always in the same direction. Selectable. | `Discounting convention` row |
+| **Which terminal value?** | Whichever the caller supplied; when both, Gordon drives the bridge and the exit multiple appears as a cross-check. Terminal-year working capital is re-sized to the perpetuity growth rate, not the forecast rate. | `Implied exit multiple`, `Implied perpetuity growth`, `Terminal value as % of enterprise value` |
+| **Does the price date match the figures?** | No, and it must not pretend to. The share price is market data as at the quotes sweep; the income figures run to their own period end. The two dates are printed separately. | `Prepared` line, `as of` in the price comment, `Income period` column |
+| **Costs positive or negative?** | Read off the caller's data per section, never assumed, and refused when a section mixes both. | `sectionsSuppliedAsNegatives` in the build summary |
+| **Are estimates and actuals distinguishable?** | Always. A consensus figure is labelled an estimate in the header, the cell comment, the period column and the Sources sheet, and carries the number of contributing analysts. | all four |
+
+The rule behind the table: **when the engine cannot establish the convention, it produces `n/m` or
+a question — never a figure on a guessed basis.** A driver whose period does not match its row's
+revenue is dropped rather than divided into it; a multiple with no denominator is `n/m`; a missing
+assumption becomes something to ask the user for. A number on the wrong basis is worse than no
+number, because the reader cannot tell.
+
+## 5. Statements are linked by role, not by label
 
 A three-statement model has to know which balance-sheet row is cash. It cannot know that
 from the label, because the user names it whatever their company names it — "Cash and cash
@@ -703,7 +765,7 @@ The balance sheet then carries a visible tie-out row —
 `balance-sheet cash − cash-flow ending cash`, which must read 0 — so the sheets are *shown*
 to agree rather than asserted to.
 
-## 5. Inputs
+## 6. Inputs
 
 Three sources, in the order the copilot should reach for them:
 
@@ -751,7 +813,7 @@ Three sources, in the order the copilot should reach for them:
 3. **Asking the user.** The default, and the correct move whenever the first two come up
    short.
 
-## 6. HTTP surface
+## 7. HTTP surface
 
 | Endpoint | Behaviour |
 | --- | --- |
@@ -762,7 +824,7 @@ Three sources, in the order the copilot should reach for them:
 `download` appears **only** on the turn where a workbook was actually built, so the frontend
 cannot render a stale link.
 
-## 7. Storage: there isn't any
+## 8. Storage: there isn't any
 
 Uploads and generated workbooks live in a process-local TTL dict (`server/modeling/store.py`),
 capped by count and evicted oldest-first. Nothing touches the filesystem.
@@ -775,7 +837,7 @@ both, and the user rebuilds in one turn.
 Uploads are also capped on the way in (`MODELING_UPLOAD_MAX_BYTES`, and a bounded read in
 the handler so an oversize body cannot allocate before the size check runs).
 
-## 8. Config
+## 9. Config
 
 All in `server/config.py`, prefixed `MODELING_`. `MODELING_ENABLED` gates the router and the
 tools the same way `SEC_ENABLED` and `FERC_ENABLED` gate theirs. Notable values:
@@ -788,7 +850,7 @@ No new secret. The LLM key is still `OPENROUTER_API_KEY`, read at call time by
 `server/llm.py`, and the daily request budget in `server/llm_budget.py` is shared with the
 AI console.
 
-## 9. Tests
+## 10. Tests
 
 - `tests/test_modeling_engine.py` — layout and structure. Feeds deliberately unusual labels
   ("Coal and fuel oil purchased", "Wheeling and transmission fees") and asserts those exact
@@ -820,7 +882,7 @@ AI console.
   this engine exists to prevent.
 - `tests/test_model_copilot.py` — the tool layer, upload parsing, and the HTTP surface.
 
-## 10. Not built (deliberately)
+## 11. Not built (deliberately)
 
 *(LBO and M&A were both listed here, and later the merger model's missing purchase-price
 allocation and pro-forma combined statements. All of it exists now — see §3d and §3g. Nothing on
@@ -829,7 +891,7 @@ the issue #37 roadmap remains outstanding; what stays below is excluded on the m
 **A pro-forma combined income statement, line by line.** The merger model combines earnings at the
 pre-tax line and works down to EPS, which is the question a deal is judged on, and it combines the
 balance sheet in full because that is where the allocation has to prove itself. A line-by-line
-combined P&L would need both parties' full expense breakdowns — which filings do not tag (§5) — so
+combined P&L would need both parties' full expense breakdowns — which filings do not tag (§6) — so
 it would be assembled almost entirely from figures the user typed twice. The EPS bridge answers the
 same question from data that exists.
 

@@ -647,7 +647,11 @@ MIN_COMPS_PEERS, MAX_COMPS_PEERS = 3, 8
 # data; the rest are absolute figures in the spec's units (USD millions), and the EV drivers
 # are what let the table quote EV/EBITDA and EV/EBIT rather than equity multiples alone.
 _COMPS_FIELDS = ("price", "shares", "eps", "revenue", "bookValue",
-                 "mktCap", "cash", "debt", "operatingIncome", "da", "netIncome")
+                 "mktCap", "cash", "debt", "operatingIncome", "da", "netIncome",
+                 # Sell-side consensus for the current fiscal year, and how many analysts it is
+                 # a consensus of. Optional like every other driver: no coverage means the
+                 # forward multiples read n/m, which is the honest answer for a small cap.
+                 "fwdEps", "fwdRevenue", "fwdEpsAnalysts", "fwdRevenueAnalysts")
 
 # A row needs at least one of these to produce any multiple at all; without them it would sit
 # in the table as a label with nothing but n/m beside it.
