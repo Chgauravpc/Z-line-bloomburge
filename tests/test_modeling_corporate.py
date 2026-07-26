@@ -141,11 +141,27 @@ def test_thirteen_weeks_fit():
 
 
 def test_cash_rolls_forward_week_by_week():
-    _ws, data = build(cash_spec())
+    """The underlying roll, with no facility in the model -- which is what EXPECTED_CLOSING
+    describes. Once a revolver exists the company borrows rather than dipping, so week seven
+    opens at the minimum instead of at 30 and the series legitimately diverges."""
+    s = cash_spec()
+    del s["assumptions"]["revolver_capacity"]
+    _ws, data = build(s)
     ev = evaluator(data)
     close = ev.row_for("Closing cash")
     got = [ev.value(f"{chr(66 + i)}{close}") for i in range(13)]
     assert got == pytest.approx(EXPECTED_CLOSING)
+
+
+def test_the_facility_changes_the_roll_because_the_company_borrows():
+    """Week six is short by 20. Without a facility cash falls to 30 and week seven opens there;
+    with one it draws, holds 50, and week seven opens at 50."""
+    _ws, data = build(cash_spec())
+    ev = evaluator(data)
+    before = ev.row_for("Cash before any revolver movement")
+    got = [ev.value(f"{chr(66 + i)}{before}") for i in range(13)]
+    assert got[:6] == pytest.approx(EXPECTED_CLOSING[:6]), "identical until the draw"
+    assert got[6] == pytest.approx(60.0), "week seven opens at the 50 the facility held"
 
 
 def test_each_week_opens_where_the_last_one_closed():
@@ -157,19 +173,46 @@ def test_each_week_opens_where_the_last_one_closed():
     assert ev.value(f"C{opening}") == pytest.approx(EXPECTED_CLOSING[0])
 
 
-def test_the_low_point_is_the_headline_not_the_total():
-    """The company ends the quarter on 100 and is still in trouble in week six."""
+def test_the_peak_draw_is_the_headline_once_a_facility_exists():
+    """The company ends the quarter on 100 and still needs to borrow in week six.
+
+    With a revolver the low point stops being the story -- the company does not run out, it
+    draws -- so the peak DRAW is the figure that matters. It is what a treasurer takes to a
+    lender, and it equals the shortfall the facility-less version reported."""
     _ws, data = build(cash_spec())
     ev = evaluator(data)
-    assert ev.at("Lowest closing cash in the period") == pytest.approx(30.0)
+    assert ev.at("Peak revolver drawn") == pytest.approx(20.0)
     assert ev.at("Largest weekly shortfall against the minimum") == pytest.approx(20.0)
+    # Cash is held AT the floor by the facility rather than falling through it.
+    assert ev.at("Lowest closing cash in the period") == pytest.approx(50.0)
 
 
-def test_weeks_below_the_minimum_are_counted():
-    """Weeks six and seven close at 30 and 40 against a 50 minimum. Week five closes exactly at 50,
-    which is not below it."""
+def test_the_facility_keeps_cash_at_the_minimum_rather_than_below_it():
     _ws, data = build(cash_spec())
-    assert evaluator(data).at("Weeks below the minimum balance") == 2
+    ev = evaluator(data)
+    close = ev.row_for("Closing cash")
+    for i in range(13):
+        assert ev.value(f"{chr(66 + i)}{close}") >= 50.0 - 1e-9
+
+
+def test_the_revolver_is_repaid_as_cash_recovers():
+    """A facility that only ever draws is not a facility either."""
+    _ws, data = build(cash_spec())
+    ev = evaluator(data)
+    bal = ev.row_for("Revolver balance")
+    weekly = [ev.value(f"{chr(66 + i)}{bal}") for i in range(13)]
+    assert max(weekly) == pytest.approx(20.0)
+    assert weekly[-1] == pytest.approx(0.0), "repaid in full by the end of the quarter"
+
+
+def test_weeks_needing_the_facility_are_counted():
+    """Week six is the only week whose own cash flow leaves it short of the 50 minimum. Week five
+    lands exactly on 50, which is not below it."""
+    _ws, data = build(cash_spec())
+    ev = evaluator(data)
+    assert ev.at("Weeks below the minimum balance") == 1
+    # Two weeks carry a balance: the week it is drawn and the week before it is fully repaid.
+    assert ev.at("Weeks with the revolver drawn") == 2
 
 
 def test_a_shortfall_is_floored_at_zero():
@@ -181,11 +224,14 @@ def test_a_shortfall_is_floored_at_zero():
     assert ev.value(f"B{short}") == pytest.approx(0.0)
 
 
-def test_the_revolver_line_shows_what_is_left_after_covering_the_gap():
+def test_the_revolver_line_shows_what_is_left_on_the_facility():
+    """It used to report "still available" while the closing balance went NEGATIVE -- a company
+    operating on an overdraft it had never drawn, with no debt balance and no interest."""
     _ws, data = build(cash_spec())
     ev = evaluator(data)
-    rev = ev.row_for("Revolver still available after covering it")
+    rev = ev.row_for("Revolver still available")
     assert ev.value(f"G{rev}") == pytest.approx(100.0 - 20.0)   # week six draws 20
+    assert ev.value(f"B{rev}") == pytest.approx(100.0)          # untouched in week one
 
 
 def test_without_a_minimum_there_is_no_shortfall_tracking():
@@ -292,14 +338,35 @@ def test_the_percentage_divides_by_the_magnitude_of_the_budget():
     assert ev.value(f"E{head + 1}") == pytest.approx(-0.5)
 
 
-def test_the_totals_sum_the_columns():
+def test_the_totals_subtotal_by_sign_rather_than_adding_revenue_to_costs():
+    """A single "Total" summed revenue and costs together, so on a pack where costs are positive
+    magnitudes it read revenue PLUS payroll PLUS rent -- not a subtotal of anything. It also
+    carried no variance % and no verdict, so the one row a reader looks at first had nothing
+    to say."""
     ws, data = build(var_spec())
     ev = evaluator(data)
-    total = next(c.row for c in ws["A"] if c.value == "Total")
-    assert ev.value(f"B{total}") == pytest.approx(sum(x["actual"] for x in LINES))
-    assert ev.value(f"C{total}") == pytest.approx(sum(x["budget"] for x in LINES))
-    assert ev.value(f"D{total}") == pytest.approx(
-        sum(x["actual"] - x["budget"] for x in LINES))
+    income = [x for x in LINES if not x.get("is_cost")]
+    costs = [x for x in LINES if x.get("is_cost")]
+
+    def at(label, column):
+        row = next(c.row for c in ws["A"] if c.value == label)
+        return ev.value(f"{column}{row}")
+
+    assert at("Total income", "B") == pytest.approx(sum(x["actual"] for x in income))
+    assert at("Total costs", "B") == pytest.approx(sum(x["actual"] for x in costs))
+    # Net is income LESS costs -- the figure the pack is actually about.
+    assert at("Net", "B") == pytest.approx(
+        sum(x["actual"] for x in income) - sum(x["actual"] for x in costs))
+    assert at("Net", "C") == pytest.approx(
+        sum(x["budget"] for x in income) - sum(x["budget"] for x in costs))
+    assert at("Net", "D") == pytest.approx(at("Net", "B") - at("Net", "C"))
+
+
+def test_the_net_row_carries_a_verdict():
+    """It is the row a reader looks at first."""
+    ws, data = build(var_spec())
+    row = next(c.row for c in ws["A"] if c.value == "Net")
+    assert evaluator(data).value(f"F{row}") in ("favourable", "unfavourable")
 
 
 def test_the_supplied_figures_are_the_only_literals():

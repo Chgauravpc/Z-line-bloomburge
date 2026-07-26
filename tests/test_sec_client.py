@@ -398,12 +398,9 @@ def test_long_term_debt_does_not_double_count_the_current_portion():
         LongTermDebtCurrent=[_pt(700, end="2025-12-31")],
         Assets=[_pt(20_000, end="2025-12-31")],
     )
-    out = sec_client._assemble_debt(facts) if hasattr(sec_client, "_assemble_debt") else None
-    if out is None:
-        lt, lt_src = sec_client._pick(facts, sec_client._LTDEBT_TAGS, instant=True,
-                                      synonyms=False)
-        assert (lt_src or {}).get("tag") == "LongTermDebt"
-        assert lt == 5_000
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 5_000
+    assert src["tag"] == "LongTermDebt" and "NOT added on top" in src["note"]
 
 
 def test_the_noncurrent_tag_still_adds_the_current_portion():
@@ -413,10 +410,99 @@ def test_the_noncurrent_tag_still_adds_the_current_portion():
         LongTermDebtNoncurrent=[_pt(5_000, end="2025-12-31")],
         LongTermDebtCurrent=[_pt(700, end="2025-12-31")],
     )
-    lt, lt_src = sec_client._pick(facts, sec_client._LTDEBT_TAGS, instant=True, synonyms=False)
-    assert (lt_src or {}).get("tag") == "LongTermDebtNoncurrent"
-    cur, _ = sec_client._pick(facts, sec_client._CURDEBT_TAGS, instant=True, synonyms=False)
-    assert lt + cur == 5_700
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 5_700
+    assert src["tag"] == "LongTermDebtNoncurrent"
+    assert src["plus"]["tag"] == "LongTermDebtCurrent"
+
+
+def test_a_lease_captioned_balance_sheet_produces_a_debt_figure_at_all():
+    """The rails caption their balance sheet 'Long-term debt and capital lease obligations' and
+    tag nothing else currently. Measured live before this: NSC and CSX returned NO total debt,
+    so no enterprise value and n/m on every EV multiple, for two of the four names in a rail
+    peer set. UNP had one, seven months stale."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebtAndCapitalLeaseObligations=[_pt(15_967, end="2026-06-30")],
+        LongTermDebtAndCapitalLeaseObligationsCurrent=[_pt(649, end="2026-06-30")],
+        Assets=[_pt(45_000, end="2026-06-30")],
+    )
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 16_616
+    assert src["tag"] == "LongTermDebtAndCapitalLeaseObligations"
+    assert src["plus"]["tag"] == "LongTermDebtAndCapitalLeaseObligationsCurrent"
+
+
+def test_the_current_portion_must_be_as_at_the_same_balance_sheet_date():
+    """AT&T tags its June noncurrent balance beside a DECEMBER current-maturities line. Summing
+    the two would be a total as at no date at all -- so the current portion is picked at the
+    long-term balance's own date, which for AT&T means DebtCurrent rather than the stale
+    lease-captioned tag."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebtAndCapitalLeaseObligations=[_pt(134_631, end="2026-06-30")],
+        LongTermDebtAndCapitalLeaseObligationsCurrent=[_pt(9_011, end="2025-12-31")],
+        DebtCurrent=[_pt(9_323, end="2026-06-30")],
+        Assets=[_pt(400_000, end="2026-06-30")],
+    )
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 143_954
+    assert src["plus"]["tag"] == "DebtCurrent" and src["plus"]["end"] == "2026-06-30"
+
+
+def test_an_unmatched_current_portion_is_left_out_and_said_so():
+    """Understating debt is bad; a total struck across two balance sheets is worse, because it
+    is not a figure the filing supports at all. The note carries the omission."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebtNoncurrent=[_pt(5_000, end="2026-06-30")],
+        LongTermDebtCurrent=[_pt(700, end="2025-12-31")],
+        Assets=[_pt(20_000, end="2026-06-30")],
+    )
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 5_000
+    assert "plus" not in src
+    assert "noncurrent balance only" in src["note"] and "2025-12-31" in src["note"]
+
+
+def test_the_fresher_of_the_combined_tag_and_the_two_halves_wins():
+    """NSC tags a single-line total only at its fiscal year end while both halves are current to
+    the last 10-Q. Taking the combined tag first put a seven-month-stale total beside a live
+    share price."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        DebtAndCapitalLeaseObligations=[_pt(17_087, end="2025-12-31")],
+        LongTermDebtAndCapitalLeaseObligations=[_pt(15_967, end="2026-06-30")],
+        LongTermDebtAndCapitalLeaseObligationsCurrent=[_pt(649, end="2026-06-30")],
+        Assets=[_pt(45_000, end="2026-06-30")],
+    )
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 16_616 and src["end"] == "2026-06-30"
+
+
+def test_a_single_line_total_is_preferred_when_it_is_the_current_one():
+    """CSX reports DebtAndCapitalLeaseObligations at the same date as the two halves, and it
+    equals their sum to the million -- one traceable line beats two."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        DebtAndCapitalLeaseObligations=[_pt(18_864, end="2026-06-30")],
+        LongTermDebtAndCapitalLeaseObligations=[_pt(17_162, end="2026-06-30")],
+        LongTermDebtAndCapitalLeaseObligationsCurrent=[_pt(1_702, end="2026-06-30")],
+        Assets=[_pt(45_000, end="2026-06-30")],
+    )
+    total, src = sec_client._assemble_debt(facts)
+    assert total == 18_864 and src["tag"] == "DebtAndCapitalLeaseObligations"
+
+
+def test_no_recent_debt_tag_means_no_debt_figure_rather_than_an_old_one():
+    """A bank whose only debt tag stopped in 2014 gets n/m, not a decade-old balance netted
+    against a live market cap."""
+    facts = _facts(
+        Revenues=_rev_anchor(2025),
+        LongTermDebt=[_pt(269_929, end="2014-06-30", fy=2014)],
+        Assets=[_pt(4_000_000, end="2026-06-30")],
+    )
+    assert sec_client._assemble_debt(facts) == (None, None)
 
 
 def test_short_term_investments_are_netted_alongside_cash():
@@ -490,3 +576,60 @@ def test_a_flow_driver_falls_back_to_the_year_and_says_so():
     val, prov = sec_client._pick_ltm(facts, sec_client._REV_TAGS)
     assert val == 460
     assert prov["basis"] == "annual"
+
+
+# --- LTM from year-to-date ----------------------------------------------------------------
+
+def _ytd(val, start, end, form="10-Q", fy=2026):
+    return {"val": val, "start": start, "end": end, "fy": fy, "fp": "Q2",
+            "accn": "0000702165-26-000010", "form": form, "filed": end}
+
+
+def test_ltm_is_built_from_year_to_date_when_the_filer_tags_no_discrete_quarters():
+    """A large minority of filers report cash-flow lines ONLY cumulatively. Norfolk Southern is
+    one: D&A comes as 3, 6 and 9-month year-to-date figures and never as a standalone quarter, so
+    quarter-stitching found two points where it needs four and gave up. NSC therefore had no D&A,
+    no EBITDA and n/m EV/EBITDA in a rail peer set -- the one multiple that set is read on."""
+    points = [
+        _ytd(692, "2025-01-01", "2025-06-30"),
+        _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
+        _ytd(352, "2026-01-01", "2026-03-31"),
+        _ytd(710, "2026-01-01", "2026-06-30"),
+    ]
+    assert sec_client._ltm(points) == (1_411, "2026-06-30")
+
+
+def test_the_two_ltm_constructions_agree_where_both_are_available():
+    """CSX tags discrete quarters as well as cumulative ones, and both roads reach 1,654. That
+    is what makes the year-to-date path a second route to the same figure rather than a looser
+    approximation of it."""
+    points = [
+        _ytd(1_276, "2025-01-01", "2025-09-30"), _ytd(424, "2025-07-01", "2025-09-30"),
+        _ytd(1_680, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
+        _ytd(415, "2026-01-01", "2026-03-31"),
+        _ytd(826, "2026-01-01", "2026-06-30"), _ytd(411, "2026-04-01", "2026-06-30"),
+        _ytd(852, "2025-01-01", "2025-06-30"), _ytd(427, "2025-04-01", "2025-06-30"),
+        _ytd(425, "2025-01-01", "2025-03-31"),
+    ]
+    assert sec_client._ltm(points) == (1_654, "2026-06-30")
+    assert sec_client._ltm_from_ytd(points) == (1_654, "2026-06-30")
+
+
+def test_the_year_to_date_path_refuses_a_stretch_it_cannot_match():
+    """No prior-year comparative of the same length means no LTM -- rather than a fiscal year
+    plus a half year, which would be eighteen months of earnings labelled twelve."""
+    points = [
+        _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
+        _ytd(710, "2026-01-01", "2026-06-30"),
+    ]
+    assert sec_client._ltm_from_ytd(points) is None
+
+
+def test_a_full_year_is_not_treated_as_a_year_to_date():
+    """Otherwise the newest fiscal year would be added to itself and netted against the one
+    before, which is a number no filing supports."""
+    points = [
+        _ytd(1_353, "2024-01-01", "2024-12-31", form="10-K", fy=2024),
+        _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
+    ]
+    assert sec_client._ltm_from_ytd(points) is None

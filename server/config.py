@@ -1756,6 +1756,10 @@ MODELING_UPLOAD_MAX_COLS = 24
 # it used to hardcode 12 while uploads.py read the constant, so the two could drift apart.
 MODELING_MAX_PERIODS = 16
 MODELING_MAX_ROWS_PER_SECTION = 40
+# Cases BESIDE the base, so 3 means base/upside/downside/stress. Each one adds a column to the
+# assumption block; past a handful the block stops being readable and the reader would be better
+# served by the sensitivity grid, which varies two drivers continuously.
+MODELING_MAX_SCENARIOS = 3
 MODELING_MAX_FORECAST_PERIODS = 10
 # Workbooks and parsed uploads live in a process-local dict (server/modeling/store.py).
 # A restart drops them, which is correct: neither is a record, only a handoff buffer.

@@ -2,7 +2,7 @@ import logging
 import re
 import time
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from html import unescape
 from urllib.parse import quote
 
@@ -140,9 +140,21 @@ _STI_TAGS = ("ShortTermInvestments", "MarketableSecuritiesCurrent",
 # `LongTermDebt` is the TOTAL carrying amount including current maturities; `LongTermDebtNoncurrent`
 # excludes them. Adding the current portion on top of the former double-counts it, so which tag was
 # used has to be known -- see the assembly in fetch_company_facts.
-_LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebt")
-_CURDEBT_TAGS = ("LongTermDebtCurrent", "DebtCurrent")
-_DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",)
+#
+# `LongTermDebtAndCapitalLeaseObligations` is the balance-sheet caption a lease-heavy filer uses,
+# and it is NONCURRENT (its current maturities carry the matching ...Current tag). Leaving it out
+# was not a rounding matter: measured across the rails, NSC and CSX reported no total debt at all
+# -- so no enterprise value and n/m on every EV multiple -- and UNP was built off a `LongTermDebt`
+# balance seven months stale. All three tag their current balance sheet only this way.
+_LTDEBT_TAGS = ("LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligations",
+                "LongTermDebt")
+_CURDEBT_TAGS = ("LongTermDebtCurrent", "LongTermDebtAndCapitalLeaseObligationsCurrent",
+                 "DebtCurrent")
+# Single-line totals: noncurrent AND current in one tag. Verified against the two halves rather
+# than assumed -- CSX reports DebtAndCapitalLeaseObligations 18,864 against 17,162 + 1,702, to
+# the million.
+_DEBT_COMBINED_TAGS = ("DebtLongtermAndShorttermCombinedAmount",
+                       "DebtAndCapitalLeaseObligations")
 # The two claims that sit above the common equity and belong IN enterprise value. Omitting them
 # understates EV, which understates every EV multiple -- and asymmetrically across a peer set,
 # because only some peers have them, so the median is dragged down too.
@@ -309,6 +321,20 @@ def _prior_instant(facts: dict, tags: tuple[str, ...], *, synonyms: bool = True,
         return None, None
     prior = max(candidates, key=lambda p: p["end"])
     return prior.get("val"), _prov(prior, tag, basis="instant")
+
+
+def _pick_at(facts: dict, tags: tuple[str, ...], end: str, unit: str = "USD"):
+    """The first tag in strict order reporting a balance AS AT `end`.
+
+    A balance sheet is struck at one date, so the two halves of a debt total have to come from
+    the same one. Picking each half independently is how AT&T ended up pairing a June noncurrent
+    balance with a December current portion -- a sum of two dates, presented as a balance.
+    """
+    for tag in tags:
+        for p in _concept_points(facts, (tag,), unit):
+            if p.get("end") == end and p.get("val") is not None:
+                return p["val"], _prov(p, tag, basis="instant")
+    return None, None
 
 
 def _flow_prov(annual_point: dict | None, tag: str | None, ltm: tuple[float, str] | None):
@@ -549,16 +575,76 @@ def _ltm(points: list[dict]) -> tuple[float, str] | None:
 
     ordered = sorted(quarters.values(), key=lambda p: p["end"])
     if len(ordered) < 4:
-        return None
+        return _ltm_from_ytd(points)
     window = ordered[-4:]
     for earlier, later in zip(window, window[1:]):
         try:
             gap = (date.fromisoformat(later["end"]) - date.fromisoformat(earlier["end"])).days
         except ValueError:
-            return None
+            return _ltm_from_ytd(points)
         if gap > _QUARTER_GAP_DAYS:
-            return None
+            return _ltm_from_ytd(points)
     return sum(p["val"] for p in window), window[-1]["end"]
+
+
+def _ltm_from_ytd(points: list[dict]) -> tuple[float, str] | None:
+    """The other standard construction: prior fiscal year + this year to date - last year to date.
+
+    Needed because a large minority of filers tag their cash-flow lines ONLY cumulatively. Norfolk
+    Southern is the case that surfaced it: it reports D&A as 3, 6 and 9-month year-to-date figures
+    and never as a discrete quarter, so the quarter-stitching path above found two points where it
+    needs four and gave up -- leaving NSC with no D&A, therefore no EBITDA, therefore n/m EV/EBITDA
+    in a rail peer set where EV/EBITDA is the multiple that matters.
+
+    Where both constructions are available they agree: CSX reports discrete quarters as well, and
+    both routes return 1,654 to 2026-06-30 to the million. So this is a second road to the same
+    place, not a looser approximation, and it stays a FALLBACK so the primary path's behaviour is
+    unchanged.
+    """
+    annuals = sorted(_annual(points), key=lambda p: p["end"])
+    if not annuals:
+        return None
+    fy = annuals[-1]
+    if not (fy.get("start") and fy.get("end")):
+        return None
+    try:
+        next_start = (date.fromisoformat(fy["end"]) + timedelta(days=1)).isoformat()
+        fy_start = date.fromisoformat(fy["start"])
+    except ValueError:
+        return None
+
+    def _span(p):
+        try:
+            return (date.fromisoformat(p["end"]) - date.fromisoformat(p["start"])).days
+        except (ValueError, TypeError, KeyError):
+            return None
+
+    # This year to date: the cumulative point that starts the day the fiscal year did. That start
+    # date is what distinguishes it from a discrete quarter ending on the same day.
+    ytd = [p for p in points
+           if p.get("start") and abs(_months_apart(p["start"], next_start)) == 0
+           and p["start"][8:10] == next_start[8:10] and (_span(p) or 0) > 0
+           and isinstance(p.get("val"), (int, float))]
+    if not ytd:
+        return None
+    cur = max(ytd, key=lambda p: p["end"])
+    cur_span = _span(cur)
+    if cur_span is None or cur_span >= 350:      # a full year is not a year TO DATE
+        return None
+
+    # Last year's same stretch: same fiscal-year start, and the same number of days give or take
+    # a 52/53-week calendar's drift.
+    prior = [p for p in points
+             if p.get("start") == fy["start"] and isinstance(p.get("val"), (int, float))
+             and _span(p) is not None and abs(_span(p) - cur_span) <= 7]
+    if not prior:
+        return None
+    last = max(prior, key=lambda p: p["end"])
+    if _months_apart(last["end"], cur["end"]) not in (11, 12, 13):
+        return None
+    if fy_start.year >= date.fromisoformat(cur["end"]).year:
+        return None
+    return fy["val"] + cur["val"] - last["val"], cur["end"]
 
 
 def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
@@ -590,6 +676,73 @@ def _eps_ttm(points: list[dict]) -> float | None:
         return ltm[0]
     annual = _annual(points)
     return annual[-1].get("val") if annual else None
+
+
+def _assemble_debt(facts: dict):
+    """Total debt as at ONE balance-sheet date, with provenance for every line it came from.
+
+    Three shapes of filing, and the engine has to tell them apart because each is wrong when
+    read as another:
+
+      * a single combined tag (noncurrent AND current in one line);
+      * `LongTermDebt`, which ALREADY includes current maturities;
+      * a noncurrent caption plus a separate current-maturities line, which must be summed.
+
+    Returns (total, source) or (None, None) when the filer tags none of them recently enough --
+    which is the honest answer, and renders as n/m rather than as an enterprise value built on a
+    figure from another decade.
+    """
+    combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
+    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True, synonyms=False)
+    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True, synonyms=False)
+
+    # Two ways to reach total debt, and the fresher one wins. Combined-first was wrong for the
+    # rails: NSC still tags DebtAndCapitalLeaseObligations at its fiscal year end while the two
+    # halves are current to the last 10-Q, so the single-line total was seven months behind a
+    # live share price.
+    built_debt, built_src = None, None
+    if lt_debt is not None:
+        # `LongTermDebt` is the TOTAL including current maturities, so adding the current portion
+        # on top double-counts it -- and because the tag chosen could flip between refreshes, the
+        # debt figure changed definition without the filing changing at all.
+        lt_tag = (lt_debt_src or {}).get("tag")
+        lt_end = (lt_debt_src or {}).get("end")
+        if lt_tag == "LongTermDebt":
+            built_debt = lt_debt
+            built_src = dict(lt_debt_src or {})
+            built_src["note"] = ("LongTermDebt already includes current maturities, so the "
+                                 "current portion is NOT added on top")
+        else:
+            # The current portion AS AT the same date. `cur_debt` was picked independently and
+            # can sit on a different balance sheet; summing the two would be a total as at no
+            # date at all.
+            matched, matched_src = ((cur_debt, cur_src) if lt_end is None
+                                    else _pick_at(facts, _CURDEBT_TAGS, lt_end))
+            built_debt = lt_debt + (matched or 0)
+            # A sum of two filing lines must trace to both. Naming only the long-term half sent an
+            # auditor to a figure smaller than the one in the workbook, with nothing saying why.
+            built_src = dict(lt_debt_src or {})
+            if matched is not None and matched_src:
+                built_src["plus"] = {k: matched_src.get(k)
+                                     for k in ("tag", "form", "fy", "fp", "accn", "end")}
+                built_src["note"] = "long-term debt plus the current portion; both lines listed"
+            elif cur_debt is not None:
+                # There IS a current portion, on another date, and it is deliberately left out
+                # rather than summed across balance sheets. Total debt is understated, and the
+                # note says so instead of the reader discovering it from the filing.
+                built_src["note"] = (
+                    f"noncurrent balance only -- the current portion is tagged as at "
+                    f"{(cur_src or {}).get('end')}, not {lt_end}, and summing two balance-sheet "
+                    f"dates would not be a total as at either")
+
+    candidates = [(v, s) for v, s in ((combined_debt, combined_src), (built_debt, built_src))
+                  if v is not None]
+    if candidates:
+        total_debt, debt_src = max(candidates, key=lambda c: (c[1] or {}).get("end") or "")
+    else:
+        total_debt, debt_src = None, None
+
+    return total_debt, debt_src
 
 
 def fetch_company_facts(ticker: str) -> dict:
@@ -641,9 +794,6 @@ def fetch_company_facts(ticker: str) -> dict:
     # whichever tag the filer happened to update most recently.
     cash_amt, cash_src = _pick(facts, _CASH_TAGS, instant=True, synonyms=False)
     sti, sti_src = _pick(facts, _STI_TAGS, instant=True)
-    combined_debt, combined_src = _pick(facts, _DEBT_COMBINED_TAGS, instant=True)
-    lt_debt, lt_debt_src = _pick(facts, _LTDEBT_TAGS, instant=True, synonyms=False)
-    cur_debt, cur_src = _pick(facts, _CURDEBT_TAGS, instant=True, synonyms=False)
     minority, minority_src = _pick(facts, _MINORITY_TAGS, instant=True, synonyms=False)
     preferred, preferred_src = _pick(facts, _PREFERRED_TAGS, instant=True, synonyms=False)
 
@@ -659,29 +809,7 @@ def fetch_company_facts(ticker: str) -> dict:
     else:
         cash_total, cash_total_src = cash_amt, cash_src
 
-    if combined_debt is not None:
-        total_debt, debt_src = combined_debt, combined_src
-    elif lt_debt is not None:
-        # `LongTermDebt` is the TOTAL including current maturities, so adding the current portion
-        # on top double-counts it -- and because the tag chosen could flip between refreshes, the
-        # debt figure changed definition without the filing changing at all.
-        lt_tag = (lt_debt_src or {}).get("tag")
-        if lt_tag == "LongTermDebt":
-            total_debt = lt_debt
-            debt_src = dict(lt_debt_src or {})
-            debt_src["note"] = ("LongTermDebt already includes current maturities, so the "
-                                "current portion is NOT added on top")
-        else:
-            total_debt = lt_debt + (cur_debt or 0)
-            # A sum of two filing lines must trace to both. Naming only the long-term half sent an
-            # auditor to a figure smaller than the one in the workbook, with nothing saying why.
-            debt_src = dict(lt_debt_src or {})
-            if cur_debt is not None and cur_src:
-                debt_src["plus"] = {k: cur_src.get(k)
-                                    for k in ("tag", "form", "fy", "fp", "accn")}
-                debt_src["note"] = "long-term debt plus the current portion; both lines listed"
-    else:
-        total_debt, debt_src = None, None
+    total_debt, debt_src = _assemble_debt(facts)
 
     interest, interest_src = _pick(facts, _INTEREST_TAGS, instant=False)
 

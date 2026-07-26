@@ -64,6 +64,76 @@ def col(idx: int) -> str:
     return get_column_letter(idx)
 
 
+class Cases:
+    """Base / upside / downside columns beside an assumption block.
+
+    One cell and a `CHOOSE`, and that is enough because of the invariant the engine already
+    keeps: nothing downstream holds a number, every formula reaches its driver through the
+    assumption CELL. Make that cell a choice and the bridge, the sweep, the returns and the
+    sensitivity grid all recompute on the toggle without knowing cases exist.
+
+    A separate object rather than a method on `Sheet` because several templates lay out their
+    own assumption block. If the machinery lived inside `Sheet`, those templates would accept a
+    validated scenario spec and then quietly ship a file with no cases in it -- the same class of
+    failure as a wrong figure, since the reader cannot tell.
+
+    The case values sit in their own columns as ordinary editable inputs, so a reader sees all
+    three side by side and can change any of them, rather than a base case with hidden
+    alternatives. A case that does not vary a driver repeats the base value: each column has to
+    be a complete set of inputs on its own.
+    """
+
+    def __init__(self, ws, scenarios: dict | None, first_col: int = FIRST_DATA_COL):
+        self.ws = ws
+        self.first_col = first_col
+        self.overrides = {k: v for k, v in (scenarios or {}).items() if isinstance(v, dict)}
+        self.names = ["Base"] + list(self.overrides)
+        self.selector: str | None = None
+
+    @property
+    def on(self) -> bool:
+        return len(self.names) > 1
+
+    def header(self, row: int) -> None:
+        """Case names across the top of the block. Call on the same row as its heading."""
+        if not self.on:
+            return
+        active = self.ws.cell(row, self.first_col, "Active")
+        active.font, active.fill = HEAD_FONT, HEAD_FILL
+        for i, name in enumerate(self.names):
+            cell = self.ws.cell(row, self.first_col + 1 + i, name.title())
+            cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+            cell.alignment = Alignment(horizontal="right")
+
+    def selector_row(self, row: int) -> None:
+        """The one cell a reader changes. Its index is a selector, not financial data -- the
+        single literal in the block that nobody supplied, and it is labelled as what it is."""
+        if not self.on:
+            return
+        legend = " ".join(f"{i + 1}={n.title()}" for i, n in enumerate(self.names))
+        self.ws.cell(row, LABEL_COL, f"CASE ({legend})").font = TOTAL_FONT
+        self.selector = f"${col(self.first_col)}${row}"
+        cell = self.ws.cell(row, self.first_col, 1)
+        cell.number_format, cell.fill, cell.font = "0", ASSUM_FILL, TOTAL_FONT
+
+    def put(self, row: int, key: str, value, fmt: str):
+        """The active cell for one assumption, plus its case columns if any case varies it."""
+        if not (self.on and any(key in o for o in self.overrides.values())):
+            cell = self.ws.cell(row, self.first_col, value)
+            cell.number_format, cell.fill = fmt, ASSUM_FILL
+            return cell
+        refs = []
+        for i, name in enumerate(self.names):
+            c = self.first_col + 1 + i
+            v = value if i == 0 else self.overrides[name].get(key, value)
+            alt = self.ws.cell(row, c, v)
+            alt.number_format, alt.fill = fmt, ASSUM_FILL
+            refs.append(f"{col(c)}{row}")
+        cell = self.ws.cell(row, self.first_col, f"=CHOOSE({self.selector},{','.join(refs)})")
+        cell.number_format = fmt
+        return cell
+
+
 class Sheet:
     """A worksheet under construction: tracks where each named row landed."""
 
@@ -76,6 +146,8 @@ class Sheet:
         self.assumption_rows: dict[str, int] = {}
         # section key -> +1 / -1, filled by write_statement from the supplied data.
         self.orientations: dict[str, int] = {}
+        # Set by assumptions_block when the spec carries scenarios.
+        self.case_cell: str | None = None
         self.cursor = 1
 
     # --- geometry -------------------------------------------------------------------
@@ -119,20 +191,36 @@ class Sheet:
         cell.alignment = Alignment(wrap_text=False)
         self.cursor += 2
 
-    def assumptions_block(self, model: schema.ModelType, values: dict) -> None:
+    def assumptions_block(self, model: schema.ModelType, values: dict,
+                          scenarios: dict | None = None) -> None:
+        """The input block, optionally as a set of cases the reader can switch between.
+
+        Scenarios cost almost nothing here and change the whole model, because every downstream
+        formula already references the assumption CELL through `Sheet.assumption`. Make that cell
+        a `CHOOSE` over the cases and the entire workbook -- every subtotal, the sweep, the
+        returns, the sensitivity grid -- recomputes on one toggle. Nothing else has to know.
+
+        See `Cases` for how the switching works and why it lives outside this class.
+        """
+        cases = Cases(self.ws, scenarios)
         head = self.ws.cell(self.cursor, LABEL_COL, "ASSUMPTIONS")
         head.font = HEAD_FONT
         head.fill = HEAD_FILL
         self.ws.cell(self.cursor, FIRST_DATA_COL).fill = HEAD_FILL
+        cases.header(self.cursor)
         self.cursor += 1
+
+        if cases.on:
+            cases.selector_row(self.cursor)
+            self.case_cell = cases.selector
+            self.cursor += 1
+
         for a in model.assumptions:
             val = values.get(a.key)
             if val is None:
                 continue
             self.ws.cell(self.cursor, LABEL_COL, a.label)
-            cell = self.ws.cell(self.cursor, FIRST_DATA_COL, val)
-            cell.number_format = FMT.get(a.fmt, MONEY)
-            cell.fill = ASSUM_FILL
+            cases.put(self.cursor, a.key, val, FMT.get(a.fmt, MONEY))
             self.assumption_rows[a.key] = self.cursor
             self.cursor += 1
         self.cursor += 1

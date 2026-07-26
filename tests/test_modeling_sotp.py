@@ -34,13 +34,18 @@ SEGMENTS = [
 ASSUMPTIONS = {"net_debt": 4500.0, "shares_outstanding": 210.0, "conglomerate_discount": 0.10}
 
 TOTAL_EV = 1200 * 11 + 400 * 14 + (-80) * 8          # 18,160
-AFTER_DISCOUNT = TOTAL_EV * (1 - 0.10)               # 16,344
-EQUITY = AFTER_DISCOUNT - 4500.0                     # 11,844
-PER_SHARE = EQUITY / 210.0                           # 56.40
 
-L_TOTAL = "Total enterprise value"
-L_AFTER = "Enterprise value after discount"
-L_EQUITY = "Less: net debt -> equity value"
+# A holdco or conglomerate discount is a discount to NET ASSET VALUE, not to enterprise value.
+# Taking it off EV first and then deducting the full net debt is materially more aggressive:
+# on these figures that gave 11,844 against the conventional 12,294 -- always understating
+# equity, and never labelled as a choice.
+NAV = TOTAL_EV - 4500.0                              # 13,660
+EQUITY = NAV * (1 - 0.10)                            # 12,294
+PER_SHARE = EQUITY / 210.0                           # 58.54
+
+L_TOTAL = "Total segment value"
+L_NAV = "Net asset value before any discount"
+L_EQUITY = "Equity value after discount"
 L_PS = "Implied value per share"
 
 
@@ -85,7 +90,7 @@ def test_the_total_is_the_sum_of_the_parts():
 def test_the_bridge_runs_discount_then_debt_then_shares():
     _ws, data, _s = build()
     ev = evaluator(data)
-    assert ev.at(L_AFTER) == pytest.approx(AFTER_DISCOUNT)
+    assert ev.at(L_NAV) == pytest.approx(NAV)
     assert ev.at(L_EQUITY) == pytest.approx(EQUITY)
     assert ev.at(L_PS) == pytest.approx(PER_SHARE)
 
@@ -96,7 +101,7 @@ def test_every_derived_cell_is_a_formula():
         for column in ("E", "F"):
             v = ws[f"{column}{row}"].value
             assert isinstance(v, str) and v.startswith("="), f"{column}{row} = {v!r}"
-    for label in (L_AFTER, L_EQUITY, L_PS):
+    for label in (L_NAV, L_EQUITY, L_PS):
         r = next(c.row for c in ws["A"] if c.value == label)
         assert str(ws.cell(r, 2).value).startswith("=")
 
@@ -160,8 +165,8 @@ def test_no_discount_means_no_discount_line_and_the_total_flows_straight_through
     data, _summary = modeling.build(s)
     ws = openpyxl.load_workbook(io.BytesIO(data)).active
     ev = evaluator(data)
-    assert L_AFTER not in labels(ws)
-    assert ev.at(L_EQUITY) == pytest.approx(TOTAL_EV - 4500.0)
+    assert L_EQUITY not in labels(ws), "no discount line and no discounted total"
+    assert ev.at(L_NAV) == pytest.approx(TOTAL_EV - 4500.0)
 
 
 def test_the_discount_actually_reduces_the_value():
@@ -170,13 +175,22 @@ def test_the_discount_actually_reduces_the_value():
     assert evaluator(discounted).at(L_PS) < evaluator(plain).at(L_PS)
 
 
-def test_without_shares_there_is_no_per_share_line():
+def test_a_missing_share_count_is_refused_rather_than_silently_truncating():
+    """`_validate_sotp` returned before the generic required-assumption loop, so a spec without
+    shares built a workbook that simply STOPPED at the segment total -- no equity value, no
+    per-share figure, and nothing anywhere saying so."""
     s = spec()
     del s["assumptions"]["shares_outstanding"]
-    data, _summary = modeling.build(s)
-    ws = openpyxl.load_workbook(io.BytesIO(data)).active
-    assert L_PS not in labels(ws)
-    assert L_EQUITY in labels(ws)
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build(s)
+    assert any("shares_outstanding" in p for p in exc.value.problems)
+
+
+def test_a_missing_net_debt_is_refused_too():
+    s = spec()
+    del s["assumptions"]["net_debt"]
+    with pytest.raises(modeling.SpecIncomplete):
+        modeling.build(s)
 
 
 def test_segments_may_use_different_metrics():
@@ -206,8 +220,11 @@ def test_a_segment_without_a_source_is_refused():
 def test_the_source_is_printed_next_to_the_segment():
     ws, _d, _s = build()
     head = next(c.row for c in ws["A"] if c.value == "Segment")
-    assert ws.cell(head, 7).value == "Source"
-    assert [ws.cell(r, 7).value for r in seg_rows(ws)] == [s["source"] for s in SEGMENTS]
+    # Column 7 now carries the per-segment basis (enterprise vs equity), source moved to 8.
+    assert ws.cell(head, 7).value == "Basis"
+    assert ws.cell(head, 8).value == "Source"
+    assert [ws.cell(r, 8).value for r in seg_rows(ws)] == [s["source"] for s in SEGMENTS]
+    assert {ws.cell(r, 7).value for r in seg_rows(ws)} == {"enterprise"}
 
 
 def test_the_sheet_says_the_segment_figures_are_supplied():
@@ -248,3 +265,71 @@ def test_no_segments_at_all_asks_for_them():
     with pytest.raises(modeling.SpecIncomplete) as exc:
         modeling.build(spec(segments=[]))
     assert any("segments" in p for p in exc.value.problems)
+
+
+# --- an equity-metric segment must not be charged net debt twice ------------------------------
+
+MIXED = [
+    {"name": "Industrial", "metric": "EBITDA", "value": 100.0, "multiple": 10.0,
+     "source": "10-K"},
+    # A captive finance arm on a P/E. Its multiple already yields EQUITY value, so the group's
+    # net debt must not come off it again -- and finance arms are the most levered piece of a
+    # conglomerate, so the double-charge is not small.
+    {"name": "Finance arm", "metric": "Net income", "value": 20.0, "multiple": 8.0,
+     "source": "10-K"},
+]
+
+
+def mixed_sheet(**over):
+    a = {"net_debt": 200.0, "shares_outstanding": 100.0}
+    a.update(over)
+    data, _ = modeling.build({"model_type": "sotp", "company": "C", "units": "USD m",
+                              "segments": [dict(x) for x in MIXED], "assumptions": a})
+    return evaluator(data)
+
+
+def test_the_basis_is_read_off_the_metric():
+    ws = openpyxl.load_workbook(io.BytesIO(modeling.build({
+        "model_type": "sotp", "company": "C", "units": "USD m",
+        "segments": [dict(x) for x in MIXED],
+        "assumptions": {"net_debt": 200.0, "shares_outstanding": 100.0}})[0])).active
+    head = next(c.row for c in ws["A"] if c.value == "Segment")
+    assert [ws.cell(head + 1 + i, 7).value for i in range(2)] == ["enterprise", "equity"]
+
+
+def test_an_explicit_basis_overrides_the_metric_keyword():
+    """No keyword list covers every way a desk labels a captive finance arm."""
+    segs = [dict(MIXED[0]), dict(MIXED[1], metric="Segment profit", basis="equity")]
+    ws = openpyxl.load_workbook(io.BytesIO(modeling.build({
+        "model_type": "sotp", "company": "C", "units": "USD m", "segments": segs,
+        "assumptions": {"net_debt": 200.0, "shares_outstanding": 100.0}})[0])).active
+    head = next(c.row for c in ws["A"] if c.value == "Segment")
+    assert ws.cell(head + 2, 7).value == "equity"
+
+
+def test_net_debt_comes_off_the_enterprise_segments_only():
+    ev = mixed_sheet()
+    assert ev.at("Segments valued on an enterprise metric") == pytest.approx(1000.0)
+    assert ev.at("Segments valued on an equity metric (net debt already inside)") == \
+        pytest.approx(160.0)
+    # 1000 - 200 + 160, NOT (1000 + 160) - 200 charged against the finance arm as well.
+    assert ev.at("Net asset value before any discount") == pytest.approx(960.0)
+
+
+def test_the_discount_applies_to_nav_not_to_enterprise_value():
+    """A holdco discount is a discount to net asset value. Taking it off EV first and then
+    deducting the full net debt is materially more aggressive and was never labelled a choice."""
+    ev = mixed_sheet(conglomerate_discount=0.10)
+    assert ev.at("Equity value after discount") == pytest.approx(960.0 * 0.9)
+
+
+@pytest.mark.parametrize("bad", [25, 1.0, -0.1])
+def test_a_discount_outside_zero_to_one_is_refused(bad):
+    """It is a fraction. `conglomerate_discount: 25` meaning 25% built cleanly and produced an
+    equity value of roughly minus twenty-four times enterprise value."""
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build({"model_type": "sotp", "company": "C", "units": "USD m",
+                        "segments": [dict(x) for x in MIXED],
+                        "assumptions": {"net_debt": 200.0, "shares_outstanding": 100.0,
+                                        "conglomerate_discount": bad}})
+    assert any("between 0 and 1" in p for p in exc.value.problems)
