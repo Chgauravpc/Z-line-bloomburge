@@ -405,6 +405,51 @@ def test_tool_descriptions_do_not_contradict_their_implementations():
     assert "for use as comps model inputs" not in financials
 
 
+# What each tool's description MUST say and MUST NOT say, as lowercase substrings.
+#
+# The pins above cover the three that had already drifted. This covers the roster, and it exists
+# because of how the drift got in: nothing forced a NEW tool's description to be checked at all.
+# `get_segment_candidates` was added to a router with a guard on it and slipped past that guard
+# entirely, which is the same unguarded-roster problem one level up.
+#
+# Deliberately not a docstring comparison and not a keyword heuristic. This router writes
+# descriptions for the model and docstrings for engineers, and two implementations have no
+# docstring at all, so equality would wreck both; and a "does the description repeat a guardrail"
+# rule flags tools whose description is perfectly accurate. Making the CHECKS roster-complete is
+# the honest version: adding a tool means stating what its prompt text has to claim.
+_DESCRIPTION_PINS = {
+    # "never a complete statement" is the honest bit: the tool is a seed, and a model told
+    # otherwise backs operating expenses out of the totals it was given.
+    "get_sec_financials":     (["as-filed", "never a complete statement"], []),
+    "get_uploaded_inputs":    (["attached"], []),
+    "get_peer_candidates":    (["industry"], ["same gics sector, ranked by market-cap"]),
+    "get_segment_candidates": (["suggestion", "confirm", "source"], ["sourced segments"]),
+    "get_comps_financials":   (["read-only"], ["for use as comps model inputs"]),
+    "get_cost_of_capital":    (["read-only"], []),
+    "build_model":            (["model_type"], ["build a dcf valuation workbook"]),
+    "build_comps":            (["only the target"], []),
+    "build_ratios":           (["ticker"], []),
+}
+
+
+def test_every_tool_in_the_roster_has_its_description_pinned():
+    """A tool added without a pin is a description nobody checks -- which is how this started."""
+    advertised = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert advertised == set(_DESCRIPTION_PINS), (
+        "state what the new tool's description must and must not say: "
+        f"{sorted(advertised ^ set(_DESCRIPTION_PINS))}")
+
+
+@pytest.mark.parametrize("name", sorted(_DESCRIPTION_PINS))
+def test_a_tool_description_claims_what_it_should_and_nothing_it_should_not(name):
+    desc = _desc(name).lower()
+    must, must_not = _DESCRIPTION_PINS[name]
+    for phrase in must:
+        assert phrase in desc, f"{name}: description no longer says {phrase!r}"
+    for phrase in must_not:
+        assert phrase not in desc, f"{name}: description has drifted back to {phrase!r}"
+
+
 def test_comps_tools_are_scoped_and_numberless():
     names = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
     assert {"get_peer_candidates", "get_comps_financials", "build_comps"} <= names

@@ -488,4 +488,4 @@ Do not reopen these without new information — each has a written argument behi
 | C item 3 — three contradictory tool descriptions | ✅ Done | All three rewritten; `TOOL_IMPLS` added so the roster is checkable past `_tools`' lambdas, with pins that fail on each old text |
 | Sub-plan A — debt link into `three_statement` | ✅ Done | Four-sheet workbook, three links by role, debt tie-out reads 0, no cycle. `cash_available` required and pre-interest (option 1) |
 | Sub-plan B — capex / depreciation schedule | ✅ Done | PP&E rolls forward, method switchable from a cell via CHOOSE over both arms, `ppe`/`capex` roles, audit exercises the block |
-| Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it |
+| Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it. Roster pins now cover every tool, so a new one cannot skip the guard |
