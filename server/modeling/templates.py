@@ -16,7 +16,7 @@ from server.modeling.builder import (
 )
 from server.modeling.builder import (
     ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
-    TOTAL_FONT,
+    TOTAL_FONT, prepared_line,
 )
 
 # Two wordings, because the one-size version was wrong on half the models. A point-in-time sheet
@@ -67,6 +67,9 @@ def _units_row(ws, col_idx: int, spec: dict, known: str | None = None) -> None:
     """
     units = known or str(spec.get("units") or "").strip()
     ws.cell(2, col_idx, f"Units: {units}" if units else UNITS_UNSTATED).font = SUB_FONT
+    # An undated model is not a document anyone can file. The hand-built headers skipped
+    # Sheet.title, so they skipped this too.
+    ws.cell(3, col_idx, prepared_line()).font = SUB_FONT
 
 
 def _footer(sheet: Sheet) -> None:
@@ -496,10 +499,8 @@ def build_comps(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{model.title} -- {tgt_ticker}").font = TITLE_FONT
-    _units_row(ws, LABEL_COL, spec, known="USD millions")
-    if units:
-        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+    _units_row(ws, LABEL_COL, spec, known=units or "USD millions")
+    ws.cell(4, LABEL_COL, model.note).font = SUB_FONT
 
     head_row = 5
     for i, h in enumerate(_COMPS_HEADERS, start=1):
@@ -671,13 +672,20 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
 
 def _comps_sources_sheet(wb: Workbook, companies: list) -> None:
     ws = wb.create_sheet("Sources")
+    # This sheet carries figures in its Value column, so it needs the same header block as any
+    # other: what the numbers are denominated in, and when they were read. A provenance appendix
+    # that cannot say as-of when it was pulled is not much of a citation.
+    ws.cell(1, 1, "Sources -- every driver, and where it came from").font = TITLE_FONT
+    ws.cell(2, 1, "Units: USD millions, except price (USD) and shares (millions)").font = SUB_FONT
+    ws.cell(3, 1, prepared_line()).font = SUB_FONT
     headers = ["Company", "Driver", "Value", "Source / XBRL tag", "Form",
                "Fiscal period", "Accession", "EDGAR"]
+    head_row = 5
     for i, h in enumerate(headers, start=1):
-        cell = ws.cell(1, i, h)
+        cell = ws.cell(head_row, i, h)
         cell.font = HEAD_FONT
         cell.fill = HEAD_FILL
-    r = 2
+    r = head_row + 1
     for c in companies:
         tkr = str(c.get("ticker") or "").upper()
         src = c.get("sources") or {}
@@ -991,10 +999,8 @@ def build_ratios(model: schema.ModelType, spec: dict) -> Workbook:
     units = spec.get("units") or ""
 
     ws.cell(1, LABEL_COL, f"{company} -- {model.title}").font = TITLE_FONT
-    _units_row(ws, LABEL_COL, spec, known="USD millions")
-    if units:
-        ws.cell(2, LABEL_COL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, LABEL_COL, model.note).font = SUB_FONT
+    _units_row(ws, LABEL_COL, spec, known=units or "USD millions")
+    ws.cell(4, LABEL_COL, model.note).font = SUB_FONT
 
     head = 5
     ws.cell(head, LABEL_COL, "").fill = HEAD_FILL
@@ -1266,7 +1272,7 @@ def build_precedents(model: schema.ModelType, spec: dict) -> Workbook:
     _units_row(ws, _PT_ACQ, spec)
     if units:
         ws.cell(2, _PT_ACQ, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _PT_ACQ, model.note).font = SUB_FONT
+    ws.cell(4, _PT_ACQ, model.note).font = SUB_FONT
 
     head = 5
     for i, h in enumerate(_PT_HEADERS, start=1):
@@ -1533,8 +1539,9 @@ def build_merger(model: schema.ModelType, spec: dict) -> Workbook:
     sheet.cursor += 1
     # Solve pro-forma EPS = standalone EPS for the synergies. Rearranged so every term on the right
     # is a cell already on the sheet: required pre-tax income, less what the deal already produces.
-    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality "
-                       "(standalone EPS x pro-forma shares / (1 - tax rate))",
+    # The label names the row; the cell beside it shows the arithmetic. Spelling the formula out
+    # in the label too made it 93 characters, which no sensible column width accommodates.
+    r_req = _kv(sheet, "Pre-tax income needed for EPS neutrality",
                 f"={b}{r_sa_eps}*{b}{r_pfsh}/(1-{a('tax_rate')})")
     _kv(sheet, "Synergies required to break even", f"={b}{r_req}-{b}{r_pfpre}+{a('synergies')}"
         if _is_num((spec.get('assumptions') or {}).get('synergies'))
@@ -1622,7 +1629,7 @@ def build_sotp(model: schema.ModelType, spec: dict) -> Workbook:
     _units_row(ws, _SOTP_NAME, spec)
     if units:
         ws.cell(2, _SOTP_NAME, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _SOTP_NAME, model.note).font = SUB_FONT
+    ws.cell(4, _SOTP_NAME, model.note).font = SUB_FONT
 
     # The assumptions sit above the table so the per-share bridge can reference them absolutely.
     sheet_rows = {}
@@ -1868,7 +1875,7 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
     _units_row(ws, _VAR_LABEL, spec)
     if units:
         ws.cell(2, _VAR_LABEL, f"Units: {units}").font = SUB_FONT
-    ws.cell(3, _VAR_LABEL, model.note).font = SUB_FONT
+    ws.cell(4, _VAR_LABEL, model.note).font = SUB_FONT
 
     head = 5
     for i, h in enumerate(["Line item", "Actual", "Budget", "Variance", "Variance %",

@@ -96,3 +96,91 @@ def test_no_text_returning_cell_carries_a_number_format(key):
                     assert cell.number_format in ("General", "@"), (
                         f"{key} {ws.title}!{cell.coordinate} returns a word but is formatted "
                         f"{cell.number_format!r}")
+
+
+# --- it has to read like a deliverable, not just compute like one ---------------------------
+#
+# 782 tests proved the arithmetic while the files themselves were undated, unlabelled, printed
+# across ragged pages and scrolled their own column headings off the top. A reader fighting the
+# file is not checking the arithmetic, so these are load-bearing too.
+
+ALL = sorted(SPECS)
+
+
+def built(key, **over):
+    spec = dict(SPECS[key], model_type=key)
+    spec.setdefault("company", "Presentation Co")
+    spec.setdefault("units", "USD millions")
+    spec.update(over)
+    return load_workbook(io.BytesIO(modeling.build(spec)[0]))
+
+
+def header_text(ws, rows=8):
+    return " ".join(str(c.value) for row in ws.iter_rows(max_row=rows) for c in row
+                    if isinstance(c.value, str))
+
+
+@pytest.mark.parametrize("key", ALL)
+def test_every_sheet_says_when_it_was_prepared(key):
+    """An undated model is not a document anyone can file."""
+    for ws in built(key):
+        assert "Prepared " in header_text(ws), f"{key}/{ws.title} carries no date"
+
+
+@pytest.mark.parametrize("key", ALL)
+def test_every_sheet_that_carries_figures_states_its_units(key):
+    for ws in built(key):
+        assert "Units:" in header_text(ws), f"{key}/{ws.title} never says what the numbers are"
+
+
+def test_the_date_is_the_build_time_not_a_claim_about_the_figures():
+    """PREPARED, not 'as at'. The as-of date of the figures belongs to whoever supplied them,
+    and conflating the two would be a quiet assertion about data we did not date."""
+    from server.modeling.builder import prepared_line
+    line = prepared_line()
+    assert line.startswith("Prepared ") and line.endswith(" UTC")
+    assert "as at" not in line.lower() and "as of" not in line.lower()
+
+
+@pytest.mark.parametrize("key", ALL)
+def test_the_column_headings_stay_on_screen_when_you_scroll(key):
+    """Freezing 'B1' kept the labels but let the period headings scroll away, so on a ninety-row
+    LBO a reader ended up counting columns to work out which year they were looking at."""
+    for ws in built(key):
+        frozen = ws.freeze_panes
+        assert frozen, f"{key}/{ws.title} has no frozen panes"
+        row = int("".join(ch for ch in frozen if ch.isdigit()))
+        assert row >= 1
+        if ws.max_row > 20:
+            assert row > 1, f"{key}/{ws.title} is {ws.max_row} rows and freezes no heading row"
+
+
+@pytest.mark.parametrize("key", ALL)
+def test_every_sheet_prints_without_being_reformatted(key):
+    """These files get printed and passed around. Four ragged pages is a model someone has to
+    fight before they can read it."""
+    for ws in built(key):
+        assert ws.page_setup.orientation == "landscape"
+        assert ws.page_setup.fitToWidth == 1
+        assert ws.sheet_properties.pageSetUpPr.fitToPage is True
+        assert ws.print_title_cols == "$A:$A", (
+            f"{key}/{ws.title} loses its labels on page two")
+
+
+@pytest.mark.parametrize("key", ALL)
+def test_the_label_column_is_wide_enough_for_its_labels(key):
+    """A truncated row label is the first thing a reader notices and the last thing they forgive.
+
+    Only labels with a VALUE beside them can actually truncate. A section heading or a footer
+    note sits above empty cells and overflows across them, which is ordinary Excel and reads
+    fine -- demanding a column wide enough for the disclaimer would make every sheet unusable."""
+    for ws in built(key):
+        width = ws.column_dimensions["A"].width or 0
+        for cell in ws["A"]:
+            if not isinstance(cell.value, str):
+                continue
+            if ws.cell(cell.row, 2).value is None:
+                continue
+            assert len(cell.value) <= width, (
+                f"{key}/{ws.title} A{cell.row} is {len(cell.value)} chars in a "
+                f"{width}-wide column, with a value beside it: {cell.value!r}")
