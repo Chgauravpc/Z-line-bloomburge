@@ -74,6 +74,19 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
                  "no combined balance sheet, so nothing proves the funding and the "
                  "allocation describe the same transaction")
 
+    if model.key == "three_statement" and (spec.get("forecast_periods") or []):
+        if not schema.balance_sheet_forecastable(spec):
+            undriven = schema.undriven_balance_sheet_rows(spec)
+            shown = ", ".join(f"'{r}'" for r in undriven[:4])
+            more = f" and {len(undriven) - 4} more" if len(undriven) > 4 else ""
+            miss("forecast columns on the balance sheet",
+                 f"a driver for every balance-sheet row -- {shown}{more} "
+                 f"{'have' if len(undriven) != 1 else 'has'} none. Only role='cash' and "
+                 f"role='retained_earnings' project today",
+                 "the balance sheet is presented for the historical periods only. A partial "
+                 "projection would total the driven rows and zero the rest, so the "
+                 "assets = liabilities + equity check would read a large non-zero")
+
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []
         rows += (spec.get("sections") or {}).get("cost_of_revenue") or []

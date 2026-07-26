@@ -479,12 +479,12 @@ Do not reopen these without new information — each has a written argument behi
 
 | Item | State | Notes |
 | --- | --- | --- |
-| Issue #37 — Modeling Agent v2 | ✅ Delivered | 15 types, all reachable, 995 tests green |
-| P0-a land `feat/statements-reachable-and-ebitda` | ⬜ Open | 7 commits ahead of `main` |
-| P0-b interest decision written into `MODELING.md` | ⬜ Open | Recommendation in §5.2 |
-| P0-c interest-vs-tranches conflict rule | ⬜ Open | Recommend refusing the spec |
-| P0-e three-statement forecast column | ⬜ Open | **Live defect** — balance check reads −625 on the worked example. Hard gate on A |
+| Issue #37 — Modeling Agent v2 | ✅ Delivered | 15 types, all reachable |
+| P0-a land `feat/statements-reachable-and-ebitda` | ⬜ Open | 7 commits ahead of `main`. Needs a human: it is a merge to `main` |
+| P0-b interest decision written into `MODELING.md` | ✅ Done | `MODELING.md` §3b — the chain drawn edge by edge, plus the two cycle traps and the pre-interest trap |
+| P0-c interest-vs-tranches conflict rule | ⬜ Open | Recommend refusing the spec. Do it with A |
+| P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. 1005 tests |
 | C item 3 — three contradictory tool descriptions | ⬜ Open | Live prompt bug; independent of everything else |
-| Sub-plan A — debt link into `three_statement` | ⬜ Open | Keystone |
+| Sub-plan A — debt link into `three_statement` | ⬜ Open | Keystone. P0-b and P0-e are done, so it is unblocked apart from P0-a |
 | Sub-plan B — capex / depreciation schedule | ⬜ Open | After A |
 | Sub-plan C — sourced segment suggestions | ⬜ Open | Independent; good for a parallel session |

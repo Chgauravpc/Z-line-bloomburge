@@ -183,12 +183,20 @@ def _sum_formula(sheet: Sheet, terms, c: int, multiplier: str | None) -> str | N
 
 
 def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
-                    linker=None) -> None:
+                    linker=None, totals_through: int | None = None) -> None:
     """Lay out one statement: caller rows, subtotals, relationships.
 
     `linker(sheet, role, c)` may return a formula string for a forecast cell whose value
     comes from another sheet (three-statement mode). It is only ever consulted for forecast
     columns, so supplied actuals are never overwritten.
+
+    `totals_through` is the last column that gets a subtotal or a derived row. Rows still
+    project past it; only the arithmetic OVER them stops. That distinction exists because a
+    subtotal is a claim about every row in its range: where some of those rows have no
+    forecast driver, `SUM` reads the blanks as zero and reports a total that is simply wrong,
+    rather than one that is missing. A missing total a reader can see; a wrong one they
+    cannot. Default None means every column, which is what every caller but the
+    three-statement balance sheet wants.
     """
     sections = spec.get("sections") or {}
     forecast = (sheet.forecast if model.supports_forecast and model.forecast_sections
@@ -259,13 +267,15 @@ def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
                 for c in sheet.data_cols():
                     if not forecast and c >= sheet.first_forecast_col:
                         continue
+                    if totals_through is not None and c > totals_through:
+                        continue
                     cell = sheet.ws.cell(r, c, f"=SUM({col(c)}{top}:{col(c)}{bot})")
                     cell.number_format = MONEY
                     cell.font = TOTAL_FONT
                     cell.border = TOP_BORDER
         elif kind == "derived":
             _, d, r = entry
-            _write_derived(sheet, d, r, forecast)
+            _write_derived(sheet, d, r, forecast, totals_through)
 
     sheet.cursor = row_at + 1
 
@@ -294,7 +304,8 @@ def _write_item(sheet: Sheet, sec: schema.Section, item: dict, r: int,
         cell.number_format = MONEY
 
 
-def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str]) -> None:
+def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str],
+                   totals_through: int | None = None) -> None:
     label = sheet.ws.cell(r, LABEL_COL, d.label)
     if d.check:
         label.font = CHECK_FONT
@@ -302,6 +313,8 @@ def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str])
         label.font = TOTAL_FONT
     for c in sheet.data_cols():
         if not forecast and c >= sheet.first_forecast_col:
+            continue
+        if totals_through is not None and c > totals_through:
             continue
         if d.kind == "opening":
             if c == FIRST_DATA_COL:

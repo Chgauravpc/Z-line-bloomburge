@@ -241,6 +241,44 @@ DCF = ModelType(
 WACC_COMPONENTS = ("risk_free_rate", "equity_risk_premium", "beta", "cost_of_debt",
                    "market_equity", "market_debt")
 
+# Balance-sheet roles the three-statement linker can actually project a forecast column from.
+# `da` is deliberately absent: it identifies a P&L line, not a balance. Extend this as drivers
+# arrive -- `debt` joins it when the debt schedule is wired in, `ppe` when the capex schedule is.
+FORECAST_DRIVEN_BS_ROLES = ("cash", "retained_earnings")
+
+
+def balance_sheet_forecastable(spec: dict) -> bool:
+    """Whether every balance-sheet row has a driver, so a forecast column can balance.
+
+    A balance sheet forecasts here only through linked rows. A row with no driver gets no
+    forecast value, its section subtotal sums to zero, and the `assets - liabilities - equity`
+    check -- the one thing this model type exists to prove -- reads a large non-zero. That is
+    what shipped: cash and retained earnings projected, every other row did not, and a
+    one-forecast-period model showed assets 0, liabilities 0, equity 625 and a check of -625.
+
+    So the column is projected only when it can be honest, and `omitted_blocks` reports the
+    omission rather than leaving the reader to notice the missing columns. Partial projection
+    is the one option not on the table: it is a balance sheet that does not balance, which is
+    worse than one that stops at the periods it was given.
+    """
+    if not (spec.get("forecast_periods") or []):
+        return False
+    sections = spec.get("sections") or {}
+    rows = [r for key in ("assets", "liabilities", "equity") for r in (sections.get(key) or [])]
+    if not rows:
+        return False
+    return all(isinstance(r, dict) and r.get("role") in FORECAST_DRIVEN_BS_ROLES for r in rows)
+
+
+def undriven_balance_sheet_rows(spec: dict) -> list[str]:
+    """The balance-sheet rows blocking a forecast column, by the caller's own label."""
+    sections = spec.get("sections") or {}
+    return [str(r.get("label") or "?")
+            for key in ("assets", "liabilities", "equity")
+            for r in (sections.get(key) or [])
+            if isinstance(r, dict) and r.get("role") not in FORECAST_DRIVEN_BS_ROLES]
+
+
 THREE_STATEMENT = ModelType(
     key="three_statement",
     title="Three-Statement Model",
