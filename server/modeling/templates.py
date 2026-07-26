@@ -1073,7 +1073,8 @@ def build_debt_schedule(model: schema.ModelType, spec: dict) -> Workbook:
 
 
 def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
-                      opening_refs: list[str] | None = None) -> dict:
+                      opening_refs: list[str] | None = None,
+                      cash_sheet: str | None = None) -> dict:
     """The tranche schedule and sweep waterfall, shared by the standalone schedule and the LBO.
 
     Returns the rows a caller may need to reference: `interest`, `mandatory`, `pool`, `swept`,
@@ -1081,7 +1082,22 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
 
     Factored out rather than copied because the two caps below are the whole correctness of a
     sweep, and a second copy is a second place for them to drift apart.
+
+    `cash_row` is the row supplying cash available for debt service, and `cash_sheet` names the
+    sheet it lives on when that is not this one. Both existing callers keep it on their own
+    sheet and pass nothing; the three-statement composite puts the schedule on a sheet of its
+    own and reads the cash flow's, which is the only reason the qualifier exists. Column letters
+    are shared across the composite -- every sheet lays the same period out in the same column --
+    so only the sheet name has to change, not the geometry.
+
+    **Whatever is passed must be stated PRE-interest.** The pool below deducts interest itself;
+    a post-interest figure charges it twice and understates every repayment. The LBO's `cfads`
+    is built precisely that way (EBITDA + tax + capex + NWC, with its own interest row left out).
     """
+    # A reference to the cash row in column `c`, qualified when it lives on another sheet.
+    def cash_at(cl: str) -> str:
+        return f"'{cash_sheet}'!{cl}{cash_row}" if cash_sheet else f"{cl}{cash_row}"
+
     tranches = sorted(spec.get("tranches") or [],
                       key=lambda t: (t.get("priority") if isinstance(t.get("priority"), int)
                                      else 99))
@@ -1243,7 +1259,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # only cells already written -- so a facility that draws when cash is short and repays
         # when it is not stays a one-pass chain rather than a circularity.
         fee_term = f"-{cl}{r_fees}" if r_fees else ""
-        after_service = (f"{cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+        after_service = (f"{cl}{r_cash_open}+{cash_at(cl)}-{cl}{r_interest}{fee_term}"
                          f"-{cl}{r_mandatory}")
 
         if r_shortfall:
@@ -1309,7 +1325,7 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
         # cash balance; with a partial sweep the unswept remainder ACCUMULATES here, period on
         # period, which is what makes it a balance rather than a residual.
         _put(sheet, r_cash_close, c,
-             f"={cl}{r_cash_open}+{cl}{cash_row}-{cl}{r_interest}{fee_term}"
+             f"={cl}{r_cash_open}+{cash_at(cl)}-{cl}{r_interest}{fee_term}"
              f"{draw_term}-{cl}{r_swept}")
         # A visible proof rather than an assertion: total sweep less the pool it came from.
         _put(sheet, r_check, c, f"={cl}{r_applied}-{cl}{r_pool}")
