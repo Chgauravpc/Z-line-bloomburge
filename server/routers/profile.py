@@ -139,6 +139,27 @@ def read_profile(user=Depends(get_current_user)):
     }
 
 
+class SuggestBody(BaseModel):
+    """How many watchlist names fall in each GICS sector. Counts only -- never the tickers.
+
+    The watchlist is browser-local by design, so the aggregate is the most that should ever
+    leave it, and it leaves only when the user opens the page that shows the suggestion.
+    """
+    sectorCounts: dict[str, int] = {}
+
+
+@router.post("/api/profile/suggestions")
+def suggest(body: SuggestBody, user=Depends(get_current_user)):
+    """What the terminal would propose, and nothing more.
+
+    Sub-plan 6.6. This endpoint is deliberately incapable of changing anything: it takes counts,
+    returns a suggestion or null, and writes nothing. Accepting is the user submitting
+    `PUT /api/profile` like any other edit -- there is no "apply" path to audit, because there
+    is no apply path at all.
+    """
+    return {"suggestion": vocab.suggest_industries(body.sectorCounts, profile_for(user))}
+
+
 @router.put("/api/profile")
 def write_profile(body: ProfileBody, user=Depends(get_current_user)):
     """Replace the caller's profile. Every field optional; an empty body clears it.

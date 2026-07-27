@@ -224,3 +224,56 @@ def test_a_screener_default_is_always_a_sector_the_universe_actually_has():
     assert profile.screener_defaults({"industries": ["Cryptocurrency"]}) == {}
     for sector in profile.industries():
         assert profile.screener_defaults({"industries": [sector]}) == {"sector": sector}
+
+
+# --- suggestions (sub-plan D): propose, never apply ---------------------------------------------
+
+def test_a_clear_concentration_is_suggested_with_its_basis():
+    got = profile.suggest_industries({"Utilities": 7, "Energy": 2, "Financials": 1}, {})
+    assert got["industries"] == ["Utilities"]
+    assert got["basis"] == {"Utilities": 7}
+    assert "7 of the 10 names you follow are Utilities" in got["note"]
+    assert "Nothing changes unless you accept it" in got["note"]
+
+
+def test_an_industry_already_followed_is_not_suggested_again():
+    counts = {"Utilities": 7, "Energy": 2}
+    assert profile.suggest_industries(counts, {"industries": ["Utilities"]}) is None
+
+
+def test_a_scattered_watchlist_suggests_nothing():
+    """No pattern is the common case, and inventing one is how a suggestion becomes noise the
+    user learns to dismiss without reading."""
+    assert profile.suggest_industries(
+        {"Utilities": 2, "Energy": 2, "Financials": 2, "Materials": 2, "Energy ": 1}, {}) is None
+    assert profile.suggest_industries({}, {}) is None
+    assert profile.suggest_industries(None, {}) is None
+
+
+def test_thin_evidence_is_labelled_rather_than_hidden():
+    """Three of four is 75% and means nothing. The suggestion is still offered -- the user may
+    know it is right -- but it says the evidence is weak instead of implying a pattern."""
+    got = profile.suggest_industries({"Utilities": 3, "Energy": 1}, {})
+    assert got is not None and got["thin"] is True
+    assert got["note"].startswith("WARNING:")
+
+    strong = profile.suggest_industries({"Utilities": 7, "Energy": 3}, {})
+    assert strong["thin"] is False and not strong["note"].startswith("WARNING:")
+
+
+def test_counts_for_sectors_the_universe_does_not_have_are_ignored():
+    """A client sending a stale or invented sector must not put it in front of the user as
+    something the terminal recognises."""
+    got = profile.suggest_industries({"Utilities": 7, "Cryptocurrency": 20}, {})
+    assert got is not None
+    assert got["industries"] == ["Utilities"]
+    assert "Cryptocurrency" not in got["basis"]
+
+
+def test_suggesting_cannot_write_anything():
+    """The guarantee of the whole sub-plan, asserted against the source rather than the result:
+    the only way a profile changes is the user submitting PUT /api/profile."""
+    import inspect
+    src = inspect.getsource(profile.suggest_industries)
+    for forbidden in ("INSERT", "UPDATE", "get_db", "conn", "commit"):
+        assert forbidden not in src, f"suggest_industries touches {forbidden}"

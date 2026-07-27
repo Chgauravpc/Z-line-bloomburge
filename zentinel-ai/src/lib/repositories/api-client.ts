@@ -56,6 +56,23 @@ export function apiPost<T>(path: string, body?: unknown): Promise<T> {
   }).then((r) => handle<T>(r));
 }
 
+/**
+ * PUT, for endpoints that REPLACE a resource rather than append to it.
+ *
+ * `/api/profile` is the first: sending a partial profile has to clear the fields it omits, or
+ * unsetting a role would be impossible. Worth having as its own verb rather than folding into
+ * `apiPost`, since the difference between "replace this" and "add this" is exactly what a reader
+ * of the call site needs to know.
+ */
+export function apiPut<T>(path: string, body?: unknown): Promise<T> {
+  return fetch(path, {
+    method: "PUT",
+    credentials: "include",
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  }).then((r) => handle<T>(r));
+}
+
 export function wsUrl(path: string): string {
   if (typeof window === "undefined") return path;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";

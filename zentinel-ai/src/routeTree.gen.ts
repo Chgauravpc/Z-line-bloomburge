@@ -19,6 +19,7 @@ import { Route as MessagesRouteImport } from './routes/messages'
 import { Route as ModelRouteImport } from './routes/model'
 import { Route as NewsRouteImport } from './routes/news'
 import { Route as PortfolioRouteImport } from './routes/portfolio'
+import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as ScreenerRouteImport } from './routes/screener'
 import { Route as WorldRouteImport } from './routes/world'
 import { Route as CompanySymbolRouteImport } from './routes/company.$symbol'
@@ -73,6 +74,11 @@ const PortfolioRoute = PortfolioRouteImport.update({
   path: '/portfolio',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ProfileRoute = ProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ScreenerRoute = ScreenerRouteImport.update({
   id: '/screener',
   path: '/screener',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -148,6 +157,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -194,6 +206,7 @@ export interface RootRouteChildren {
   ModelRoute: typeof ModelRoute
   NewsRoute: typeof NewsRoute
   PortfolioRoute: typeof PortfolioRoute
+  ProfileRoute: typeof ProfileRoute
   ScreenerRoute: typeof ScreenerRoute
   WorldRoute: typeof WorldRoute
   CompanySymbolRoute: typeof CompanySymbolRoute
@@ -271,6 +284,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PortfolioRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/profile': {
+      id: '/profile'
+      path: '/profile'
+      fullPath: '/profile'
+      preLoaderRoute: typeof ProfileRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/screener': {
       id: '/screener'
       path: '/screener'
@@ -306,6 +326,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelRoute: ModelRoute,
   NewsRoute: NewsRoute,
   PortfolioRoute: PortfolioRoute,
+  ProfileRoute: ProfileRoute,
   ScreenerRoute: ScreenerRoute,
   WorldRoute: WorldRoute,
   CompanySymbolRoute: CompanySymbolRoute,

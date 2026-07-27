@@ -219,6 +219,63 @@ def screener_defaults(profile: dict | None) -> dict:
     return {"sector": sectors[0]} if len(sectors) == 1 else {}
 
 
+# A sector has to be this much of a watchlist, and appear this many times, before it is worth
+# interrupting someone about. Below either, the "pattern" is a coincidence of a short list.
+_SUGGEST_SHARE = 0.4
+_SUGGEST_MIN_NAMES = 3
+# Under this many names in total, any concentration is noise -- three of four is 75% and means
+# nothing. The suggestion is still offered, but it says so.
+_THIN_EVIDENCE_BELOW = 6
+
+
+def suggest_industries(sector_counts: dict, profile: dict | None) -> dict | None:
+    """Industries worth ASKING about, from what the user already keeps. Never applied.
+
+    Sub-plan 6.6, shaped like `get_peer_candidates`: a shortlist, a `note` that states the basis
+    in the user's own terms, and a `WARNING:` when the evidence is thin. Nothing here writes
+    anything -- the only way a profile changes is the user submitting `PUT /api/profile`, and a
+    test asserts this function has no path to a write.
+
+    **The evidence is the watchlist, because nothing else exists.** The plan imagined "you opened
+    utilities eleven times this week", which would need usage tracking this system does not have
+    and which is a decision about collecting behavioural data rather than a step in this feature.
+    A watchlist is something the user built deliberately and can see, which makes it both honest
+    evidence and evidence they can argue with.
+
+    Only aggregate counts reach here -- how many names per sector, never which. The book and the
+    watchlist are browser-local by design (ARCHITECTURE section 8); this keeps them that way.
+    """
+    counts = {k: v for k, v in (sector_counts or {}).items()
+              if isinstance(v, int) and v > 0 and k in set(industries())}
+    total = sum(counts.values())
+    if not total:
+        return None
+
+    followed = set((profile or {}).get("industries") or [])
+    candidates = [
+        s for s, n in sorted(counts.items(), key=lambda kv: -kv[1])
+        if s not in followed and n >= _SUGGEST_MIN_NAMES and n / total >= _SUGGEST_SHARE
+    ]
+    if not candidates:
+        return None
+
+    thin = total < _THIN_EVIDENCE_BELOW
+    lead = candidates[0]
+    note = (f"{counts[lead]} of the {total} names you follow are {lead}, and your profile does "
+            f"not list it.")
+    if thin:
+        note = ("WARNING: this is based on a very short watchlist, so it may be a coincidence "
+                "rather than a pattern. " + note)
+
+    return {
+        "industries": candidates,
+        "basis": {s: counts[s] for s in candidates},
+        "total": total,
+        "thin": thin,
+        "note": note + " Nothing changes unless you accept it.",
+    }
+
+
 def industries() -> list[str]:
     """The GICS sectors the terminal actually covers, read off the universe.
 
