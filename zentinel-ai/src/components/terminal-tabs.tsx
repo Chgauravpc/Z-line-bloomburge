@@ -1,23 +1,32 @@
 import { Link, useParams, useRouterState } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { useUniverse } from "@/hooks/use-universe";
+import { useProfile } from "@/hooks/use-profile";
+import { tabOrderStore, usePrefersDefaultTabOrder } from "@/lib/tab-order";
 
 // Shown in tab 2 before any stock is picked, and as a fallback while the universe loads.
 const DEFAULT_SYMBOL = "AAPL";
 
-const TABS: { n: number; label: string; to: string }[] = [
-  { n: 1, label: "UNIVERSE", to: "/" },
-  { n: 3, label: "LIVE FEED", to: "/feed" },
-  { n: 4, label: "PORT&RISK", to: "/portfolio" },
-  { n: 5, label: "HEATMAP", to: "/heatmap" },
-  { n: 6, label: "MSG", to: "/messages" },
-  { n: 7, label: "ECON", to: "/econ" },
-  { n: 8, label: "EARN", to: "/earnings" },
-  { n: 9, label: "WORLD", to: "/world" },
-  { n: 10, label: "NEWS", to: "/news" },
-  { n: 11, label: "SCREENER", to: "/screener" },
-  { n: 12, label: "MODEL", to: "/model" },
-  { n: 13, label: "ANALYSER", to: "/analysis" },
+// `surface` matches server/profile.py's CANONICAL_SURFACES, which is how the server's running
+// order is applied here without the client deciding what any role means.
+//
+// `n` travels WITH the tab and is never recomputed from position. A reader who knows MODEL is 12
+// must still find 12 beside MODEL after the strip is rearranged, or personalisation has taken
+// something away while claiming to help. (These numbers are the tab strip's own; the F-keys are a
+// separate mapping in function-key-bar.tsx, keyed by route, and are untouched by any of this.)
+const TABS: { n: number; label: string; to: string; surface: string }[] = [
+  { n: 1, label: "UNIVERSE", to: "/", surface: "universe" },
+  { n: 3, label: "LIVE FEED", to: "/feed", surface: "feed" },
+  { n: 4, label: "PORT&RISK", to: "/portfolio", surface: "portfolio" },
+  { n: 5, label: "HEATMAP", to: "/heatmap", surface: "heatmap" },
+  { n: 6, label: "MSG", to: "/messages", surface: "messages" },
+  { n: 7, label: "ECON", to: "/econ", surface: "econ" },
+  { n: 8, label: "EARN", to: "/earnings", surface: "earnings" },
+  { n: 9, label: "WORLD", to: "/world", surface: "world" },
+  { n: 10, label: "NEWS", to: "/news", surface: "news" },
+  { n: 11, label: "SCREENER", to: "/screener", surface: "screener" },
+  { n: 12, label: "MODEL", to: "/model", surface: "model" },
+  { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
 ];
 
 export function TerminalTabs() {
@@ -46,6 +55,27 @@ export function TerminalTabs() {
   const tab2Symbol = onCompany && symbolParam ? symbolParam : topSymbol;
   const tab2Active = onCompany && Boolean(symbolParam);
 
+  const { data: profile } = useProfile();
+  const layout = profile?.layout;
+  const prefersDefault = usePrefersDefaultTabOrder();
+
+  // Reorder, never filter. `rest` is always every tab that is not pinned, sorted by where the
+  // server put its surface -- a surface the server does not mention keeps its place at the back
+  // rather than disappearing, which is the same "order, never hide" rule the server enforces.
+  //
+  // Tabs 1 and 2 stay pinned: 1 is home and 2 is whichever company is open, which is context
+  // rather than a surface anyone would want promoted or demoted.
+  const ordered = useMemo(() => {
+    const rest = TABS.filter((t) => t.n !== 1);
+    if (!layout || prefersDefault || !layout.personalised) return rest;
+    const rank = new Map(layout.order.map((surface, i) => [surface, i]));
+    return [...rest].sort(
+      (a, b) =>
+        (rank.get(a.surface) ?? Number.MAX_SAFE_INTEGER) -
+        (rank.get(b.surface) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [layout, prefersDefault]);
+
   return (
     <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/60">
       <TabItem n={1} label="UNIVERSE" to="/" active={pathname === "/"} />
@@ -55,7 +85,7 @@ export function TerminalTabs() {
         to={`/company/${tab2Symbol}`}
         active={tab2Active}
       />
-      {TABS.filter((t) => t.n !== 1).map((t) => (
+      {ordered.map((t) => (
         <TabItem
           key={t.to}
           n={t.n}
@@ -64,6 +94,20 @@ export function TerminalTabs() {
           active={pathname === t.to || pathname.startsWith(`${t.to}/`)}
         />
       ))}
+      {layout?.personalised ? (
+        <button
+          type="button"
+          onClick={() => tabOrderStore.set(!prefersDefault)}
+          title={
+            prefersDefault
+              ? "Showing the default order. Click to arrange these tabs for your profile."
+              : `Arranged for ${layout.because}. Click to show the default order.`
+          }
+          className="mono ml-auto shrink-0 px-3 py-1.5 text-[10px] tracking-wide text-muted-foreground/70 hover:text-foreground"
+        >
+          {prefersDefault ? "DEFAULT ORDER" : "ARRANGED FOR YOU"}
+        </button>
+      ) : null}
     </div>
   );
 }

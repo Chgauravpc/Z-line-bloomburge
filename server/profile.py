@@ -105,6 +105,177 @@ _INTENT_PROMPT: dict[str, str] = {
 }
 
 
+# --- surfaces, and the order they are offered in -----------------------------------------------
+#
+# The terminal's tabs, in the order everyone gets today. This list is the DEFAULT and also the
+# full set: personalisation reorders it and may never shorten it (see `surface_order`).
+#
+# The `key` is the surface, not its position. That distinction is load-bearing on the frontend,
+# where each tab carries a function-key number -- F7 is ECON, F11 is SCREENER -- and those are
+# bound to the SURFACE. Reordering the strip must not move F7 onto whatever now sits seventh, or
+# personalisation would silently break the primary navigation of a keyboard-driven terminal for
+# the sake of a nicer running order.
+CANONICAL_SURFACES: tuple[str, ...] = (
+    "universe", "feed", "portfolio", "heatmap", "messages", "econ",
+    "earnings", "world", "news", "screener", "model", "analysis",
+)
+
+# What each role wants nearest to hand, most important first. Only surfaces that exist.
+_ROLE_SURFACES: dict[str, tuple[str, ...]] = {
+    "equity_research": ("earnings", "model", "screener"),
+    "investment_banking": ("model", "screener"),
+    "private_equity": ("model", "screener"),
+    "credit": ("model", "screener", "econ"),
+    "corporate_finance": ("model",),
+    "portfolio_management": ("portfolio", "heatmap", "screener"),
+    "trading": ("feed", "world", "heatmap"),
+    "generalist": (),
+}
+
+_INTENT_SURFACES: dict[str, tuple[str, ...]] = {
+    "value_a_company": ("model",),
+    "monitor_positions": ("portfolio", "heatmap"),
+    "find_ideas": ("screener", "universe"),
+    "diligence_filings": ("news",),
+    "track_macro": ("econ", "world"),
+    "unstated": (),
+}
+
+
+def surface_order(profile: dict | None) -> dict:
+    """The order to offer the terminal's surfaces in, and what to say about it.
+
+    **Reorders; never hides.** The result is always a permutation of `CANONICAL_SURFACES` --
+    a test asserts it, because the tempting version of this feature quietly drops the tabs a
+    role "does not need" and that is the `withFallback` failure wearing a new costume: a user
+    who cannot see a surface cannot tell whether it is missing, broken, or merely deprioritised.
+    Ordering is a suggestion the eye can override; hiding is a claim that something is not there.
+
+    **Says so.** `personalised` and `because` exist so the interface can disclose that it has
+    been arranged, and offer the way back. An adaptation nobody can see is one nobody can
+    report as wrong.
+
+    Promotion is stable: promoted surfaces come first in the order the role asked for, and
+    everything else keeps its canonical order behind them. So the change between two profiles is
+    legible rather than a reshuffle.
+    """
+    role = (profile or {}).get("role")
+    intent = (profile or {}).get("intent")
+
+    promoted: list[str] = []
+    for key in (*_ROLE_SURFACES.get(role or "", ()), *_INTENT_SURFACES.get(intent or "", ())):
+        if key in CANONICAL_SURFACES and key not in promoted:
+            promoted.append(key)
+
+    rest = [s for s in CANONICAL_SURFACES if s not in promoted]
+    reasons = []
+    if role and role in ROLES and _ROLE_SURFACES.get(role):
+        reasons.append(ROLES[role].lower())
+    if intent and intent in INTENTS and _INTENT_SURFACES.get(intent):
+        reasons.append(INTENTS[intent].lower())
+
+    return {
+        "order": promoted + rest,
+        "default": list(CANONICAL_SURFACES),
+        "personalised": bool(promoted),
+        "because": (" and ".join(reasons)) if promoted else "",
+    }
+
+
+# Roles that want a finer alert tripwire than the house default. Only ever FINER -- see
+# `alert_threshold_pct`, where that is enforced rather than left to whoever edits this table.
+_ROLE_ALERT_PCT: dict[str, float] = {
+    "trading": 1.5,
+    "portfolio_management": 2.0,
+}
+
+
+def alert_threshold_pct(profile: dict | None, default: float) -> float:
+    """The move a price has to make before it is worth telling this user about.
+
+    **Personalisation may only ever LOWER this**, and the `min` below is the rule rather than a
+    coincidence of the table above. A threshold is a filter, and the tabs' "reorder, never hide"
+    rule has to mean something here too: raising it would quietly remove alerts a user would
+    otherwise have seen, and an alert you never got is not something you can notice was missing.
+    Lowering it only ever surfaces more, which is a change the user can see and dismiss.
+
+    So a role that wants fewer alerts cannot have them this way -- that has to be an explicit
+    setting the user chooses, not an inference drawn from their job title.
+    """
+    wanted = _ROLE_ALERT_PCT.get((profile or {}).get("role") or "")
+    return min(default, wanted) if wanted is not None else default
+
+
+def screener_defaults(profile: dict | None) -> dict:
+    """Where to start the screener's filters for this user.
+
+    Only the sector, and only when the profile names **exactly one** industry. Two or more is
+    not a default, it is a guess about which of them they meant today -- and unlike a tab order,
+    a pre-applied filter genuinely removes rows from view. The control shows the value, so the
+    filter is visible and one click from "All"; that visibility is the whole reason this is
+    allowed to pre-fill anything at all.
+    """
+    sectors = [s for s in (profile or {}).get("industries") or [] if s in set(industries())]
+    return {"sector": sectors[0]} if len(sectors) == 1 else {}
+
+
+# A sector has to be this much of a watchlist, and appear this many times, before it is worth
+# interrupting someone about. Below either, the "pattern" is a coincidence of a short list.
+_SUGGEST_SHARE = 0.4
+_SUGGEST_MIN_NAMES = 3
+# Under this many names in total, any concentration is noise -- three of four is 75% and means
+# nothing. The suggestion is still offered, but it says so.
+_THIN_EVIDENCE_BELOW = 6
+
+
+def suggest_industries(sector_counts: dict, profile: dict | None) -> dict | None:
+    """Industries worth ASKING about, from what the user already keeps. Never applied.
+
+    Sub-plan 6.6, shaped like `get_peer_candidates`: a shortlist, a `note` that states the basis
+    in the user's own terms, and a `WARNING:` when the evidence is thin. Nothing here writes
+    anything -- the only way a profile changes is the user submitting `PUT /api/profile`, and a
+    test asserts this function has no path to a write.
+
+    **The evidence is the watchlist, because nothing else exists.** The plan imagined "you opened
+    utilities eleven times this week", which would need usage tracking this system does not have
+    and which is a decision about collecting behavioural data rather than a step in this feature.
+    A watchlist is something the user built deliberately and can see, which makes it both honest
+    evidence and evidence they can argue with.
+
+    Only aggregate counts reach here -- how many names per sector, never which. The book and the
+    watchlist are browser-local by design (ARCHITECTURE section 8); this keeps them that way.
+    """
+    counts = {k: v for k, v in (sector_counts or {}).items()
+              if isinstance(v, int) and v > 0 and k in set(industries())}
+    total = sum(counts.values())
+    if not total:
+        return None
+
+    followed = set((profile or {}).get("industries") or [])
+    candidates = [
+        s for s, n in sorted(counts.items(), key=lambda kv: -kv[1])
+        if s not in followed and n >= _SUGGEST_MIN_NAMES and n / total >= _SUGGEST_SHARE
+    ]
+    if not candidates:
+        return None
+
+    thin = total < _THIN_EVIDENCE_BELOW
+    lead = candidates[0]
+    note = (f"{counts[lead]} of the {total} names you follow are {lead}, and your profile does "
+            f"not list it.")
+    if thin:
+        note = ("WARNING: this is based on a very short watchlist, so it may be a coincidence "
+                "rather than a pattern. " + note)
+
+    return {
+        "industries": candidates,
+        "basis": {s: counts[s] for s in candidates},
+        "total": total,
+        "thin": thin,
+        "note": note + " Nothing changes unless you accept it.",
+    }
+
+
 def industries() -> list[str]:
     """The GICS sectors the terminal actually covers, read off the universe.
 

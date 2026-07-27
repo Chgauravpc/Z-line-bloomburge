@@ -1,8 +1,11 @@
 from datetime import date, datetime, timedelta, timezone
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 
+from server import profile as profile_vocab
 from server import stream_client
+from server.auth import get_current_user_optional
+from server.routers import profile as profile_router
 from server.cache import cache
 from server.config import ALERT_THRESHOLD_PCT, NEWS_MAX_ITEMS, UNIVERSE
 from server.models import AlertItem, NewsItem
@@ -90,16 +93,28 @@ def get_news(response: Response):
 
 
 @router.get("/api/alerts", response_model=list[AlertItem])
-def get_alerts(response: Response):
+def get_alerts(response: Response, user=Depends(get_current_user_optional)):
+    """Price moves worth interrupting someone for.
+
+    The threshold can be lowered by a profile -- a trader wants a finer tripwire than a
+    generalist -- and `profile.alert_threshold_pct` guarantees it is only ever lowered. Raising
+    it would silently remove alerts a user would otherwise have seen, and an alert you never got
+    is not one you can notice was missing.
+
+    Whatever it settles on goes back in `X-Alert-Threshold-Pct`, which already existed and now
+    earns its keep: the number the caller is told is the number that was actually applied.
+    """
     quotes = stream_client.merged_quotes()
     as_of = cache.updated_at("quotes")
+    threshold = profile_vocab.alert_threshold_pct(
+        profile_router.profile_for(user), ALERT_THRESHOLD_PCT)
     response.headers["X-As-Of"] = as_of.isoformat() if as_of else ""
-    response.headers["X-Alert-Threshold-Pct"] = str(ALERT_THRESHOLD_PCT)
+    response.headers["X-Alert-Threshold-Pct"] = str(threshold)
 
     out = []
     for t, q in quotes.items():
         chg = q.get("chg")
-        if chg is None or abs(chg) < ALERT_THRESHOLD_PCT:
+        if chg is None or abs(chg) < threshold:
             continue
         name, sector = _UT.get(t, (t, ""))
         out.append(AlertItem(t=t, n=name, s=sector, p=q.get("p"), chg=chg))

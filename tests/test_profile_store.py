@@ -1,9 +1,8 @@
 """Storing and reading a user profile.
 
-Sub-plan 6.3 of the adaptive terminal: the data is stored and readable, and **nothing consumes
-it**. The test that says so explicitly is the one worth keeping -- 6.4 and 6.5 are the changes
-that alter what a user sees, and the value of landing this separately is entirely lost if
-something starts reading it early.
+Sub-plan 6.3 of the adaptive terminal: the store, and the endpoint that reads and replaces it.
+The guard that once asserted NOTHING consumed the profile has been inverted now that 6.4 landed
+-- it existed so the step which changes what users see could not arrive quietly, and it fired.
 
 This is also the first use of the migration ladder from P1-a, so it doubles as proof that the
 ladder actually carries a second migration rather than merely existing.
@@ -152,18 +151,22 @@ def test_a_corrupt_industries_column_reads_as_absent_rather_than_crashing(authed
     assert got.json()["profile"]["role"] == "credit", "the rest of the row still reads"
 
 
-def test_nothing_reads_the_profile_yet():
-    """6.3 ends with the data stored and readable. Consuming it is 6.4 and 6.5, and landing
-    those separately is worth nothing if something starts reading it early -- so this fails the
-    moment a consumer appears without the plan moving with it."""
+def test_the_copilots_read_the_profile_through_the_shared_seam():
+    """This test used to assert NOTHING read the profile. It fired when 6.4 landed, which was
+    the point of writing it -- the guard existed so that the step which changes what users see
+    could not arrive quietly.
+
+    Inverted rather than deleted, and pinned to the shared reader: each copilot growing its own
+    query is how two subtly different notions of "this user's profile" appear.
+    """
     import inspect
     from server.routers import copilot, model_copilot
     for module in (copilot, model_copilot):
         src = inspect.getsource(module)
-        assert "user_profiles" not in src
-        assert "prompt_lines" not in src, (
-            f"{module.__name__} has started consuming the profile -- that is sub-plan 6.4, and "
-            f"the ledger and plan should move with it")
+        assert "prompt_lines_for" in src, f"{module.__name__} stopped reading the profile"
+        assert "user_profiles" not in src, (
+            f"{module.__name__} queries the table directly -- go through prompt_lines_for so "
+            f"there is one definition of what a profile means to a prompt")
 
 
 def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):
@@ -173,3 +176,60 @@ def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):
     with sqlite3.connect(db.DB_PATH) as conn:
         raw = conn.execute("SELECT industries FROM user_profiles").fetchone()[0]
     assert json.loads(raw) == ["Utilities", "Energy"]
+
+
+def test_the_layout_ships_with_the_profile(authed):
+    """So a client renders the order the server derived rather than deriving its own -- one
+    definition of what a role means, not one per surface that cares."""
+    plain = authed.get("/api/profile").json()["layout"]
+    assert plain["personalised"] is False
+    assert plain["order"] == plain["default"]
+
+    authed.put("/api/profile", json={"role": "credit"})
+    tuned = authed.get("/api/profile").json()["layout"]
+    assert tuned["personalised"] is True
+    assert tuned["order"][0] == "model"
+    assert set(tuned["order"]) == set(plain["default"]), "reordered, not shortened"
+    assert tuned["default"] == plain["default"], "the way back is still offered"
+
+
+def test_the_defaults_ship_with_the_profile(authed):
+    plain = authed.get("/api/profile").json()["defaults"]
+    assert plain["screener"] == {}
+    assert plain["alertThresholdPct"] == 3.0
+
+    authed.put("/api/profile", json={"role": "trading", "industries": ["Utilities"]})
+    tuned = authed.get("/api/profile").json()["defaults"]
+    assert tuned["screener"] == {"sector": "Utilities"}
+    assert tuned["alertThresholdPct"] == 1.5
+
+
+def test_the_alerts_endpoint_applies_and_reports_the_users_threshold(tmp_path, monkeypatch):
+    """The header has to name the cut that was actually used, or the UI shows one number while
+    the endpoint applied another -- which is worse than not personalising at all.
+
+    And the direction is the assertion worth having: a finer tripwire shows MORE rows. If
+    personalisation ever starts removing alerts, this goes red.
+    """
+    from server import stream_client
+    from server.routers import news as news_router
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "alerts.db")
+    db.init_db()
+    monkeypatch.setattr(stream_client, "merged_quotes",
+                        lambda: {"AAA": {"p": 10.0, "chg": 2.0}, "BBB": {"p": 20.0, "chg": 5.0}})
+
+    app = FastAPI()
+    for r in (auth_router.router, profile_router.router, news_router.router):
+        app.include_router(r)
+    c = TestClient(app)
+
+    anon = c.get("/api/alerts")
+    assert anon.headers["X-Alert-Threshold-Pct"] == "3.0"
+    assert {a["t"] for a in anon.json()} == {"BBB"}, "the 2% move is below the house default"
+
+    c.post("/api/auth/register", json={"username": "ada", "password": "correct-horse-1"})
+    c.put("/api/profile", json={"role": "trading"})
+    tuned = c.get("/api/alerts")
+    assert tuned.headers["X-Alert-Threshold-Pct"] == "1.5"
+    assert {a["t"] for a in tuned.json()} == {"AAA", "BBB"}, "a finer tripwire shows MORE"

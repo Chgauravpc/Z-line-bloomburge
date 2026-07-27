@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
+import { useProfile } from "@/hooks/use-profile";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { fmtCompact, fmtNum } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
@@ -94,6 +95,25 @@ function ScreenerPage() {
     [universe],
   );
 
+  // A sector from the profile is applied ONCE, as a starting point, and only while the filter is
+  // still untouched. A pre-applied filter genuinely removes rows -- unlike a tab order -- so it
+  // has to be visible and escapable: the select shows the value, "Clear filters" resets it, and
+  // the line under the heading says where it came from. Re-applying it after the user changed it
+  // would be the terminal arguing with them.
+  const { data: profile } = useProfile();
+  const profileSector = profile?.defaults?.screener?.sector;
+  const appliedProfileSector = useRef(false);
+  const [fromProfile, setFromProfile] = useState(false);
+
+  useEffect(() => {
+    if (appliedProfileSector.current || !profileSector) return;
+    if (!sectors.includes(profileSector)) return;
+    appliedProfileSector.current = true;
+    if (sector !== "All") return; // the user got there first; leave them alone
+    setSector(profileSector);
+    setFromProfile(true);
+  }, [profileSector, sectors, sector]);
+
   // Re-price every name off the live stream, the same way the portfolio tab does, then keep
   // only rows that clear every active filter.
   const priced = useMemo<ScreenerRow[]>(() => {
@@ -145,6 +165,7 @@ function ScreenerPage() {
     setCap("All");
     setMove("All");
     setPe("All");
+    setFromProfile(false);
   };
 
   const anyFilter = q !== "" || sector !== "All" || cap !== "All" || move !== "All" || pe !== "All";
@@ -160,6 +181,7 @@ function ScreenerPage() {
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             {filtered.length} of {priced.length} names
             {filtered.length > MAX_ROWS ? ` · showing top ${MAX_ROWS}` : ""} · live prices
+            {fromProfile && sector !== "All" ? ` · ${sector} from your profile` : ""}
           </p>
         </div>
         {anyFilter && (
