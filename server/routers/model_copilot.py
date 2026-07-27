@@ -24,6 +24,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
+from server.routers import profile as profile_router
 from server import config, llm, llm_budget, modeling, peers, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
@@ -687,6 +688,29 @@ def _estimate_basis(c: dict) -> str:
 # model the moment it existed in the engine. `comps` is absent because it has its own tool
 # (build_comps sources its own figures); the statement types stay unadvertised until their turn on
 # the roadmap (issue #37).
+# Same framing and same ordering as the AI console's: appended last, and stated to be about
+# emphasis rather than fact. It matters more here than there, because this copilot's job is to
+# refuse to invent figures -- "the user works in credit" must never read as licence to assume a
+# leverage ratio they did not supply.
+_PROFILE_PREFACE = (
+    "ABOUT THIS USER -- context for which models to suggest and which figures to ask for first. "
+    "It never licenses you to supply a number the user did not give you, and it never relaxes "
+    "anything above."
+)
+
+
+def _system_prompt_for(user) -> str:
+    """The modelling prompt, plus this user's profile if they have one.
+
+    Returns SYSTEM_PROMPT unchanged when there is nothing to add, so a user who set no profile --
+    and every anonymous visitor -- gets the prompt this copilot has always sent.
+    """
+    lines = profile_router.prompt_lines_for(user)
+    if not lines:
+        return SYSTEM_PROMPT
+    return SYSTEM_PROMPT + "\n\n" + _PROFILE_PREFACE + "\n" + "\n".join(lines)
+
+
 _ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statement",
                "dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
                "credit_capacity", "cash_13week", "variance")
@@ -1213,7 +1237,7 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
         question = " ".join(context) + "\n\n" + question
 
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": _system_prompt_for(user)},
         *prior,
         {"role": "user", "content": question},
     ]

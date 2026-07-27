@@ -152,18 +152,22 @@ def test_a_corrupt_industries_column_reads_as_absent_rather_than_crashing(authed
     assert got.json()["profile"]["role"] == "credit", "the rest of the row still reads"
 
 
-def test_nothing_reads_the_profile_yet():
-    """6.3 ends with the data stored and readable. Consuming it is 6.4 and 6.5, and landing
-    those separately is worth nothing if something starts reading it early -- so this fails the
-    moment a consumer appears without the plan moving with it."""
+def test_the_copilots_read_the_profile_through_the_shared_seam():
+    """This test used to assert NOTHING read the profile. It fired when 6.4 landed, which was
+    the point of writing it -- the guard existed so that the step which changes what users see
+    could not arrive quietly.
+
+    Inverted rather than deleted, and pinned to the shared reader: each copilot growing its own
+    query is how two subtly different notions of "this user's profile" appear.
+    """
     import inspect
     from server.routers import copilot, model_copilot
     for module in (copilot, model_copilot):
         src = inspect.getsource(module)
-        assert "user_profiles" not in src
-        assert "prompt_lines" not in src, (
-            f"{module.__name__} has started consuming the profile -- that is sub-plan 6.4, and "
-            f"the ledger and plan should move with it")
+        assert "prompt_lines_for" in src, f"{module.__name__} stopped reading the profile"
+        assert "user_profiles" not in src, (
+            f"{module.__name__} queries the table directly -- go through prompt_lines_for so "
+            f"there is one definition of what a profile means to a prompt")
 
 
 def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):

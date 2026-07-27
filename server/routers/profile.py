@@ -1,9 +1,9 @@
 """Read and write the caller's own profile.
 
-Sub-plan 6.3 of the adaptive terminal, and it ends where it says: the data is stored and
-readable. **Nothing consumes it yet** -- feeding it to the copilots is 6.4 and re-arranging
-surfaces is 6.5. Keeping those apart means the change that could alter what every user sees
-lands on its own.
+Sub-plan 6.3 of the adaptive terminal: the store. `prompt_lines_for` below is the seam 6.4
+consumes, so both copilots resolve a profile the same way rather than each growing its own
+query and its own notion of what a profile means. Re-arranging surfaces is still 6.5 and has
+not started.
 
 P1-d, decided here: the profile lives **server-side**, keyed on `users.id`. It follows a user
 to a new browser, which is the point of asking them for it, and the three `localStorage` stores
@@ -18,6 +18,7 @@ inconsistent: a copilot serves anybody who asks, and a profile belongs to somebo
 """
 
 import json
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,6 +27,8 @@ from pydantic import BaseModel
 from server import profile as vocab
 from server.auth import get_current_user
 from server.db import get_db
+
+log = logging.getLogger("zlcg.profile")
 
 router = APIRouter()
 
@@ -59,6 +62,37 @@ def _read(user_id: int) -> dict:
         "intent": row["intent"],
         "industries": [s for s in sectors if isinstance(s, str)],
     }
+
+
+def prompt_lines_for(user) -> list[str]:
+    """Profile context for a resolved user, ready to append to a system prompt.
+
+    The seam sub-plan 6.4 consumes, so both copilots read a profile the same way rather than
+    each growing its own query.
+
+    **Never raises.** A copilot answering questions about live market data must not fail because
+    a preferences table would not open -- the honest degradation is the answer this user would
+    have got yesterday, not a 500. `[]` covers all of: nobody logged in, no profile saved, and
+    the database being unavailable, because to the caller those are the same instruction: say
+    nothing extra.
+    """
+    # Subscript, not `.get`: `auth.user_for_token` hands back a `sqlite3.Row`, which supports
+    # `row["id"]` and has no `.get` at all. Wrapped because this is also called with whatever a
+    # caller happens to have -- None for an anonymous request, and an unresolved `Depends`
+    # sentinel when a handler is invoked directly rather than over HTTP, as some tests do.
+    try:
+        user_id = user["id"] if user is not None else None
+    except (TypeError, KeyError, IndexError):
+        return []
+    if user_id is None:
+        return []
+
+    try:
+        return vocab.prompt_lines(_read(user_id))
+    except Exception:                                    # noqa: BLE001 -- see the docstring
+        log.warning("could not read the profile for user %s; answering unpersonalised",
+                    user_id, exc_info=True)
+        return []
 
 
 @router.get("/api/profile")

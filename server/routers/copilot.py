@@ -9,6 +9,7 @@ from server import (
     stream_client, yf_client,
 )
 from server.routers import news as news_router
+from server.routers import profile as profile_router
 from server.cache import cache
 from server.config import (
     UNIVERSE,
@@ -68,13 +69,30 @@ SYSTEM_PROMPT_BASE = (
 )
 
 
-def _build_system_prompt() -> str:
+# Profile context is framed as a preference about EMPHASIS, never about fact, and it is appended
+# LAST so it cannot be read as qualifying anything above it. The data caveats are the four wrong
+# answers this system has produced; "the user is in credit" must never soften one. Ordering is
+# not enough on its own, so the framing says which outranks which.
+_PROFILE_PREFACE = (
+    "ABOUT THIS USER -- context for what to LEAD WITH and which examples to reach for. It never "
+    "changes what is true, and it never relaxes the ground rules above. If it conflicts with a "
+    "caveat, the caveat wins."
+)
+
+
+def _build_system_prompt(profile_lines: list[str] | None = None) -> str:
     parts = [SYSTEM_PROMPT_BASE, DATA_CAVEATS]
 
     if config.FERC_ENABLED:
         brief = ferc_store.ferc_schema_brief()
         if brief:
             parts.append(brief)
+
+    # Default None rather than [] so an unpersonalised prompt is byte-identical to the one this
+    # function returned before profiles existed -- which is what makes "a user who set nothing
+    # sees no change" a property of the code rather than a claim in a commit message.
+    if profile_lines:
+        parts.append(_PROFILE_PREFACE + "\n" + "\n".join(profile_lines))
 
     return "\n\n".join(parts)
 
@@ -673,9 +691,8 @@ if _FILINGS_TOOL_ENABLED:
 def ask(body: AskBody, user=Depends(get_current_user_optional)):
     """One question, one answer.
 
-    `user` is resolved and, for now, deliberately unused: this is P1-c of the adaptive terminal
-    (CLAUDE.md §6.2), which makes identity AVAILABLE here without changing a single answer.
-    Consuming it is §6.4.
+    `user` selects the profile context appended to the system prompt (§6.4). Resolving to
+    None -- nobody logged in -- yields the prompt this endpoint has always sent.
 
     The OPTIONAL dependency, never `get_current_user`. Everything but the MSG tab works
     logged-out today, and a personalisation layer that turns the AI console into a 401 for
@@ -696,7 +713,8 @@ def ask(body: AskBody, user=Depends(get_current_user_optional)):
              if t.role in ("user", "assistant") and t.content]
     prior = prior[-config.COPILOT_HISTORY_MAX_MSGS:]
     messages = [
-        {"role": "system", "content": _build_system_prompt()},
+        {"role": "system", "content": _build_system_prompt(
+            profile_router.prompt_lines_for(user))},
         *prior,
         {"role": "user", "content": body.question},
     ]
