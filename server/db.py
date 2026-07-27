@@ -73,8 +73,30 @@ CREATE INDEX IF NOT EXISTS idx_otk_user_unclaimed ON one_time_keys(user_id, clai
 
 
 # Append only. Migration N moves the schema from user_version N-1 to N.
+_PROFILES = """
+-- Who the terminal is being shaped for. One row per user, every column optional: a user who
+-- tells us nothing is a supported state, not an incomplete one, and gets the default terminal.
+--
+-- Plain CREATE TABLE, deliberately, where migration 1 uses IF NOT EXISTS. That was written to
+-- absorb databases which already had the tables; this table has never existed anywhere, so if
+-- it is somehow already present something is wrong and erroring is the honest response.
+--
+-- `industries` is a JSON array in a TEXT column because SQLite has no array type. It is
+-- validated against the GICS sectors derived from the universe on the way in
+-- (server/profile.py), and read defensively on the way out -- a value that is somehow not a
+-- list is treated as absent rather than trusted.
+CREATE TABLE user_profiles (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id),
+    role       TEXT,
+    intent     TEXT,
+    industries TEXT,
+    updated_at TEXT NOT NULL
+);
+"""
+
 MIGRATIONS = [
     _BASELINE,
+    _PROFILES,
 ]
 
 

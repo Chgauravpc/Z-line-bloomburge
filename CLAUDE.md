@@ -613,9 +613,9 @@ helps (C). Revisit after both.
 | Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it. Roster pins now cover every tool, so a new one cannot skip the guard |
 | **§6 adaptive terminal** — P1-a `zlcg.db` migrations | ✅ Done | `user_version` ladder mirroring `ferc_store`; migration 1 is the verbatim `IF NOT EXISTS` baseline so live databases adopt it as a no-op. Verified on a copy of the real one (PR #61) |
 | P1-b profile vocabulary written down | ✅ Done | `server/profile.py`. Bounded role/intent, industries DERIVED from `config.UNIVERSE`, and the profile SELECTS prompt text rather than becoming it — injection is structurally unavailable, not merely validated (PR #62) |
-| P1-c authenticate with the OPTIONAL dependency | ⬜ Open | Anonymous users must keep today's terminal, not get a 401 |
-| P1-d where the profile lives | ⬜ Open | Recommend server-side; leave the three localStorage stores alone |
-| §6 A — the profile itself | ⬜ Open | Stored and readable, no consumer |
+| P1-c authenticate with the OPTIONAL dependency | ✅ Done | Both copilots resolve the caller and read nothing yet. Swapping in the strict dependency turns four tests red, including the anonymous 401 (PR #63) |
+| P1-d where the profile lives | ✅ Done | **Server-side**, keyed on `users.id`; the three localStorage stores untouched. Consequence, stated: personalisation needs an account, and a logged-out visitor keeps today's terminal |
+| §6 A — the profile itself | ✅ Done | Migration 2 + `GET`/`PUT /api/profile`. First append to the P1-a ladder; real database goes 0→2 with every row intact. A test fails if anything starts reading it early |
 | §6 B — feed it to the copilots | ⬜ Open | Cheapest consumer; proves the data is useful before any UI churn |
 | §6 C — re-arrange surfaces | ⬜ Open | Order, never hide; always disclose; always one click back |
 | §6 D — AI suggests, user confirms | ⬜ Open | After C. Copy `get_peer_candidates` exactly |
