@@ -19,10 +19,11 @@ process-local TTL buffer. Nothing here writes to disk.
 import json
 import logging
 
-from fastapi import APIRouter, File, UploadFile
+from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from server.auth import get_current_user_optional
 from server import config, llm, llm_budget, modeling, peers, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
@@ -1180,7 +1181,7 @@ def download(token: str):
 
 
 @router.post("/api/model/chat")
-def chat(body: ChatBody):
+def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     """One conversational turn. Always HTTP 200 with {answer, download?} -- like /api/copilot,
     failures are reported in-band because the frontend renders whatever comes back."""
     if not config.MODELING_ENABLED:

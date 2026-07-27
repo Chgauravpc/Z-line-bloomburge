@@ -1,8 +1,9 @@
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from server.auth import get_current_user_optional
 from server import (
     config, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
     stream_client, yf_client,
@@ -669,7 +670,19 @@ if _FILINGS_TOOL_ENABLED:
 
 
 @router.post("/api/copilot")
-def ask(body: AskBody):
+def ask(body: AskBody, user=Depends(get_current_user_optional)):
+    """One question, one answer.
+
+    `user` is resolved and, for now, deliberately unused: this is P1-c of the adaptive terminal
+    (CLAUDE.md §6.2), which makes identity AVAILABLE here without changing a single answer.
+    Consuming it is §6.4.
+
+    The OPTIONAL dependency, never `get_current_user`. Everything but the MSG tab works
+    logged-out today, and a personalisation layer that turns the AI console into a 401 for
+    anonymous users is a worse product than no personalisation at all. `None` here is an
+    ordinary, supported state, not a failure -- which is why the tests assert an anonymous
+    question still gets a full answer rather than asserting the dependency is wired.
+    """
     if not llm.available():
         return {"answer": "COPILOT OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
