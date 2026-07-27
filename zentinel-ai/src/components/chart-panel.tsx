@@ -5,9 +5,9 @@ import { fmtNum } from "@/lib/format";
 import { sma, ema, bollinger, rsi, macd } from "@/lib/indicators";
 import type { HistoryPeriod } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
-import { Sparkles, TrendingUp } from "lucide-react";
+import { Sparkles, TrendingUp, Plus, X } from "lucide-react";
 
-const TIMEFRAMES: HistoryPeriod[] = ["1D", "5D", "1M", "3M", "6M", "1Y", "5Y"];
+const TIMEFRAMES: HistoryPeriod[] = ["1D", "5D", "1M", "3M", "6M", "1Y", "5Y", "MAX"];
 type Mode = "candle" | "line";
 type Indicator = "sma" | "ema" | "bb" | "rsi" | "macd";
 const INDICATORS: { key: Indicator; label: string }[] = [
@@ -17,6 +17,15 @@ const INDICATORS: { key: Indicator; label: string }[] = [
   { key: "rsi", label: "RSI" },
   { key: "macd", label: "MACD" },
 ];
+
+const COMPARE_COLORS = ["oklch(0.7 0.18 60)", "oklch(0.65 0.2 300)"];
+const MAX_COMPARE = 2;
+
+function pctSeries(closes: (number | null)[]): (number | null)[] {
+  const base = closes.find((c): c is number => c != null && c !== 0);
+  if (!base) return closes.map(() => null);
+  return closes.map((c) => (c == null ? null : ((c - base) / base) * 100));
+}
 
 type C = { t: number; o: number; h: number; l: number; c: number; v: number };
 
@@ -44,10 +53,26 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
   const [indicators, setIndicators] = useState<Set<Indicator>>(new Set());
   const [showAi, setShowAi] = useState(true);
   const [hover, setHover] = useState<{ i: number; x: number; y: number } | null>(null);
+  const [compare, setCompare] = useState<string[]>([]);
+  const [compareInput, setCompareInput] = useState("");
+  const [showCompareInput, setShowCompareInput] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const [dims, setDims] = useState({ w: 800 });
 
+  const addCompare = () => {
+    const sym = compareInput.trim().toUpperCase();
+    if (!sym || sym === symbol.toUpperCase() || compare.includes(sym)) return;
+    if (compare.length >= MAX_COMPARE) return;
+    setCompare((c) => [...c, sym]);
+    setCompareInput("");
+    setShowCompareInput(false);
+  };
+  const removeCompare = (sym: string) => setCompare((c) => c.filter((s) => s !== sym));
+
   const { data: history, isLoading, isError, error, refetch } = useHistory(symbol, tf);
+  const { data: compareHistA } = useHistory(compare[0] ?? "", tf);
+  const { data: compareHistB } = useHistory(compare[1] ?? "", tf);
+  const compareHists = [compareHistA, compareHistB];
   const quotes = useQuoteStream();
   const live = quotes[symbol];
 
@@ -82,6 +107,17 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
   };
 
   const closes = useMemo(() => candles.map((c) => c.c), [candles]);
+
+  const comparing = compare.length > 0;
+  const compareSeries = useMemo(() => {
+    if (!comparing) return [];
+    return compare.map((sym, i) => {
+      const pts = compareHists[i]?.points ?? [];
+      return { sym, color: COMPARE_COLORS[i % COMPARE_COLORS.length], series: pctSeries(pts.map((p) => p.c)) };
+    });
+  }, [comparing, compare, compareHistA, compareHistB]);
+  const mainPctSeries = useMemo(() => (comparing ? pctSeries(closes) : []), [comparing, closes]);
+
   const smaSeries = useMemo(
     () => (indicators.has("sma") ? sma(closes, 20) : null),
     [closes, indicators],
@@ -130,6 +166,30 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
 
   const xStep = candles.length ? plotW / candles.length : 0;
   const xFor = (i: number) => pad.left + i * xStep + xStep / 2;
+
+  const { loPct, hiPct, yFromPct } = useMemo(() => {
+    if (!comparing) return { loPct: 0, hiPct: 1, yFromPct: () => pad.top };
+    const values = [mainPctSeries, ...compareSeries.map((c) => c.series)]
+      .flat()
+      .filter((v): v is number => v !== null);
+    const rawLo = values.length ? Math.min(...values, 0) : 0;
+    const rawHi = values.length ? Math.max(...values, 0) : 1;
+    const p = (rawHi - rawLo) * 0.1 || 1;
+    const loPct = rawLo - p;
+    const hiPct = rawHi + p;
+    const plotH = mainH - pad.top - pad.bottom;
+    const yFromPct = (v: number) => pad.top + ((hiPct - v) / (hiPct - loPct)) * plotH;
+    return { loPct, hiPct, yFromPct };
+  }, [comparing, mainPctSeries, compareSeries]);
+
+  const pctGridLines = useMemo(() => {
+    if (!comparing) return [];
+    const n = 4;
+    return Array.from({ length: n + 1 }, (_, i) => {
+      const v = loPct + ((hiPct - loPct) * i) / n;
+      return { v, y: yFromPct(v) };
+    });
+  }, [comparing, loPct, hiPct, yFromPct]);
 
   const gridLines = useMemo(() => {
     const n = 4;
@@ -250,10 +310,108 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
               </button>
             ))}
           </div>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <span className="mono flex items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-[10.5px] font-semibold">
+              <span className="h-2 w-2 rounded-full bg-primary" /> {symbol}
+            </span>
+            {compare.map((sym, i) => (
+              <span
+                key={sym}
+                className="mono flex items-center gap-1.5 rounded-md border border-hairline px-2 py-1 text-[10.5px] font-semibold"
+                style={{ color: COMPARE_COLORS[i % COMPARE_COLORS.length] }}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ background: COMPARE_COLORS[i % COMPARE_COLORS.length] }}
+                />
+                {sym}
+                <button onClick={() => removeCompare(sym)} aria-label={`Remove ${sym}`}>
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            {compare.length < MAX_COMPARE &&
+              (showCompareInput ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    autoFocus
+                    value={compareInput}
+                    onChange={(e) => setCompareInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && addCompare()}
+                    onBlur={() => !compareInput && setShowCompareInput(false)}
+                    placeholder="Symbol"
+                    className="mono w-20 rounded-md border border-hairline bg-background px-2 py-1 text-[10.5px] uppercase outline-none focus:border-primary"
+                  />
+                </div>
+              ) : (
+                <button
+                  onClick={() => setShowCompareInput(true)}
+                  className="mono flex items-center gap-1 rounded-md border border-hairline px-2 py-1 text-[10.5px] font-medium tracking-wider text-muted-foreground hover:text-foreground"
+                >
+                  <Plus className="h-3 w-3" /> Compare
+                </button>
+              ))}
+          </div>
         </div>
       </div>
 
       <div ref={containerRef} className="relative">
+        {comparing && (
+          <svg width="100%" height={mainH} viewBox={`0 0 ${dims.w} ${mainH}`} className="block">
+            {pctGridLines.map((g, i) => (
+              <g key={i}>
+                <line
+                  x1={pad.left}
+                  x2={dims.w - pad.right}
+                  y1={g.y}
+                  y2={g.y}
+                  stroke="var(--color-hairline)"
+                  strokeDasharray={g.v === 0 ? "" : "2 3"}
+                />
+                <text
+                  x={dims.w - pad.right + 6}
+                  y={g.y + 3}
+                  fill="var(--color-muted-foreground)"
+                  fontSize={10}
+                  fontFamily="var(--font-mono)"
+                >
+                  {g.v >= 0 ? "+" : ""}
+                  {g.v.toFixed(1)}%
+                </text>
+              </g>
+            ))}
+            <path
+              d={pathFor(mainPctSeries, xFor, yFromPct)}
+              fill="none"
+              stroke="var(--color-primary)"
+              strokeWidth={1.5}
+            />
+            {compareSeries.map((c) => (
+              <path
+                key={c.sym}
+                d={pathFor(c.series, xFor, yFromPct)}
+                fill="none"
+                stroke={c.color}
+                strokeWidth={1.5}
+              />
+            ))}
+            {xTicks.map(({ i, c }) => (
+              <text
+                key={i}
+                x={xFor(i)}
+                y={mainH - 6}
+                textAnchor="middle"
+                fill="var(--color-muted-foreground)"
+                fontSize={10}
+                fontFamily="var(--font-mono)"
+              >
+                {new Date(c.t).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+              </text>
+            ))}
+          </svg>
+        )}
+        {!comparing && (
+        <>
         <svg
           width="100%"
           height={mainH}
@@ -603,7 +761,72 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
             </text>
           </svg>
         )}
+        </>
+        )}
       </div>
+
+      {comparing && (
+        <div className="hairline-t overflow-x-auto">
+          <table className="w-full">
+            <thead className="text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+              <tr className="hairline-b">
+                <th className="px-4 py-2 text-left font-medium">Symbol</th>
+                <th className="px-3 py-2 text-right font-medium">Price</th>
+                <th className="px-3 py-2 text-right font-medium">Change</th>
+                <th className="px-3 py-2 text-right font-medium">% Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="hairline-t">
+                <td className="px-4 py-2">
+                  <span className="mono flex items-center gap-1.5 text-[12px] font-semibold">
+                    <span className="h-2 w-2 rounded-full bg-primary" /> {symbol}
+                  </span>
+                </td>
+                <td className="mono px-3 py-2 text-right text-[12px]">{fmtNum(lastPrice)}</td>
+                <td className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
+                  {up ? "+" : ""}
+                  {fmtNum(chg)}
+                </td>
+                <td className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
+                  {up ? "+" : ""}
+                  {fmtNum(chgPct)}%
+                </td>
+              </tr>
+              {compareSeries.map((c, i) => {
+                const pts = compareHists[i]?.points ?? [];
+                const validCloses = pts.map((p) => p.c).filter((v): v is number => v != null);
+                const lastClose = validCloses[validCloses.length - 1] ?? null;
+                const firstClose = validCloses[0] ?? null;
+                const cChg = lastClose != null && firstClose != null ? lastClose - firstClose : 0;
+                const cPct = c.series.filter((v): v is number => v != null).at(-1) ?? 0;
+                const cUp = cChg >= 0;
+                return (
+                  <tr key={c.sym} className="hairline-t">
+                    <td className="px-4 py-2">
+                      <span className="mono flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: c.color }}>
+                        <span className="h-2 w-2 rounded-full" style={{ background: c.color }} />
+                        {c.sym}
+                      </span>
+                    </td>
+                    <td className="mono px-3 py-2 text-right text-[12px]">
+                      {lastClose != null ? fmtNum(lastClose) : "—"}
+                    </td>
+                    <td className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}>
+                      {cUp ? "+" : ""}
+                      {fmtNum(cChg)}
+                    </td>
+                    <td className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}>
+                      {cUp ? "+" : ""}
+                      {fmtNum(cPct)}%
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {showAi && (
         <div className="hairline-t flex items-start gap-3 bg-[color:var(--color-ai-bg)] px-5 py-3">

@@ -27,8 +27,8 @@ const MAX_TILES = 50;
 // day where one name is up +8% and the rest up ~0.3% renders almost entirely white, because
 // each tile is normalised against that +8% extreme -- so any non-flat move gets at least
 // FLOOR% of its side's color, and the darkest gainer/loser reaches PEAK%.
-const TINT_FLOOR = 26;
-const TINT_PEAK = 82;
+const TINT_FLOOR = 75;
+const TINT_PEAK = 100;
 
 function HeatmapPage() {
   const { data, isLoading, isError, error, refetch } = useUniverse();

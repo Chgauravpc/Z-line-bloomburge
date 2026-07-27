@@ -1,5 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useFeed } from "@/hooks/use-feed";
@@ -128,13 +127,18 @@ function FeedRow({
   const halfSpread = (row.ask - row.bid) / 2;
   const bid = price - halfSpread;
   const ask = price + halfSpread;
+  const navigate = useNavigate();
 
   return (
-    <tr className="hairline-t transition hover:bg-surface">
+    <tr
+      onClick={() => navigate({ to: "/company/$symbol", params: { symbol: row.sym } })}
+      className="hairline-t cursor-pointer transition hover:bg-surface"
+    >
       <td className="px-3 py-1.5">
         <Link
           to="/company/$symbol"
           params={{ symbol: row.sym }}
+          onClick={(e) => e.stopPropagation()}
           className="mono text-[12px] font-semibold text-foreground hover:text-primary"
         >
           {row.sym}

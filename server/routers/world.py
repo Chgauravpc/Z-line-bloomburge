@@ -13,7 +13,7 @@ def _rows(pairs: list[tuple[str, str]], quotes: dict) -> list[WorldRow]:
         q = quotes.get(sym)
         if not q:
             continue
-        out.append(WorldRow(n=name, v=q["v"], c=q["c"]))
+        out.append(WorldRow(n=name, sym=sym, v=q["v"], c=q["c"]))
     return out
 
 

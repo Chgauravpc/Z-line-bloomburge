@@ -73,15 +73,21 @@ export function NewsFeed({
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  <a
-                    href={n.link ?? undefined}
-                    target={n.link ? "_blank" : undefined}
-                    rel="noreferrer"
-                    className="inline-flex items-start gap-1 text-[13px] font-semibold leading-snug text-foreground hover:text-primary"
-                  >
-                    {n.title}
-                    {n.link && <ExternalLink className="mt-0.5 h-2.5 w-2.5 shrink-0" />}
-                  </a>
+                  {n.link ? (
+                    <a
+                      href={n.link}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex items-start gap-1 text-[13px] font-semibold leading-snug text-foreground hover:text-primary"
+                    >
+                      {n.title}
+                      <ExternalLink className="mt-0.5 h-2.5 w-2.5 shrink-0" />
+                    </a>
+                  ) : (
+                    <span className="text-[13px] font-semibold leading-snug text-foreground">
+                      {n.title}
+                    </span>
+                  )}
                   {showSummary && n.summary && (
                     <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
                       {n.summary}

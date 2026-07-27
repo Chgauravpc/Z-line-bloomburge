@@ -51,6 +51,7 @@ export type HistoryPeriod = "1D" | "5D" | "1M" | "3M" | "6M" | "YTD" | "1Y" | "5
 
 export type WorldRow = {
   n: string;
+  sym: string;
   v: number;
   c: number;
 };

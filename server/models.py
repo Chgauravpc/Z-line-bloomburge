@@ -58,6 +58,7 @@ class HistoryResponse(BaseModel):
 
 class WorldRow(BaseModel):
     n: str
+    sym: str
     v: float
     c: float
 

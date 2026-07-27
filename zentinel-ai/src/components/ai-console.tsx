@@ -54,7 +54,7 @@ export function AiConsole({ context }: { context?: string }) {
     setMessages((m) => [...m, { role: "user", text: q }]);
     setInput("");
     copilot.mutate(
-      { question: q, history },
+      { question: q, history, context },
       {
         onSuccess: (res) => setMessages((m) => [...m, { role: "ai", text: res.answer }]),
         onError: (err) =>
