@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from server import config, llm
-from server.modeling import store, uploads
+from server.modeling import schema, store, templates, uploads
 from server.routers import model_copilot
 
 
@@ -104,8 +104,29 @@ def test_sec_seed_reports_only_what_the_cache_holds(monkeypatch):
                                     "asOf": "2025-12-31", "trend": []}})
     out = model_copilot._get_sec_financials("nsc")
     assert "3100000000" in out.replace(".0", "") or "3.1e+09" in out
-    assert "NOT a full statement" in out
+    assert "NOT a complete statement" in out
     assert "liabilities" not in out
+    # The cached entry carries no annual figures, so the annual block must be absent rather than
+    # present-and-empty: an empty object reads as "the filer reports nothing", which is a
+    # different claim from "we did not fetch it". Matched as a dict key, not as a substring --
+    # the note names the block too, and that mention is not the block.
+    assert "'annualIncomeStatement':" not in out
+
+
+def test_the_sec_seed_separates_annual_figures_from_the_latest_quarter(monkeypatch):
+    """Mixing the two silently multiplies a margin by about four. The payload keeps them in
+    different blocks and the note says which is which, so the model cannot pair them by accident
+    without ignoring a label it was handed."""
+    from server.cache import cache
+    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "revAnnual": 12.2e9, "cogs": 7.0e9,
+                                    "grossProfit": 5.2e9, "da": 1.4e9, "netIncomeAnnual": 2.9e9,
+                                    "asOf": "2025-12-31", "trend": []}})
+    out = model_copilot._get_sec_financials("nsc")
+    assert "'annualIncomeStatement':" in out
+    assert "'latestQuarter':" in out
+    assert "12200000000" in out.replace(".0", "") or "1.22e+10" in out
+    assert "FULL-YEAR" in out and "QUARTER" in out
 
 
 def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
@@ -116,6 +137,8 @@ def test_sec_seed_says_so_when_there_is_nothing(monkeypatch):
     assert "no SEC financial data" in out
     assert "do not supply your own" in out
 
+# The comps tools (get_peer_candidates, get_comps_financials, build_comps) are covered in
+# tests/test_modeling_comps.py, alongside the engine they feed.
 
 # --- uploads ----------------------------------------------------------------------------
 
@@ -312,8 +335,129 @@ def test_tool_schema_descriptions_forbid_supplying_derived_values():
                  if t["function"]["name"] == "build_model")
     desc = build["function"]["description"]
     assert "never a subtotal" in desc
-    for key in ("income_statement", "balance_sheet", "cash_flow", "dcf", "three_statement"):
+    assert "dcf" in desc
+    # Whatever is advertised, the prohibition is what the description must carry: the agent may
+    # name sections and assumptions and never a computed figure. The statement types made this
+    # sharper rather than softer -- they are the models with the most subtotals to smuggle.
+    for key in ("income_statement", "balance_sheet", "cash_flow", "three_statement"):
         assert key in desc
+    derived = {d.key for m in schema.MODEL_TYPES.values() for d in m.derived}
+    for key in ("gross_profit", "net_income", "ebitda", "balance_check"):
+        assert key in derived
+        assert f"'{key}'" not in desc, f"{key} is derived and must not read as a field to supply"
+
+
+def _desc(name):
+    return " ".join(next(t["function"]["description"] for t in model_copilot.TOOL_SCHEMAS
+                         if t["function"]["name"] == name).split())
+
+
+def _session():
+    return model_copilot.Session(None)
+
+
+def test_every_advertised_tool_has_an_implementation_and_a_dispatch_entry():
+    """The roster, the impl map and the dispatch must name the same tools.
+
+    `TOOL_IMPLS` exists so a description can be checked against the function that serves it:
+    `_tools` binds most of them into session-carrying lambdas, and a lambda has no docstring,
+    which is the mechanical reason this router never got the schema/docstring guard
+    `copilot.py` has had since the get_quote incident. A map that drifts out of step with the
+    schemas would silently exempt whatever fell out of it.
+    """
+    advertised = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert advertised == set(model_copilot.TOOL_IMPLS), "TOOL_IMPLS is out of step with the schemas"
+    assert advertised == set(model_copilot._tools(_session())), "dispatch is out of step"
+    for name, fn in model_copilot.TOOL_IMPLS.items():
+        assert callable(fn), f"{name} maps to something that is not callable"
+
+
+def test_tool_descriptions_do_not_contradict_their_implementations():
+    """Three descriptions had drifted into saying the opposite of what the code does.
+
+    A description is not documentation -- it is the prompt text the model reads to decide when
+    and how to call a tool -- so each of these was a live behaviour bug. They are pinned
+    individually rather than by comparing text with the docstring, because unlike `copilot.py`
+    this router deliberately writes descriptions for the model and docstrings for the engineer,
+    and forcing them equal would wreck both.
+    """
+    # Ranked by SIC industry first since the peer-selection fix; sector-and-size ranking is the
+    # DISCARDED approach that handed Norfolk Southern a peer set of Honeywell and Northrop.
+    peers = _desc("get_peer_candidates").lower()
+    assert "industry" in peers, "the ranking is industry-first and the model needs to know"
+    assert "same gics sector, ranked by market-cap proximity" not in peers, (
+        "this advertises the ranking the code was changed to stop doing")
+
+    # Reaches every advertised type, not just the DCF. The opening sentence outlived the v1
+    # scope lock by thirteen model types.
+    build = _desc("build_model")
+    assert not build.startswith("Build a DCF valuation workbook"), (
+        "build_model introduces itself as the DCF tool but serves "
+        f"{len(model_copilot._ADVERTISED)} types")
+    for key in ("three_statement", "lbo", "merger", "sotp"):
+        assert key in build, f"{key} is advertised but the model is never told build_model does it"
+
+    # Read-only. build_comps re-reads every figure server-side, so retyping from here is wasted
+    # rounds against a guardrail the description used to argue against.
+    financials = _desc("get_comps_financials").lower()
+    assert "not an input path" in financials or "not for" in financials, (
+        "the docstring calls this explicitly not an input path; the description must agree")
+    assert "for use as comps model inputs" not in financials
+
+
+# What each tool's description MUST say and MUST NOT say, as lowercase substrings.
+#
+# The pins above cover the three that had already drifted. This covers the roster, and it exists
+# because of how the drift got in: nothing forced a NEW tool's description to be checked at all.
+# `get_segment_candidates` was added to a router with a guard on it and slipped past that guard
+# entirely, which is the same unguarded-roster problem one level up.
+#
+# Deliberately not a docstring comparison and not a keyword heuristic. This router writes
+# descriptions for the model and docstrings for engineers, and two implementations have no
+# docstring at all, so equality would wreck both; and a "does the description repeat a guardrail"
+# rule flags tools whose description is perfectly accurate. Making the CHECKS roster-complete is
+# the honest version: adding a tool means stating what its prompt text has to claim.
+_DESCRIPTION_PINS = {
+    # "never a complete statement" is the honest bit: the tool is a seed, and a model told
+    # otherwise backs operating expenses out of the totals it was given.
+    "get_sec_financials":     (["as-filed", "never a complete statement"], []),
+    "get_uploaded_inputs":    (["attached"], []),
+    "get_peer_candidates":    (["industry"], ["same gics sector, ranked by market-cap"]),
+    "get_segment_candidates": (["suggestion", "confirm", "source"], ["sourced segments"]),
+    "get_comps_financials":   (["read-only"], ["for use as comps model inputs"]),
+    "get_cost_of_capital":    (["read-only"], []),
+    "build_model":            (["model_type"], ["build a dcf valuation workbook"]),
+    "build_comps":            (["only the target"], []),
+    "build_ratios":           (["ticker"], []),
+}
+
+
+def test_every_tool_in_the_roster_has_its_description_pinned():
+    """A tool added without a pin is a description nobody checks -- which is how this started."""
+    advertised = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert advertised == set(_DESCRIPTION_PINS), (
+        "state what the new tool's description must and must not say: "
+        f"{sorted(advertised ^ set(_DESCRIPTION_PINS))}")
+
+
+@pytest.mark.parametrize("name", sorted(_DESCRIPTION_PINS))
+def test_a_tool_description_claims_what_it_should_and_nothing_it_should_not(name):
+    desc = _desc(name).lower()
+    must, must_not = _DESCRIPTION_PINS[name]
+    for phrase in must:
+        assert phrase in desc, f"{name}: description no longer says {phrase!r}"
+    for phrase in must_not:
+        assert phrase not in desc, f"{name}: description has drifted back to {phrase!r}"
+
+
+def test_comps_tools_are_scoped_and_numberless():
+    names = {t["function"]["name"] for t in model_copilot.TOOL_SCHEMAS}
+    assert {"get_peer_candidates", "get_comps_financials", "build_comps"} <= names
+    comps = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_comps")
+    desc = comps["function"]["description"].lower()
+    # The agent passes only tickers; it must not pass figures or multiples.
+    assert "only the target" in desc and "do not pass any numbers" in desc
 
 
 def test_system_prompt_forbids_inventing_and_renaming():
@@ -321,3 +465,173 @@ def test_system_prompt_forbids_inventing_and_renaming():
     assert "NEVER INVENT A FIGURE" in p
     assert "LINE ITEMS ARE THE USER'S" in p
     assert "ASK THE USER FOR IT" in p
+
+
+def test_every_advertised_model_type_is_one_the_engine_can_actually_build():
+    """The list was widened one entry at a time as each model was finished, rather than exposing
+    everything in MODEL_TYPES -- which would offer a model the moment it existed in the engine,
+    tested or not. Now that all of them are finished the guard inverts: nothing may be advertised
+    that the engine cannot build, so a key deleted or renamed in the schema fails here instead of
+    at a user's request."""
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "dcf" in desc and "debt_schedule" in desc
+    for key in model_copilot._ADVERTISED:
+        assert key in schema.MODEL_TYPES, f"{key} is advertised but not a model type"
+        assert key in templates.BUILDERS, f"{key} is advertised with no builder"
+        assert key in desc, f"{key} is advertised but absent from the tool description"
+    # comps and ratios have their own tools, because they source their own figures rather than
+    # taking a spec of the user's rows.
+    assert "comps" not in model_copilot._ADVERTISED
+    assert "ratios" not in model_copilot._ADVERTISED
+
+
+def test_no_model_type_is_stranded_in_the_engine():
+    """The v1 scope lock is fully lifted, so every type the engine can build is reachable --
+    through build_model, or through a tool of its own. A type in MODEL_TYPES that no tool exposes
+    is dead weight a reader would mistake for a feature."""
+    own_tool = {"comps", "ratios"}
+    stranded = set(schema.MODEL_TYPES) - set(model_copilot._ADVERTISED) - own_tool
+    assert not stranded, f"built but unreachable: {sorted(stranded)}"
+
+
+def test_the_debt_schedule_tranche_shape_is_documented_for_the_model():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "tranches" in desc
+    assert "FRACTIONS" in desc, "a rate sent as 7.5 rather than 0.075 is a hundredfold error"
+
+
+def test_precedents_is_advertised_with_its_source_requirement():
+    """The terminal cannot source deal data, so the tool description has to say the figures are the
+    user's -- otherwise the model has no reason not to supply them from memory."""
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "precedents" in desc
+    assert "source` is REQUIRED" in desc or "source is REQUIRED" in desc
+    assert "cannot source deal data" in desc
+
+
+def test_the_prompt_forbids_supplying_transactions_from_memory():
+    p = model_copilot.SYSTEM_PROMPT
+    assert "THE TERMINAL HAS NO DEAL DATA" in p
+    assert "Do NOT list deals from memory" in p
+    assert "invented history" in p
+
+
+def test_merger_is_advertised_with_its_mix_constraint():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "merger" in desc
+    assert "MUST sum to 1" in desc
+    assert "both are derived" in desc, "the model must not supply pro-forma EPS or the accretion"
+
+
+def test_the_prompt_makes_the_copilot_ask_how_a_deal_is_funded():
+    """A deal can be accretive on one mix and dilutive on another, so assuming all cash is not a
+    harmless default."""
+    p = model_copilot.SYSTEM_PROMPT
+    assert "accretive on one mix and dilutive on another" in p
+    assert "ask rather than assuming all cash" in p
+    assert "breakeven synergies" in p
+
+
+def test_sotp_is_advertised_with_its_sourcing_and_negative_segment_rules():
+    build = next(t for t in model_copilot.TOOL_SCHEMAS
+                 if t["function"]["name"] == "build_model")
+    desc = build["function"]["description"]
+    assert "sotp" in desc
+    assert "REQUIRED per segment" in desc
+    assert "negative segment" in desc
+
+
+def test_the_prompt_records_why_segments_are_not_auto_sourced():
+    """The measurement behind the decision, where the copilot will see it: without the reason, a
+    future change could quietly wire the unreliable scraper back in."""
+    p = model_copilot.SYSTEM_PROMPT
+    assert "segment reader is unreliable" in p
+    assert "Corporate And Eliminations" in p
+
+
+# --- a turn must never reach the user blank --------------------------------------------------
+#
+# run_tools reports "the model produced no text" as "" and the router only guarded against None,
+# so an empty string passed straight through as an empty chat bubble. Measured against the live
+# model this happened on roughly two first attempts in five.
+
+def _chat(client, monkeypatch, answers, key="k"):
+    """Drive one turn with a scripted sequence of run_tools return values."""
+    calls = []
+
+    def fake(messages, tools, fns, **kw):
+        calls.append(1)
+        return answers[min(len(calls) - 1, len(answers) - 1)]
+
+    monkeypatch.setattr(model_copilot.llm, "run_tools", fake)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "build me something", "history": []})
+    return r, calls
+
+
+def test_an_empty_answer_with_no_workbook_is_retried_once(client, monkeypatch):
+    r, calls = _chat(client, monkeypatch, ["", "here is your model"])
+    assert len(calls) == 2, "the nothing-at-all case must be retried"
+    assert r.json()["answer"] == "here is your model"
+
+
+def test_a_normal_answer_is_not_retried(client, monkeypatch):
+    _r, calls = _chat(client, monkeypatch, ["all done"])
+    assert len(calls) == 1, "a retry on a good turn would double latency and token spend"
+
+
+def test_two_empty_answers_report_the_failure_rather_than_a_blank(client, monkeypatch):
+    r, calls = _chat(client, monkeypatch, ["", ""])
+    assert len(calls) == 2
+    answer = r.json()["answer"]
+    assert answer.strip(), "a blank chat bubble is not an answer"
+    assert "returned nothing" in answer
+
+
+def test_whitespace_only_counts_as_empty(client, monkeypatch):
+    r, _calls = _chat(client, monkeypatch, ["   \n  ", "  "])
+    assert "returned nothing" in r.json()["answer"]
+
+
+def test_an_empty_answer_that_built_a_workbook_describes_the_file(client, monkeypatch):
+    """The model can finish its tool calls and then say nothing. There IS something to report,
+    and it is not the figures -- those live in the workbook where they can be seen computed."""
+    built = {"token": "abc", "filename": "demo-dcf.xlsx", "url": "/api/model/download/abc"}
+
+    def fake(messages, tools, fns, **kw):
+        # Reach into the session the router passed to the tools and record a download, the way a
+        # real build_model call does.
+        fake.session.download = built
+        return ""
+
+    real_tools = model_copilot._tools
+
+    def spy(session):
+        fake.session = session
+        return real_tools(session)
+
+    monkeypatch.setattr(model_copilot, "_tools", spy)
+    monkeypatch.setattr(model_copilot.llm, "run_tools", fake)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "build a dcf", "history": []})
+    d = r.json()
+    assert d["download"]["filename"] == "demo-dcf.xlsx"
+    assert "demo-dcf.xlsx" in d["answer"]
+    assert "live formula" in d["answer"]
+
+
+def test_a_failed_call_is_still_distinguished_from_an_empty_one(client, monkeypatch):
+    """None means the call failed; "" means the model said nothing. Different causes, and the
+    user is told which."""
+    monkeypatch.setattr(model_copilot.llm, "run_tools", lambda *a, **k: None)
+    monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
+    r = client.post("/api/model/chat", json={"question": "x", "history": []})
+    assert "model call failed" in r.json()["answer"]

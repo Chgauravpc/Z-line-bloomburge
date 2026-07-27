@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WorldRouteImport } from './routes/world'
 import { Route as ScreenerRouteImport } from './routes/screener'
+import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as PortfolioRouteImport } from './routes/portfolio'
 import { Route as NewsRouteImport } from './routes/news'
 import { Route as ModelRouteImport } from './routes/model'
@@ -19,6 +20,7 @@ import { Route as HeatmapRouteImport } from './routes/heatmap'
 import { Route as FeedRouteImport } from './routes/feed'
 import { Route as EconRouteImport } from './routes/econ'
 import { Route as EarningsRouteImport } from './routes/earnings'
+import { Route as AnalysisRouteImport } from './routes/analysis'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as InstrumentSymbolRouteImport } from './routes/instrument.$symbol'
 import { Route as CompanySymbolRouteImport } from './routes/company.$symbol'
@@ -31,6 +33,11 @@ const WorldRoute = WorldRouteImport.update({
 const ScreenerRoute = ScreenerRouteImport.update({
   id: '/screener',
   path: '/screener',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProfileRoute = ProfileRouteImport.update({
+  id: '/profile',
+  path: '/profile',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PortfolioRoute = PortfolioRouteImport.update({
@@ -73,6 +80,11 @@ const EarningsRoute = EarningsRouteImport.update({
   path: '/earnings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AnalysisRoute = AnalysisRouteImport.update({
+  id: '/analysis',
+  path: '/analysis',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
@@ -91,6 +103,7 @@ const CompanySymbolRoute = CompanySymbolRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
   '/feed': typeof FeedRoute
@@ -99,6 +112,7 @@ export interface FileRoutesByFullPath {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -106,6 +120,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
   '/feed': typeof FeedRoute
@@ -114,6 +129,7 @@ export interface FileRoutesByTo {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -122,6 +138,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
   '/feed': typeof FeedRoute
@@ -130,6 +147,7 @@ export interface FileRoutesById {
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
+  '/profile': typeof ProfileRoute
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
@@ -139,6 +157,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/analysis'
     | '/earnings'
     | '/econ'
     | '/feed'
@@ -147,6 +166,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -154,6 +174,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/analysis'
     | '/earnings'
     | '/econ'
     | '/feed'
@@ -162,6 +183,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -169,6 +191,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/analysis'
     | '/earnings'
     | '/econ'
     | '/feed'
@@ -177,6 +200,7 @@ export interface FileRouteTypes {
     | '/model'
     | '/news'
     | '/portfolio'
+    | '/profile'
     | '/screener'
     | '/world'
     | '/company/$symbol'
@@ -185,6 +209,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AnalysisRoute: typeof AnalysisRoute
   EarningsRoute: typeof EarningsRoute
   EconRoute: typeof EconRoute
   FeedRoute: typeof FeedRoute
@@ -193,6 +218,7 @@ export interface RootRouteChildren {
   ModelRoute: typeof ModelRoute
   NewsRoute: typeof NewsRoute
   PortfolioRoute: typeof PortfolioRoute
+  ProfileRoute: typeof ProfileRoute
   ScreenerRoute: typeof ScreenerRoute
   WorldRoute: typeof WorldRoute
   CompanySymbolRoute: typeof CompanySymbolRoute
@@ -213,6 +239,13 @@ declare module '@tanstack/react-router' {
       path: '/screener'
       fullPath: '/screener'
       preLoaderRoute: typeof ScreenerRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/profile': {
+      id: '/profile'
+      path: '/profile'
+      fullPath: '/profile'
+      preLoaderRoute: typeof ProfileRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/portfolio': {
@@ -271,6 +304,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EarningsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/analysis': {
+      id: '/analysis'
+      path: '/analysis'
+      fullPath: '/analysis'
+      preLoaderRoute: typeof AnalysisRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/': {
       id: '/'
       path: '/'
@@ -297,6 +337,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AnalysisRoute: AnalysisRoute,
   EarningsRoute: EarningsRoute,
   EconRoute: EconRoute,
   FeedRoute: FeedRoute,
@@ -305,6 +346,7 @@ const rootRouteChildren: RootRouteChildren = {
   ModelRoute: ModelRoute,
   NewsRoute: NewsRoute,
   PortfolioRoute: PortfolioRoute,
+  ProfileRoute: ProfileRoute,
   ScreenerRoute: ScreenerRoute,
   WorldRoute: WorldRoute,
   CompanySymbolRoute: CompanySymbolRoute,

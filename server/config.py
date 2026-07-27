@@ -1730,8 +1730,15 @@ PUC_SYNC_LIMIT = 200
 PUC_STATE_SOCRATA_CONFIGS: dict[str, dict] = {}
 
 LLM_ENABLED = True
-LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
-LLM_MODEL_FALLBACK = "openai/gpt-oss-20b:free"
+# gpt-oss-20b leads because it actually emits tool calls. Nemotron does so for a single
+# trivial tool, but with this codebase's real tool sets it writes an imitation of a call --
+# {"tool": "get_financial_data", ...} as message TEXT, naming a tool that does not exist --
+# and loops until the round limit. Measured on the modeling copilot's own build_comps prompt:
+# gpt-oss-20b called build_comps once and returned a workbook; nemotron produced no tool call
+# and no file. It stays as the fallback rather than being dropped, since a wrong-shaped answer
+# still beats no answer when the first model is unavailable.
+LLM_MODEL = "openai/gpt-oss-20b:free"
+LLM_MODEL_FALLBACK = "nvidia/nemotron-3-super-120b-a12b:free"
 LLM_MAX_TOKENS = 4000
 LLM_TIMEOUT_SEC = (10, 60)
 LLM_MAX_TOOL_ROUNDS = 6
@@ -1776,6 +1783,33 @@ SEC_RAG_MAX_CHUNKS_PER_TICKER = 60
 RAG_SEC_PREFILTER_K = 8
 SEC_RAG_FORMS = ("10-K", "10-Q")
 
+# Stock Analyser (server/risk_analytics.py, server/routers/analysis.py)
+# Report generation is one metered LLM request (see llm.run_tools with no tools), cached
+# per (ticker, capital, horizon) so switching tabs never re-spends it. Gated the same way
+# SEC/MODELING are -- a Python constant, not an env var, checked at router-registration time.
+ANALYSIS_ENABLED = True
+ANALYSIS_HISTORY_PERIOD = "1Y"  # key into PERIOD_MAP; the lookback for vol/VaR/drawdown/scenarios
+ANALYSIS_RISK_FREE_RATE_ANNUAL = 0.04  # Sharpe ratio; not read live off the yield curve yet
+ANALYSIS_CACHE_TTL_SEC = 15 * 60
+# Bounded, oldest-first eviction (server/analysis_store.py) -- this is keyed by ticker, which
+# is user-influenced input, so it must NOT live in the global cache.py dict: that cache has no
+# eviction path and is meant only for the fixed, small set of background-swept keys.
+ANALYSIS_STORE_MAX_ENTRIES = 300
+ANALYSIS_NEWS_MAX = 8
+ANALYSIS_FILING_QUERIES = (
+    "risk factors",
+    "competition and competitive threats",
+    "revenue concentration and customer dependence",
+    "regulatory and legal proceedings",
+)
+ANALYSIS_FILING_PASSAGES_PER_QUERY = 3
+ANALYSIS_ASK_HISTORY_MAX_MSGS = 20
+# Peer-relative valuation (server/peers.py). Wider than the comps DISPLAY table's 3-8 peers
+# (MAX_PEER_SUGGESTIONS in routers/model_copilot.py) because a median only gets more honest
+# with more names, whereas a table that wide would be unreadable.
+ANALYSIS_VALUATION_MAX_PEERS = 12
+ANALYSIS_VALUATION_MIN_PEERS = 3
+
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.
@@ -1784,8 +1818,16 @@ MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
 MODELING_UPLOAD_MAX_ROWS = 400
 MODELING_UPLOAD_MAX_COLS = 24
-MODELING_MAX_PERIODS = 12
+# 16 rather than 12 so a 13-week cash flow fits. The cap exists to bound sheet width and payload
+# size, not to express a view about how many columns a model should have, and 13 weekly columns is
+# a standard treasury product. schema.validate reads this rather than carrying its own number --
+# it used to hardcode 12 while uploads.py read the constant, so the two could drift apart.
+MODELING_MAX_PERIODS = 16
 MODELING_MAX_ROWS_PER_SECTION = 40
+# Cases BESIDE the base, so 3 means base/upside/downside/stress. Each one adds a column to the
+# assumption block; past a handful the block stops being readable and the reader would be better
+# served by the sensitivity grid, which varies two drivers continuously.
+MODELING_MAX_SCENARIOS = 3
 MODELING_MAX_FORECAST_PERIODS = 10
 # Workbooks and parsed uploads live in a process-local dict (server/modeling/store.py).
 # A restart drops them, which is correct: neither is a record, only a handoff buffer.

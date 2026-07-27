@@ -15,6 +15,7 @@ const KEYS: { key: string; to?: string; action?: () => void }[] = [
   { key: "F10", to: "/screener" },
   { key: "F11", to: "/model" },
   { key: "F12", action: () => aiConsoleState.toggle() },
+  { key: "F13", to: "/analysis" },
 ];
 
 export function FunctionKeyBar() {

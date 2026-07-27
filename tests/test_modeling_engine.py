@@ -245,7 +245,7 @@ def test_dcf_revenue_section_uses_caller_labels_and_is_not_double_projected():
 def test_dcf_sensitivity_grid_recomputes_rather_than_restating():
     data, _ = modeling.build(dcf_spec())
     ws = load(data).active
-    grid = [v for v in formulas(ws) if v.startswith("=(SUMPRODUCT(")]
+    grid = [v for v in formulas(ws) if "SUMPRODUCT(" in v]
     assert len(grid) == 25
     assert all("^-" in v and "/$B$" in v for v in grid)
 
@@ -301,6 +301,66 @@ def test_three_statement_links_by_role_not_by_label():
     assert tie.startswith("=B") and "'Cash Flow'!" in tie
 
 
+def test_the_balance_sheet_names_the_rows_blocking_its_forecast():
+    """A withheld block is only honest if the user is told which row to fix.
+
+    'The balance sheet has no forecast columns' is not actionable; "'Regulatory assets' and
+    'First mortgage bonds' have no driver" is. The rows are named with the CALLER's own labels,
+    because that is what they will look for.
+    """
+    spec = {
+        "model_type": "three_statement",
+        "periods": ["FY2025"],
+        "forecast_periods": ["FY2026"],
+        "sections": {
+            "revenue": [{"label": "Turbine capacity payments", "values": [460.0]}],
+            "operating": [{"label": "Cash from customers", "values": [90.0]}],
+            "assets": [{"label": "Treasury float", "values": [40.0], "role": "cash"},
+                       {"label": "Regulatory assets", "values": [300.0]}],
+            "liabilities": [{"label": "First mortgage bonds", "values": [180.0]}],
+            "equity": [{"label": "Accumulated surplus", "values": [160.0],
+                        "role": "retained_earnings"}],
+        },
+        "assumptions": {"tax_rate": 0.24, "revenue_growth": 0.05, "cost_growth": 0.03,
+                        "opening_cash": 25.0},
+    }
+    _data, summary = modeling.build(spec)
+    block = next(o for o in summary["omitted"]
+                 if o["block"] == "forecast columns on the balance sheet")
+    assert "Regulatory assets" in block["needs"]
+    assert "First mortgage bonds" in block["needs"]
+    assert "Treasury float" not in block["needs"], "a driven row is not a blocker"
+
+
+def test_a_fully_driven_balance_sheet_would_forecast():
+    """The predicate sub-plan A extends, pinned on its own.
+
+    No balance sheet can satisfy this today: `liabilities` is a required section and there is no
+    liability role, so every real spec has at least one undriven row. That is exactly why it is
+    tested directly -- when role='debt' is wired in and joins FORECAST_DRIVEN_BS_ROLES, this is
+    the contract that says the forecast column comes back, and it should already be green rather
+    than being written by whoever does that work.
+    """
+    driven = {
+        "forecast_periods": ["FY2026"],
+        "sections": {
+            "assets": [{"label": "Treasury float", "values": [40.0], "role": "cash"}],
+            "liabilities": [],
+            "equity": [{"label": "Surplus", "values": [160.0], "role": "retained_earnings"}],
+        },
+    }
+    assert schema.balance_sheet_forecastable(driven)
+    assert schema.undriven_balance_sheet_rows(driven) == []
+
+    undriven = dict(driven, sections=dict(
+        driven["sections"], liabilities=[{"label": "Bonds", "values": [180.0]}]))
+    assert not schema.balance_sheet_forecastable(undriven)
+    assert schema.undriven_balance_sheet_rows(undriven) == ["Bonds"]
+
+    # No forecast periods is not a driver problem, and must not be reported as one.
+    assert not schema.balance_sheet_forecastable(dict(driven, forecast_periods=[]))
+
+
 def ws_formula(ws, label, c):
     val = ws.cell(row_of(ws, label), c).value
     assert isinstance(val, str) and val.startswith("="), f"{label} col {c} = {val!r}"
@@ -337,8 +397,12 @@ def test_non_numeric_values_are_rejected():
 
 
 def test_unknown_model_type():
-    with pytest.raises(modeling.SpecIncomplete):
-        modeling.build({"model_type": "lbo", "periods": ["FY2025"]})
+    # This used to use "lbo" as its example of an unknown type. The LBO now exists, so the test
+    # was repointed rather than deleted -- an unknown model_type still has to be refused, and a
+    # name nobody will ever implement keeps saying so.
+    with pytest.raises(modeling.SpecIncomplete) as exc:
+        modeling.build({"model_type": "haruspicy", "periods": ["FY2025"]})
+    assert any("unknown model_type" in p for p in exc.value.problems)
 
 
 def test_unknown_role_is_rejected():
@@ -349,6 +413,17 @@ def test_unknown_role_is_rejected():
     assert any("role" in p for p in exc.value.problems)
 
 
+# A figure that one model computes is, in another, sometimes a genuine input. credit_capacity is
+# point-in-time: it has no statements to compute EBIT or EBITDA FROM, and both are terms the credit
+# agreement DEFINES -- the user reads them off the contract, and a covenant's "EBITDA" routinely
+# differs from the income statement's by add-backs the agreement names. Deriving them here would
+# quietly substitute our arithmetic for the lender's. Anything added to this set needs the same
+# argument: the model must have no way to derive the figure itself, which the per-model assertion
+# below enforces unconditionally.
+_INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER = {("credit_capacity", "ebit"),
+                                          ("credit_capacity", "ebitda")}
+
+
 def test_spec_has_no_field_for_a_derived_figure():
     """The structural half of the no-fabrication guarantee: a caller cannot name a subtotal
     or a valuation output anywhere in a spec, so there is no field to smuggle one through."""
@@ -356,11 +431,40 @@ def test_spec_has_no_field_for_a_derived_figure():
     for model in schema.MODEL_TYPES.values():
         derived_keys |= {d.key for d in model.derived}
     assert derived_keys
-    for model in schema.MODEL_TYPES.values():
+    for key, model in schema.MODEL_TYPES.items():
         section_keys = {s.key for s in model.sections}
         assumption_keys = {a.key for a in model.assumptions}
+        own_derived = {d.key for d in model.derived}
+
+        # No exceptions: a model may never accept as input something it computes itself.
+        assert not (section_keys & own_derived)
+        assert not (assumption_keys & own_derived)
+
+        allowed = {k for m, k in _INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER if m == key}
         assert not (section_keys & derived_keys)
-        assert not (assumption_keys & derived_keys)
+        assert not (assumption_keys & derived_keys) - allowed
+
+
+def test_every_cross_model_input_exception_is_still_needed():
+    """Stops the exception set outliving its reason -- if a key stops colliding, or the model
+    stops taking it, the entry has to go rather than quietly widening the guarantee."""
+    derived_keys = set()
+    for model in schema.MODEL_TYPES.values():
+        derived_keys |= {d.key for d in model.derived}
+    for model_key, field in _INPUT_IN_ONE_MODEL_DERIVED_IN_ANOTHER:
+        model = schema.MODEL_TYPES[model_key]
+        assert field in {a.key for a in model.assumptions} | {s.key for s in model.sections}
+        assert field in derived_keys
+
+
+def test_a_declared_section_is_one_the_validator_actually_reads():
+    """Model types whose rows arrive as a top-level list must declare no sections. A phantom
+    section is dead -- validate() dispatches to their bespoke validator before the generic section
+    path runs -- and it actively misleads: it reads as an instruction to send sections.<key>, which
+    validation then rejects with a message about a different field entirely."""
+    for key in ("comps", "precedents", "merger", "sotp", "variance", "credit_capacity"):
+        assert not schema.MODEL_TYPES[key].sections, (
+            f"{key} takes its rows top-level, so a declared section can never be validated")
 
 
 def test_filename_is_derived_from_the_company():
@@ -473,3 +577,62 @@ def test_a_genuine_zero_in_a_required_section_is_allowed():
     })
     data, _ = modeling.build(spec)
     assert "First mortgage bonds" in labels(load(data).active)
+
+
+# --- the font convention -----------------------------------------------------------------
+#
+# Blue input / black formula / green cross-sheet link is the standard banking convention, and it
+# is the layer that lets a reviewer tell an assumption from a calculation without clicking into
+# cells. Applied centrally in builder._mark_provenance, so these assertions also guard every
+# template written later.
+
+def _rgb(cell):
+    return cell.font.color.rgb if cell.font.color else None
+
+
+def test_supplied_figures_are_blue_and_formulas_are_black():
+    ws = load(modeling.build(income_spec())[0]).active
+    inputs, formulas = [], []
+    for row in ws.iter_rows():
+        for c in row:
+            if isinstance(c.value, str) and c.value.startswith("="):
+                formulas.append(c)
+            elif isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                inputs.append(c)
+    assert inputs and formulas
+    assert all(_rgb(c) == "000000FF" for c in inputs), "a supplied figure must read as an input"
+    assert all(_rgb(c) == "00000000" for c in formulas), "a calculation must read as a formula"
+
+
+def test_a_cross_sheet_link_is_green_and_a_local_formula_is_not():
+    data, _ = modeling.build({
+        "model_type": "three_statement", "company": "Harbour", "periods": ["FY2024"],
+        "forecast_periods": ["FY2025"],
+        "sections": {
+            "revenue": [{"label": "Freight haulage", "values": [500.0]}],
+            "cost_of_revenue": [{"label": "Coal and fuel oil purchased", "values": [400.0]}],
+            "operating": [{"label": "Cash from customers", "values": [90.0]}],
+            "assets": [{"label": "Treasury float", "values": [115.0], "role": "cash"},
+                       {"label": "Regulatory assets", "values": [200.0]}],
+            "liabilities": [{"label": "First mortgage bonds", "values": [200.0]}],
+            "equity": [{"label": "Accumulated surplus", "values": [115.0],
+                        "role": "retained_earnings"}],
+        },
+        "assumptions": {"tax_rate": 0.25, "revenue_growth": 0.10, "cost_growth": 0.05,
+                        "opening_cash": 25.0},
+    })
+    ws = load(data)["Balance Sheet"]
+    linked = [c for row in ws.iter_rows() for c in row
+              if isinstance(c.value, str) and "'!" in c.value]
+    local = [c for row in ws.iter_rows() for c in row
+             if isinstance(c.value, str) and c.value.startswith("=") and "'!" not in c.value]
+    assert linked, "the balance sheet should take forecast cash from the cash flow statement"
+    assert all(_rgb(c) == "00008000" for c in linked), "a link must read as coming from elsewhere"
+    assert all(_rgb(c) == "00000000" for c in local)
+
+
+def test_labels_are_not_recoloured_as_inputs():
+    """Colouring a row title blue would claim the label itself was typed in as a figure."""
+    ws = load(modeling.build(income_spec())[0]).active
+    label = ws.cell(row_of(ws, "Turbine capacity payments"), 1)
+    assert _rgb(label) != "000000FF"

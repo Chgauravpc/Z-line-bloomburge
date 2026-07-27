@@ -91,6 +91,20 @@ def _model_chain(primary: str) -> list[str]:
     return chain
 
 
+# How many times to re-issue an identical request that came back with nothing at all. The failure
+# is independent between calls at roughly one in three, so three retries takes a dead turn from
+# about 33% to under 2% -- and they only ever fire on a turn that would otherwise be wasted.
+_EMPTY_ROUND_RETRIES = 3
+
+
+def choice_finish(body: dict) -> str | None:
+    """Why the model stopped. 'length' means the token budget ran out mid-answer."""
+    try:
+        return body["choices"][0].get("finish_reason")
+    except (KeyError, IndexError, TypeError):
+        return None
+
+
 def run_tools(messages: list, tools: list, tool_fns: dict, *,
               model: str | None = None, max_rounds: int | None = None) -> str | None:
     # The assistant message carrying tool_calls must be appended to the transcript
@@ -110,29 +124,52 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
         if tools and not final_round:
             payload["tools"] = tools
 
-        body = None
-        for candidate in _model_chain(model):
-            payload["model"] = candidate
+        # A reasoning model sometimes finishes its private reasoning and then emits NEITHER a
+        # tool call nor a word of content -- finish_reason "stop", a few hundred completion
+        # tokens spent, and an empty message. Measured against gpt-oss-20b it happened on about
+        # one call in three, and it is the whole reason turns were reaching users blank.
+        #
+        # An identical retry clears it; a nudge message appended to the transcript does not, which
+        # was measured too. So retry the same request rather than trying to talk the model round.
+        # Note what is deliberately NOT done: the `reasoning` field is populated on these
+        # responses and is never used as an answer. It is private monologue, it routinely contains
+        # figures the model is still working out, and surfacing it would put invented numbers in
+        # front of a user -- the exact failure this whole copilot is built to prevent.
+        msg = body = None
+        for attempt in range(_EMPTY_ROUND_RETRIES + 1):
+            body = None
+            for candidate in _model_chain(model):
+                payload["model"] = candidate
+                try:
+                    body = _post(payload)
+                except LLMModelUnavailableError:
+                    log.warning("model %s unavailable -- trying next in the chain", candidate)
+                    continue
+                model = candidate
+                break
+            else:
+                log.error("no usable model: every slug in %s was withdrawn",
+                          _model_chain(model))
+                return None
+
+            if body is None:
+                return None
+
             try:
-                body = _post(payload)
-            except LLMModelUnavailableError:
-                log.warning("model %s unavailable -- trying next in the chain", candidate)
-                continue
-            model = candidate
-            break
-        else:
-            log.error("no usable model: every slug in %s was withdrawn",
-                      _model_chain(model))
-            return None
+                msg = body["choices"][0]["message"]
+            except (KeyError, IndexError, TypeError):
+                log.warning("openrouter response had no choices[0].message")
+                return None
 
-        if body is None:
-            return None
+            if (msg.get("tool_calls") or []) or (msg.get("content") or "").strip():
+                break
 
-        try:
-            msg = body["choices"][0]["message"]
-        except (KeyError, IndexError, TypeError):
-            log.warning("openrouter response had no choices[0].message")
-            return None
+            usage = body.get("usage") or {}
+            log.warning("model %s produced neither content nor a tool call on round %d "
+                        "(attempt %d/%d): finish_reason=%s, completion_tokens=%s of %s",
+                        model, round_no, attempt + 1, _EMPTY_ROUND_RETRIES + 1,
+                        choice_finish(body), usage.get("completion_tokens"),
+                        config.LLM_MAX_TOKENS)
 
         calls = msg.get("tool_calls") or []
         if not calls:

@@ -13,7 +13,7 @@ export const Route = createFileRoute("/model")({
       {
         name: "description",
         content:
-          "Build auditable Excel financial models — statements and DCF — where every derived cell is a live formula.",
+          "Build auditable Excel financial models — comps, precedents, DCF, LBO, merger, SOTP, debt schedules and ratio analysis — where every derived cell is a live formula.",
       },
       { property: "og:title", content: "Modeling · Z Terminal" },
       {
@@ -28,10 +28,21 @@ export const Route = createFileRoute("/model")({
 const MAX_TURNS = 10;
 
 const SUGGESTIONS = [
+  "Build a three-statement model for NSC from its SEC filings — ask me for the expense lines.",
+  "Build an income statement from these figures and reconcile it to EBITDA.",
+  "Build a comps table for NSC against its rail peers.",
+  "Run comparable companies for AAPL — suggest the peer set first.",
   "Build a DCF for NSC using its SEC financials — ask me for the assumptions.",
-  "Turn the file I just attached into an income statement with a 5-year forecast.",
-  "Build a balance sheet from these figures and prove it balances.",
-  "Build a linked three-statement model — I'll give you the line items.",
+  "Build a debt schedule: a revolver, a term loan and senior notes, with a cash sweep.",
+  "Run a ratio analysis for KO — margins, returns, leverage and working capital.",
+  "Model an LBO: 10x entry on 250 of EBITDA, five-year hold, and show me the returns.",
+  "Build a DCF for KO and derive the WACC from CAPM rather than assuming one.",
+  "Build a precedent transactions table — I'll give you the deals and their sources.",
+  "Is this merger accretive? Half cash half stock — I'll give you both sides' numbers.",
+  "Sum-of-the-parts for a utility: regulated on 11x, renewables on 14x.",
+  "How much more can we borrow at 4.0x leverage and 3.0x coverage before we trip a covenant?",
+  "Build a 13-week cash flow — I'll give you the weekly receipts and disbursements.",
+  "Budget variance for Q3: actual against budget by department, flag what's unfavourable.",
 ];
 
 type Turn = ModelChatTurn & { download?: ModelDownload };
@@ -139,18 +150,37 @@ function ModelPage() {
           <div className="text-[20px] font-semibold tracking-[0.2em] text-primary uppercase">
             Z Line GPT
           </div>
-          
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
+            Formula-driven Excel models
+          </h1>
+          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+            Statements · Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios ·
+            Credit capacity · 13-week cash · Variance
+          </p>
         </div>
 
         <section className="mb-4 rounded-lg border border-hairline bg-card p-3">
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Every derived cell is written as a live Excel formula over the figures you supply —
-              subtotals, EBIT, free cash flow, discount factors, enterprise value. The copilot never
-              writes a computed number and never invents one:{" "}
-              <span className="text-foreground">anything it does not have, it asks you for</span>.
-              Line items keep your own labels.
+              Fifteen auditable outputs: the{" "}
+              <span className="text-foreground">three statements</span> (linked, with a balance
+              check that must read zero), an <span className="text-foreground">IB comps table</span>
+              , a <span className="text-foreground">DCF</span>, a{" "}
+              <span className="text-foreground">debt schedule</span> with a cash sweep, a{" "}
+              <span className="text-foreground">ratio analysis</span>, an{" "}
+              <span className="text-foreground">LBO</span>,{" "}
+              <span className="text-foreground">precedent transactions</span>, a{" "}
+              <span className="text-foreground">merger model</span>, a{" "}
+              <span className="text-foreground">sum-of-the-parts</span>,{" "}
+              <span className="text-foreground">debt capacity</span> against your covenants, a{" "}
+              <span className="text-foreground">13-week cash flow</span>, and a{" "}
+              <span className="text-foreground">budget variance</span>. Every derived cell — EV,
+              EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
+              formula over sourced figures, and each driver traces to its SEC filing on a Sources
+              sheet. The copilot never writes a computed number and never invents one; a figure a
+              filing does not provide reads n/m rather than zero. For live prices, news, or general
+              market questions, use the AI Console (⌘/Ctrl-J).
             </p>
           </div>
         </section>

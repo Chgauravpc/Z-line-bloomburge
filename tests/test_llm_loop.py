@@ -447,3 +447,85 @@ def test_failover_is_disabled_when_no_fallback_is_configured(monkeypatch):
 
     assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
     assert len(fake.requests) == 1, "no fallback configured -- exactly one attempt"
+
+
+# --- a round that produces nothing is retried ------------------------------------------------
+#
+# gpt-oss-20b finishes its private reasoning and then emits NEITHER a tool call nor content --
+# finish_reason "stop", a few hundred completion tokens spent, an empty message. Measured at
+# roughly one call in three, and it was the reason turns reached users blank.
+
+def _reply(content=None, tool_calls=None):
+    msg = {"role": "assistant"}
+    if content is not None:
+        msg["content"] = content
+    if tool_calls:
+        msg["tool_calls"] = tool_calls
+    return {"choices": [{"message": msg, "finish_reason": "stop"}], "usage": {}}
+
+
+EMPTY = {"choices": [{"message": {"role": "assistant", "content": "",
+                                  "reasoning": "I have worked out the answer privately"},
+                      "finish_reason": "stop"}], "usage": {"completion_tokens": 224}}
+
+
+def test_an_empty_round_is_retried_until_the_model_answers(monkeypatch):
+    posts = []
+
+    def fake_post(payload):
+        posts.append(payload)
+        return EMPTY if len(posts) < 3 else _reply("here is the answer")
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}) == "here is the answer"
+    assert len(posts) == 3, "the dead rounds must be retried, not passed through"
+
+
+def test_the_retry_reissues_an_identical_request(monkeypatch):
+    """A nudge appended to the transcript was measured NOT to recover it, so the retry must be
+    the same request rather than a different conversation."""
+    seen = []
+    calls = []
+
+    def fake_post(payload):
+        seen.append([dict(m) for m in payload["messages"]])
+        calls.append(1)
+        return EMPTY if len(calls) < 2 else _reply("done")
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    llm.run_tools([{"role": "user", "content": "hi"}], [], {})
+    assert seen[0] == seen[1], "the retry must not alter the transcript"
+
+
+def test_a_good_round_is_not_retried(monkeypatch):
+    calls = []
+
+    def fake_post(payload):
+        calls.append(1)
+        return _reply("straight away")
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}) == "straight away"
+    assert len(calls) == 1
+
+
+def test_retries_are_bounded(monkeypatch):
+    calls = []
+
+    def fake_post(payload):
+        calls.append(1)
+        return EMPTY
+
+    monkeypatch.setattr(llm, "_post", fake_post)
+    llm.run_tools([{"role": "user", "content": "hi"}], [], {}, max_rounds=1)
+    assert len(calls) == llm._EMPTY_ROUND_RETRIES + 1
+
+
+def test_private_reasoning_is_never_returned_as_the_answer(monkeypatch):
+    """It is monologue, not an answer, and it routinely contains figures the model is still
+    working out. Surfacing it would put invented numbers in front of a user, which is the exact
+    failure this copilot exists to prevent."""
+    monkeypatch.setattr(llm, "_post", lambda payload: EMPTY)
+    out = llm.run_tools([{"role": "user", "content": "hi"}], [], {}, max_rounds=1)
+    assert out == ""
+    assert "worked out the answer privately" not in (out or "")

@@ -1,13 +1,15 @@
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from server.auth import get_current_user_optional
 from server import (
     config, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
     stream_client, yf_client,
 )
 from server.routers import news as news_router
+from server.routers import profile as profile_router
 from server.cache import cache
 from server.config import (
     UNIVERSE,
@@ -67,13 +69,30 @@ SYSTEM_PROMPT_BASE = (
 )
 
 
-def _build_system_prompt() -> str:
+# Profile context is framed as a preference about EMPHASIS, never about fact, and it is appended
+# LAST so it cannot be read as qualifying anything above it. The data caveats are the four wrong
+# answers this system has produced; "the user is in credit" must never soften one. Ordering is
+# not enough on its own, so the framing says which outranks which.
+_PROFILE_PREFACE = (
+    "ABOUT THIS USER -- context for what to LEAD WITH and which examples to reach for. It never "
+    "changes what is true, and it never relaxes the ground rules above. If it conflicts with a "
+    "caveat, the caveat wins."
+)
+
+
+def _build_system_prompt(profile_lines: list[str] | None = None) -> str:
     parts = [SYSTEM_PROMPT_BASE, DATA_CAVEATS]
 
     if config.FERC_ENABLED:
         brief = ferc_store.ferc_schema_brief()
         if brief:
             parts.append(brief)
+
+    # Default None rather than [] so an unpersonalised prompt is byte-identical to the one this
+    # function returned before profiles existed -- which is what makes "a user who set nothing
+    # sees no change" a property of the code rather than a claim in a commit message.
+    if profile_lines:
+        parts.append(_PROFILE_PREFACE + "\n" + "\n".join(profile_lines))
 
     return "\n\n".join(parts)
 
@@ -670,7 +689,18 @@ if _FILINGS_TOOL_ENABLED:
 
 
 @router.post("/api/copilot")
-def ask(body: AskBody):
+def ask(body: AskBody, user=Depends(get_current_user_optional)):
+    """One question, one answer.
+
+    `user` selects the profile context appended to the system prompt (§6.4). Resolving to
+    None -- nobody logged in -- yields the prompt this endpoint has always sent.
+
+    The OPTIONAL dependency, never `get_current_user`. Everything but the MSG tab works
+    logged-out today, and a personalisation layer that turns the AI console into a 401 for
+    anonymous users is a worse product than no personalisation at all. `None` here is an
+    ordinary, supported state, not a failure -- which is why the tests assert an anonymous
+    question still gets a full answer rather than asserting the dependency is wired.
+    """
     if not llm.available():
         return {"answer": "COPILOT OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
@@ -683,7 +713,7 @@ def ask(body: AskBody):
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
     prior = prior[-config.COPILOT_HISTORY_MAX_MSGS:]
-    system_prompt = _build_system_prompt()
+    system_prompt = _build_system_prompt(profile_router.prompt_lines_for(user))
     if body.context:
         system_prompt += (
             f"\n\nThe user is currently looking at the '{body.context}' panel of the "

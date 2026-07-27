@@ -263,3 +263,105 @@ export type QuoteStreamMessage = QuoteSnapshotMessage | QuoteTickMessage;
 export type IncomingMessageEvent = {
   type: "message";
 } & MessageOut;
+
+/**
+ * Stock Analyser (risk/return report). Every number here is server-computed from real
+ * data (price history, SEC facts, filing text) -- the LLM narrates and cites, it never
+ * originates a figure. `methodology` on the scenario table exists so the frontend can
+ * never accidentally drop the "this is not a forecast" caveat.
+ */
+
+export type ScoreCategory =
+  "strong_positive" | "moderate_positive" | "neutral" | "moderate_negative" | "strong_negative";
+
+export type AnalysisScore = {
+  key: "financial_strength" | "valuation" | "risk" | "momentum" | "ai_confidence";
+  label: string;
+  value: number | null;
+  category: ScoreCategory;
+  rationale: string | null;
+};
+
+export type RiskFactor = {
+  id: string;
+  label: string;
+  severity: "low" | "moderate" | "high";
+  explanation: string;
+  source: "quant" | "fundamental" | "filing" | "news";
+};
+
+export type QuantRiskMeasure = {
+  label: string;
+  value: number | null;
+  unit: string | null;
+};
+
+export type RatioGroup = "profitability" | "liquidity" | "leverage" | "efficiency";
+
+export type RatioMetric = {
+  label: string;
+  value: number | null;
+  unit: string | null;
+  group: RatioGroup;
+};
+
+export type ScenarioCase = "bear" | "base" | "bull";
+
+export type ScenarioRow = {
+  case: ScenarioCase;
+  estReturnPct: number | null;
+  estValue: number | null;
+  gainLoss: number | null;
+};
+
+export type NewsFactorTone = "supporting" | "weakening" | "neutral";
+
+export type NewsFactor = {
+  id: string;
+  title: string;
+  link: string | null;
+  source: string;
+  pubDate: string | null;
+  tone: NewsFactorTone;
+};
+
+export type AnalysisRequest = {
+  ticker: string;
+  capital: number;
+  horizonMonths: number;
+};
+
+export type AnalysisReport = {
+  ticker: string;
+  companyName: string | null;
+  asOf: string | null;
+  capital: number;
+  horizonMonths: number;
+  methodology: string;
+  scores: AnalysisScore[];
+  riskFactors: RiskFactor[];
+  quantRisk: QuantRiskMeasure[];
+  ratios: RatioMetric[];
+  scenarios: ScenarioRow[];
+  newsFactors: NewsFactor[];
+  narrative: string | null;
+  disclaimer: string;
+};
+
+/** One prior turn replayed to the analyser's Q&A so a follow-up keeps its referent. */
+export type AnalysisTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type AnalysisAskRequest = {
+  ticker: string;
+  capital: number;
+  horizonMonths: number;
+  question: string;
+  history: AnalysisTurn[];
+};
+
+export type AnalysisAskResponse = {
+  answer: string;
+};
