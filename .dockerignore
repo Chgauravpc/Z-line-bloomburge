@@ -1,0 +1,15 @@
+.venv
+.venv311
+node_modules
+zentinel-ai/node_modules
+zentinel-ai/dist
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+.git
+.claude
+__pycache__
+*.pyc
