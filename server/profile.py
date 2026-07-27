@@ -1,0 +1,180 @@
+"""What a user profile IS -- the vocabulary, before anything stores one.
+
+P1-b of the adaptive terminal (CLAUDE.md section 6). Written before the table exists on purpose:
+once profiles are persisted, changing what a value MEANS is a data migration, and once one
+reaches a system prompt the shape of the field is a security property rather than a modelling
+preference.
+
+Three rules hold this together.
+
+**1. Bounded, never free text.** Role and intent are closed sets. A free-text "tell us about your
+job" field would key into nothing -- every consumer would have to pattern-match it -- and it would
+put attacker-controlled prose inside two system prompts.
+
+**2. The profile never reaches a prompt as text; it SELECTS prompt text.** `prompt_lines` looks a
+value up in a table of sentences written here, and returns those. Nothing a user typed is ever
+interpolated. That is deliberately stronger than validating the input: even if a bad value were
+somehow persisted -- a migration, a manual edit, a bug in a future endpoint -- the worst it can do
+is fail to match and contribute nothing. Prompt injection through the profile is not mitigated,
+it is structurally unavailable.
+
+**3. Industry is DERIVED from the universe, never listed here.** `config.UNIVERSE` tags every
+ticker with its GICS sector and the frontend already builds its filters from the live rows rather
+than a constant, precisely so the options cannot drift from what the backend tags. A second
+hardcoded list here would be a third copy waiting to disagree with both.
+
+Every value below earns its place by changing something real. A role that selects nothing is
+decoration, and it is worse than decoration once a user has told us about themselves and watched
+the terminal ignore it.
+"""
+
+from server.config import UNIVERSE
+
+# --- roles ------------------------------------------------------------------------------------
+#
+# Chosen against what this terminal actually does rather than against job titles in general. Each
+# one names surfaces and model types that already exist -- the modelling engine's fifteen types
+# split along these lines almost exactly, which is the strongest evidence the split is real and
+# not invented.
+ROLES: dict[str, str] = {
+    "equity_research": "Equity research",
+    "investment_banking": "Investment banking",
+    "private_equity": "Private equity / sponsor",
+    "credit": "Credit / leveraged finance",
+    "corporate_finance": "Corporate finance / FP&A",
+    "portfolio_management": "Portfolio management",
+    "trading": "Trading",
+    "generalist": "Generalist / not stated",
+}
+
+# --- intents ----------------------------------------------------------------------------------
+#
+# What someone is here to do, which is not the same as who they are: a credit analyst screening
+# for ideas wants the screener, and the same analyst mid-diligence wants filings. Deliberately the
+# smallest of the three and the most speculative -- it is the one most likely to be dropped if it
+# turns out to select nothing a role does not already imply. Recorded as a doubt rather than
+# discovered as one later.
+INTENTS: dict[str, str] = {
+    "value_a_company": "Value a specific company",
+    "monitor_positions": "Monitor positions and risk",
+    "find_ideas": "Screen for ideas",
+    "diligence_filings": "Read filings and disclosures",
+    "track_macro": "Track macro and rates",
+    "unstated": "Not stated",
+}
+
+# --- what each value contributes to a system prompt --------------------------------------------
+#
+# Sentences, written here, selected by key. See rule 2 above: this table is the reason a profile
+# cannot carry an injection. Kept factual and about the DATA rather than flattering the user --
+# "they work on X, so prefer Y" is context; "you are an expert banker" is roleplay, and this
+# codebase has enough trouble with models asserting things without inviting more.
+_ROLE_PROMPT: dict[str, str] = {
+    "equity_research": (
+        "The user works in equity research. Lead with comparables, DCF and the earnings surface; "
+        "prefer per-share figures and say which period each is on."),
+    "investment_banking": (
+        "The user works in investment banking. Comparable companies, precedent transactions and "
+        "merger accretion/dilution are the usual deliverables."),
+    "private_equity": (
+        "The user works at a sponsor. LBO returns, the debt schedule and entry/exit multiples "
+        "matter more than public-market screening."),
+    "credit": (
+        "The user works in credit. Lead with leverage, coverage, the debt schedule and covenant "
+        "headroom; equity value is secondary to whether the debt is serviceable."),
+    "corporate_finance": (
+        "The user works in corporate finance or FP&A. The 13-week cash flow, budget variance and "
+        "the three-statement model are the relevant tools; they are modelling their own company, "
+        "not valuing someone else's."),
+    "portfolio_management": (
+        "The user manages a portfolio. Concentration, sector exposure and position-level moves "
+        "matter more than single-name deep dives."),
+    "trading": (
+        "The user trades. Prefer live prices, moves and the options calculator; a workbook is "
+        "rarely the answer they want."),
+    "generalist": "",
+}
+
+_INTENT_PROMPT: dict[str, str] = {
+    "value_a_company": "Right now they are trying to value a specific company.",
+    "monitor_positions": "Right now they are monitoring positions and risk.",
+    "find_ideas": "Right now they are screening for ideas rather than working on one name.",
+    "diligence_filings": "Right now they are reading filings and disclosures.",
+    "track_macro": "Right now they are tracking macro and rates.",
+    "unstated": "",
+}
+
+
+def industries() -> list[str]:
+    """The GICS sectors the terminal actually covers, read off the universe.
+
+    Derived, not declared. `config.UNIVERSE` is the single place a ticker's sector is set, the
+    frontend's filters already build themselves from the live rows for the same reason, and a
+    hardcoded list here would be a third copy free to disagree with both.
+    """
+    return sorted({row[3] for row in UNIVERSE if len(row) > 3 and row[3]})
+
+
+def validate(profile: dict) -> list[str]:
+    """Problems with a profile, phrased as things to ask the user for. Empty means valid.
+
+    Mirrors `schema.validate` in the modelling engine: a list of corrections rather than an
+    exception, because the caller is usually assembling something and wants all of them at once.
+    Every field is optional -- a user who tells us nothing gets the default terminal, and that
+    has to stay a supported state rather than an error.
+    """
+    problems: list[str] = []
+    if not isinstance(profile, dict):
+        return ["a profile object with any of: role, intent, industries"]
+
+    role = profile.get("role")
+    if role is not None and role not in ROLES:
+        problems.append(f"role must be one of {', '.join(sorted(ROLES))} (got {role!r})")
+
+    intent = profile.get("intent")
+    if intent is not None and intent not in INTENTS:
+        problems.append(f"intent must be one of {', '.join(sorted(INTENTS))} (got {intent!r})")
+
+    sectors = profile.get("industries")
+    if sectors is not None:
+        if not isinstance(sectors, list):
+            problems.append("industries must be a list of GICS sectors")
+        else:
+            known = set(industries())
+            unknown = [s for s in sectors if s not in known]
+            if unknown:
+                problems.append(
+                    f"unknown industries {unknown} -- use the GICS sectors the universe is "
+                    f"tagged with: {', '.join(sorted(known))}")
+            if len(sectors) != len(set(sectors)):
+                problems.append("each industry once")
+    return problems
+
+
+def prompt_lines(profile: dict | None) -> list[str]:
+    """Sentences to append to a system prompt for this profile. Never the user's own text.
+
+    Returns [] for an absent, empty or unrecognised profile, which is what keeps the
+    unpersonalised terminal the default rather than a special case. Industries are named from the
+    DERIVED set rather than echoed from the profile, so even a stored value that slipped past
+    `validate` cannot put arbitrary text in front of the model.
+    """
+    if not isinstance(profile, dict):
+        return []
+    out: list[str] = []
+
+    line = _ROLE_PROMPT.get(profile.get("role") or "", "")
+    if line:
+        out.append(line)
+
+    line = _INTENT_PROMPT.get(profile.get("intent") or "", "")
+    if line:
+        out.append(line)
+
+    known = set(industries())
+    sectors = [s for s in (profile.get("industries") or []) if s in known]
+    if sectors:
+        out.append(
+            "They follow these GICS sectors: " + ", ".join(sorted(sectors)) + ". Prefer examples "
+            "and comparables from those sectors when the question does not name a company.")
+    return out
