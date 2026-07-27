@@ -271,11 +271,7 @@ export type IncomingMessageEvent = {
  */
 
 export type ScoreCategory =
-  | "strong_positive"
-  | "moderate_positive"
-  | "neutral"
-  | "moderate_negative"
-  | "strong_negative";
+  "strong_positive" | "moderate_positive" | "neutral" | "moderate_negative" | "strong_negative";
 
 export type AnalysisScore = {
   key: "financial_strength" | "valuation" | "risk" | "momentum" | "ai_confidence";

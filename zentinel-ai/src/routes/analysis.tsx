@@ -27,7 +27,8 @@ export const Route = createFileRoute("/analysis")({
       { property: "og:title", content: "Stock Analyser · Z Terminal" },
       {
         property: "og:description",
-        content: "Organizes public financial, market and filing data into a single risk/return report.",
+        content:
+          "Organizes public financial, market and filing data into a single risk/return report.",
       },
     ],
   }),
@@ -264,7 +265,8 @@ function Report({ report, submitted }: { report: AnalysisReport; submitted: Subm
       <section className="rounded-lg border border-hairline bg-card p-4">
         <SectionTitle>
           Return Scenarios &mdash; {fmtUSD(submitted.capital, 0)} over{" "}
-          {HORIZONS.find((h) => h.months === submitted.horizonMonths)?.label ?? `${submitted.horizonMonths}mo`}
+          {HORIZONS.find((h) => h.months === submitted.horizonMonths)?.label ??
+            `${submitted.horizonMonths}mo`}
         </SectionTitle>
         <p className="mb-2 text-[10.5px] text-muted-foreground italic">{report.methodology}</p>
         <div className="overflow-x-auto">
@@ -291,7 +293,9 @@ function Report({ report, submitted }: { report: AnalysisReport; submitted: Subm
                     <td className="p-1.5 text-right text-foreground">
                       {row.estValue != null ? fmtUSD(row.estValue, 0) : "—"}
                     </td>
-                    <td className={`p-1.5 text-right font-semibold ${up ? "text-up" : "text-down"}`}>
+                    <td
+                      className={`p-1.5 text-right font-semibold ${up ? "text-up" : "text-down"}`}
+                    >
                       {row.gainLoss != null
                         ? `${row.gainLoss >= 0 ? "+" : ""}${fmtUSD(row.gainLoss, 0)}`
                         : "—"}
@@ -311,7 +315,10 @@ function Report({ report, submitted }: { report: AnalysisReport; submitted: Subm
         ) : (
           <ul className="space-y-1.5 text-[11.5px]">
             {report.newsFactors.map((n) => (
-              <li key={n.id} className="flex items-start gap-2 border-b border-dashed border-hairline pb-1.5 last:border-0">
+              <li
+                key={n.id}
+                className="flex items-start gap-2 border-b border-dashed border-hairline pb-1.5 last:border-0"
+              >
                 <span
                   className={`mt-0.5 shrink-0 text-[10px] font-semibold uppercase tracking-wider ${
                     n.tone === "supporting"
@@ -324,7 +331,12 @@ function Report({ report, submitted }: { report: AnalysisReport; submitted: Subm
                   {n.tone}
                 </span>
                 {n.link ? (
-                  <a href={n.link} target="_blank" rel="noreferrer" className="text-foreground hover:text-primary">
+                  <a
+                    href={n.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-foreground hover:text-primary"
+                  >
                     {n.title}
                   </a>
                 ) : (
@@ -354,14 +366,21 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-function MetricList({ rows }: { rows: { label: string; value: number | null; unit: string | null }[] }) {
+function MetricList({
+  rows,
+}: {
+  rows: { label: string; value: number | null; unit: string | null }[];
+}) {
   if (rows.length === 0) {
     return <p className="text-[12px] text-muted-foreground">Not available for this company.</p>;
   }
   return (
     <div className="space-y-1 text-[12px]">
       {rows.map((r) => (
-        <div key={r.label} className="flex items-center justify-between border-b border-dashed border-hairline py-1 last:border-0">
+        <div
+          key={r.label}
+          className="flex items-center justify-between border-b border-dashed border-hairline py-1 last:border-0"
+        >
           <span className="text-muted-foreground">{r.label}</span>
           <span className="mono font-medium text-foreground">
             {r.value != null ? `${fmtNum(r.value, 2)}${r.unit ?? ""}` : "—"}
@@ -384,13 +403,22 @@ function AskBox({ submitted }: { submitted: Submission }) {
     setTurns((t) => [...t, { role: "user", content: question }]);
     setInput("");
     ask.mutate(
-      { ticker: submitted.ticker, capital: submitted.capital, horizonMonths: submitted.horizonMonths, question, history },
+      {
+        ticker: submitted.ticker,
+        capital: submitted.capital,
+        horizonMonths: submitted.horizonMonths,
+        question,
+        history,
+      },
       {
         onSuccess: (res) => setTurns((t) => [...t, { role: "assistant", content: res.answer }]),
         onError: (err) =>
           setTurns((t) => [
             ...t,
-            { role: "assistant", content: `ANALYSER ERROR: ${err instanceof Error ? err.message : "request failed"}` },
+            {
+              role: "assistant",
+              content: `ANALYSER ERROR: ${err instanceof Error ? err.message : "request failed"}`,
+            },
           ]),
       },
     );
@@ -403,7 +431,10 @@ function AskBox({ submitted }: { submitted: Submission }) {
         <div className="mb-3 flex flex-col gap-3">
           {turns.map((t, i) =>
             t.role === "user" ? (
-              <div key={i} className="max-w-[85%] self-end rounded-lg bg-primary px-3 py-2 text-[13px] text-primary-foreground">
+              <div
+                key={i}
+                className="max-w-[85%] self-end rounded-lg bg-primary px-3 py-2 text-[13px] text-primary-foreground"
+              >
                 {t.content}
               </div>
             ) : (
