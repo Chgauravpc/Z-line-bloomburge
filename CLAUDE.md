@@ -611,8 +611,8 @@ helps (C). Revisit after both.
 | Sub-plan A — debt link into `three_statement` | ✅ Done | Four-sheet workbook, three links by role, debt tie-out reads 0, no cycle. `cash_available` required and pre-interest (option 1) |
 | Sub-plan B — capex / depreciation schedule | ✅ Done | PP&E rolls forward, method switchable from a cell via CHOOSE over both arms, `ppe`/`capex` roles, audit exercises the block |
 | Sub-plan C — sourced segment suggestions | ✅ Done | `get_segment_candidates`, universe-gated, reports coverage and per-segment measures; `source` still required and no build path reads it. Roster pins now cover every tool, so a new one cannot skip the guard |
-| **§6 adaptive terminal** — P1-a `zlcg.db` migrations | ⬜ Open | Hard gate. No `user_version` today, and it is the irreplaceable database |
-| P1-b profile vocabulary written down | ⬜ Open | Bounded, not free text. Reuse the 11 GICS sectors for industry |
+| **§6 adaptive terminal** — P1-a `zlcg.db` migrations | ✅ Done | `user_version` ladder mirroring `ferc_store`; migration 1 is the verbatim `IF NOT EXISTS` baseline so live databases adopt it as a no-op. Verified on a copy of the real one (PR #61) |
+| P1-b profile vocabulary written down | ✅ Done | `server/profile.py`. Bounded role/intent, industries DERIVED from `config.UNIVERSE`, and the profile SELECTS prompt text rather than becoming it — injection is structurally unavailable, not merely validated (PR #62) |
 | P1-c authenticate with the OPTIONAL dependency | ⬜ Open | Anonymous users must keep today's terminal, not get a 401 |
 | P1-d where the profile lives | ⬜ Open | Recommend server-side; leave the three localStorage stores alone |
 | §6 A — the profile itself | ⬜ Open | Stored and readable, no consumer |
