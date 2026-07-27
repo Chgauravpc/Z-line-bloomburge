@@ -17,7 +17,7 @@ from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import (analysis, auth, copilot, econ, eia, feed, ferc, history, keys,
-                            messages, model_copilot, news, options, puc, sec, stream,
+                            messages, model_copilot, news, options, profile, puc, sec, stream,
                             universe, world)
 
 logging.basicConfig(level=logging.INFO)
@@ -378,6 +378,7 @@ app.include_router(world.router)
 app.include_router(econ.router)
 app.include_router(news.router)
 app.include_router(auth.router)
+app.include_router(profile.router)
 app.include_router(keys.router)
 app.include_router(messages.router)
 app.include_router(stream.router)

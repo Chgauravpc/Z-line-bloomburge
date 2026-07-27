@@ -1,0 +1,175 @@
+"""Storing and reading a user profile.
+
+Sub-plan 6.3 of the adaptive terminal: the data is stored and readable, and **nothing consumes
+it**. The test that says so explicitly is the one worth keeping -- 6.4 and 6.5 are the changes
+that alter what a user sees, and the value of landing this separately is entirely lost if
+something starts reading it early.
+
+This is also the first use of the migration ladder from P1-a, so it doubles as proof that the
+ladder actually carries a second migration rather than merely existing.
+"""
+
+import json
+import sqlite3
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server import db
+from server.routers import auth as auth_router
+from server.routers import profile as profile_router
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "profiles.db")
+    db.init_db()
+    app = FastAPI()
+    app.include_router(auth_router.router)
+    app.include_router(profile_router.router)
+    return TestClient(app)
+
+
+@pytest.fixture
+def authed(client):
+    client.post("/api/auth/register", json={"username": "ada", "password": "correct-horse-1"})
+    return client
+
+
+def test_the_ladder_carries_the_second_migration(tmp_path):
+    """P1-a existed so that this moment would be ordinary. It is the first append."""
+    path = tmp_path / "ladder.db"
+    assert db.init_db(path) == len(db.MIGRATIONS) == 2
+    with sqlite3.connect(path) as conn:
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "user_profiles" in tables
+
+
+def test_an_existing_v1_database_gains_the_table_without_losing_accounts(tmp_path):
+    """The upgrade path for a database that has already shipped: it is at version 1 with real
+    users in it, and migration 2 must add a table beside them rather than disturb them."""
+    path = tmp_path / "upgrade.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(db.MIGRATIONS[0])
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute("INSERT INTO users (username, password_hash, created_at) VALUES (?,?,?)",
+                     ("ada", b"hash", "2026-01-01T00:00:00Z"))
+        conn.commit()
+
+    assert db.init_db(path) == 2
+
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT username FROM users").fetchall() == [("ada",)]
+        assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 0
+
+
+def test_a_user_who_has_said_nothing_reads_as_empty_rather_than_missing(authed):
+    """No profile is a supported state, not a 404. The terminal is the default one for them."""
+    r = authed.get("/api/profile")
+    assert r.status_code == 200
+    assert r.json()["profile"] == {"role": None, "intent": None, "industries": []}
+
+
+def test_a_profile_survives_being_written_and_read_back(authed):
+    put = authed.put("/api/profile", json={
+        "role": "credit", "intent": "diligence_filings", "industries": ["Utilities", "Energy"]})
+    assert put.status_code == 200
+    got = authed.get("/api/profile").json()["profile"]
+    assert got["role"] == "credit"
+    assert got["intent"] == "diligence_filings"
+    assert sorted(got["industries"]) == ["Energy", "Utilities"]
+
+
+def test_writing_twice_replaces_rather_than_accumulates(authed):
+    authed.put("/api/profile", json={"role": "credit", "industries": ["Utilities"]})
+    authed.put("/api/profile", json={"role": "trading", "industries": ["Energy"]})
+    got = authed.get("/api/profile").json()["profile"]
+    assert got["role"] == "trading"
+    assert got["industries"] == ["Energy"]
+
+
+def test_an_empty_body_clears_the_profile(authed):
+    authed.put("/api/profile", json={"role": "credit", "industries": ["Utilities"]})
+    authed.put("/api/profile", json={})
+    assert authed.get("/api/profile").json()["profile"] == {
+        "role": None, "intent": None, "industries": []}
+
+
+def test_an_invalid_profile_is_refused_with_every_problem_at_once(authed):
+    """One round trip per form submission, not one per mistake."""
+    r = authed.put("/api/profile", json={"role": "wizard", "industries": ["Atlantis"]})
+    assert r.status_code == 400
+    problems = r.json()["detail"]["problems"]
+    assert len(problems) == 2
+    assert any("role must be one of" in p for p in problems)
+    assert any("Atlantis" in p for p in problems)
+    # And nothing was written on the way to being refused.
+    assert authed.get("/api/profile").json()["profile"]["role"] is None
+
+
+def test_the_options_ship_with_the_profile_so_no_client_hardcodes_them(authed):
+    """Industries especially: derived from the universe, so a list typed into the frontend
+    would be a copy free to drift from what the backend actually tags."""
+    options = authed.get("/api/profile").json()["options"]
+    assert "credit" in options["roles"]
+    assert len(options["industries"]) == 11
+    assert "Utilities" in options["industries"]
+
+
+def test_a_profile_belongs_to_somebody_so_anonymous_is_refused(client):
+    """The strict dependency here, unlike the copilots.
+
+    Not an inconsistency: a copilot serves anybody who asks, and there is no such thing as an
+    anonymous person's profile. The consequence -- personalisation requires an account, and a
+    logged-out visitor keeps today's terminal -- is P1-d, decided and written down rather than
+    discovered when someone wonders why the setting will not save.
+    """
+    assert client.get("/api/profile").status_code == 401
+    assert client.put("/api/profile", json={"role": "credit"}).status_code == 401
+
+
+def test_one_users_profile_is_not_another_users(client):
+    client.post("/api/auth/register", json={"username": "ada", "password": "correct-horse-1"})
+    client.put("/api/profile", json={"role": "credit"})
+    client.post("/api/auth/logout")
+
+    client.post("/api/auth/register", json={"username": "grace", "password": "correct-horse-2"})
+    assert client.get("/api/profile").json()["profile"]["role"] is None
+
+
+def test_a_corrupt_industries_column_reads_as_absent_rather_than_crashing(authed, tmp_path):
+    """The row could predate a vocabulary change or have been edited by hand. This database
+    cannot be rebuilt, so a bad value must degrade rather than take the endpoint down."""
+    authed.put("/api/profile", json={"role": "credit", "industries": ["Utilities"]})
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE user_profiles SET industries = ?", ("not json at all",))
+        conn.commit()
+    got = authed.get("/api/profile")
+    assert got.status_code == 200
+    assert got.json()["profile"]["industries"] == []
+    assert got.json()["profile"]["role"] == "credit", "the rest of the row still reads"
+
+
+def test_nothing_reads_the_profile_yet():
+    """6.3 ends with the data stored and readable. Consuming it is 6.4 and 6.5, and landing
+    those separately is worth nothing if something starts reading it early -- so this fails the
+    moment a consumer appears without the plan moving with it."""
+    import inspect
+    from server.routers import copilot, model_copilot
+    for module in (copilot, model_copilot):
+        src = inspect.getsource(module)
+        assert "user_profiles" not in src
+        assert "prompt_lines" not in src, (
+            f"{module.__name__} has started consuming the profile -- that is sub-plan 6.4, and "
+            f"the ledger and plan should move with it")
+
+
+def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):
+    """SQLite has no array type; the choice is JSON in TEXT. Pinned so a future change to a
+    delimited string does not silently break every profile already stored."""
+    authed.put("/api/profile", json={"industries": ["Utilities", "Energy"]})
+    with sqlite3.connect(db.DB_PATH) as conn:
+        raw = conn.execute("SELECT industries FROM user_profiles").fetchone()[0]
+    assert json.loads(raw) == ["Utilities", "Energy"]
