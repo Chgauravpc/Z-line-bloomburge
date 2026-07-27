@@ -617,5 +617,5 @@ helps (C). Revisit after both.
 | P1-d where the profile lives | ✅ Done | **Server-side**, keyed on `users.id`; the three localStorage stores untouched. Consequence, stated: personalisation needs an account, and a logged-out visitor keeps today's terminal |
 | §6 A — the profile itself | ✅ Done | Migration 2 + `GET`/`PUT /api/profile`. First append to the P1-a ladder; real database goes 0→2 with every row intact. A test fails if anything starts reading it early |
 | §6 B — feed it to the copilots | ✅ Done | Profile appended LAST to both prompts and framed as emphasis, so a preference cannot outrank a data caveat. A user who set nothing gets a byte-identical prompt; a broken profile table answers unpersonalised rather than 500ing |
-| §6 C — re-arrange surfaces | ⬜ Open | Order, never hide; always disclose; always one click back |
+| §6 C — re-arrange surfaces | 🟡 Half | Server derives the order and discloses it (`surface_order`, on `/api/profile`): always a permutation, never a subset. **The frontend does not render it yet** -- tabs carry F-key bindings tied to the SURFACE, so the strip needs its own careful change |
 | §6 D — AI suggests, user confirms | ⬜ Open | After C. Copy `get_peer_candidates` exactly |

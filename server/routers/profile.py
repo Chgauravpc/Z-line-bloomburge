@@ -104,8 +104,13 @@ def read_profile(user=Depends(get_current_user)):
     the universe, so a list typed into the frontend would be a copy free to drift from what the
     backend actually tags.
     """
+    stored = _read(user["id"])
     return {
-        "profile": _read(user["id"]),
+        "profile": stored,
+        # How to arrange the terminal for this user, and what to say about it. A reorder the
+        # interface cannot disclose is one nobody can report as wrong, so `personalised` and
+        # `because` ship with the order rather than being inferred from it.
+        "layout": vocab.surface_order(stored),
         "options": {
             "roles": vocab.ROLES,
             "intents": vocab.INTENTS,

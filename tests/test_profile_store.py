@@ -1,9 +1,8 @@
 """Storing and reading a user profile.
 
-Sub-plan 6.3 of the adaptive terminal: the data is stored and readable, and **nothing consumes
-it**. The test that says so explicitly is the one worth keeping -- 6.4 and 6.5 are the changes
-that alter what a user sees, and the value of landing this separately is entirely lost if
-something starts reading it early.
+Sub-plan 6.3 of the adaptive terminal: the store, and the endpoint that reads and replaces it.
+The guard that once asserted NOTHING consumed the profile has been inverted now that 6.4 landed
+-- it existed so the step which changes what users see could not arrive quietly, and it fired.
 
 This is also the first use of the migration ladder from P1-a, so it doubles as proof that the
 ladder actually carries a second migration rather than merely existing.
@@ -177,3 +176,18 @@ def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):
     with sqlite3.connect(db.DB_PATH) as conn:
         raw = conn.execute("SELECT industries FROM user_profiles").fetchone()[0]
     assert json.loads(raw) == ["Utilities", "Energy"]
+
+
+def test_the_layout_ships_with_the_profile(authed):
+    """So a client renders the order the server derived rather than deriving its own -- one
+    definition of what a role means, not one per surface that cares."""
+    plain = authed.get("/api/profile").json()["layout"]
+    assert plain["personalised"] is False
+    assert plain["order"] == plain["default"]
+
+    authed.put("/api/profile", json={"role": "credit"})
+    tuned = authed.get("/api/profile").json()["layout"]
+    assert tuned["personalised"] is True
+    assert tuned["order"][0] == "model"
+    assert set(tuned["order"]) == set(plain["default"]), "reordered, not shortened"
+    assert tuned["default"] == plain["default"], "the way back is still offered"

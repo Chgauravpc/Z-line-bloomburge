@@ -105,6 +105,83 @@ _INTENT_PROMPT: dict[str, str] = {
 }
 
 
+# --- surfaces, and the order they are offered in -----------------------------------------------
+#
+# The terminal's tabs, in the order everyone gets today. This list is the DEFAULT and also the
+# full set: personalisation reorders it and may never shorten it (see `surface_order`).
+#
+# The `key` is the surface, not its position. That distinction is load-bearing on the frontend,
+# where each tab carries a function-key number -- F7 is ECON, F11 is SCREENER -- and those are
+# bound to the SURFACE. Reordering the strip must not move F7 onto whatever now sits seventh, or
+# personalisation would silently break the primary navigation of a keyboard-driven terminal for
+# the sake of a nicer running order.
+CANONICAL_SURFACES: tuple[str, ...] = (
+    "universe", "feed", "portfolio", "heatmap", "messages", "econ",
+    "earnings", "world", "news", "screener", "model", "analysis",
+)
+
+# What each role wants nearest to hand, most important first. Only surfaces that exist.
+_ROLE_SURFACES: dict[str, tuple[str, ...]] = {
+    "equity_research": ("earnings", "model", "screener"),
+    "investment_banking": ("model", "screener"),
+    "private_equity": ("model", "screener"),
+    "credit": ("model", "screener", "econ"),
+    "corporate_finance": ("model",),
+    "portfolio_management": ("portfolio", "heatmap", "screener"),
+    "trading": ("feed", "world", "heatmap"),
+    "generalist": (),
+}
+
+_INTENT_SURFACES: dict[str, tuple[str, ...]] = {
+    "value_a_company": ("model",),
+    "monitor_positions": ("portfolio", "heatmap"),
+    "find_ideas": ("screener", "universe"),
+    "diligence_filings": ("news",),
+    "track_macro": ("econ", "world"),
+    "unstated": (),
+}
+
+
+def surface_order(profile: dict | None) -> dict:
+    """The order to offer the terminal's surfaces in, and what to say about it.
+
+    **Reorders; never hides.** The result is always a permutation of `CANONICAL_SURFACES` --
+    a test asserts it, because the tempting version of this feature quietly drops the tabs a
+    role "does not need" and that is the `withFallback` failure wearing a new costume: a user
+    who cannot see a surface cannot tell whether it is missing, broken, or merely deprioritised.
+    Ordering is a suggestion the eye can override; hiding is a claim that something is not there.
+
+    **Says so.** `personalised` and `because` exist so the interface can disclose that it has
+    been arranged, and offer the way back. An adaptation nobody can see is one nobody can
+    report as wrong.
+
+    Promotion is stable: promoted surfaces come first in the order the role asked for, and
+    everything else keeps its canonical order behind them. So the change between two profiles is
+    legible rather than a reshuffle.
+    """
+    role = (profile or {}).get("role")
+    intent = (profile or {}).get("intent")
+
+    promoted: list[str] = []
+    for key in (*_ROLE_SURFACES.get(role or "", ()), *_INTENT_SURFACES.get(intent or "", ())):
+        if key in CANONICAL_SURFACES and key not in promoted:
+            promoted.append(key)
+
+    rest = [s for s in CANONICAL_SURFACES if s not in promoted]
+    reasons = []
+    if role and role in ROLES and _ROLE_SURFACES.get(role):
+        reasons.append(ROLES[role].lower())
+    if intent and intent in INTENTS and _INTENT_SURFACES.get(intent):
+        reasons.append(INTENTS[intent].lower())
+
+    return {
+        "order": promoted + rest,
+        "default": list(CANONICAL_SURFACES),
+        "personalised": bool(promoted),
+        "because": (" and ".join(reasons)) if promoted else "",
+    }
+
+
 def industries() -> list[str]:
     """The GICS sectors the terminal actually covers, read off the universe.
 

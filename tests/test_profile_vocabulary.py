@@ -117,3 +117,64 @@ def test_the_prompt_describes_the_data_rather_than_role_playing():
         for line in profile.prompt_lines({"role": role}):
             assert not line.lower().startswith("you are")
             assert "expert" not in line.lower()
+
+
+# --- surface ordering (sub-plan C) --------------------------------------------------------------
+
+def test_the_order_is_always_a_permutation_and_never_a_subset():
+    """The rule the whole sub-plan rests on: reorder, never hide.
+
+    The tempting version of this feature drops the tabs a role "does not need", and that is the
+    withFallback failure in a new costume -- a user who cannot see a surface cannot tell whether
+    it is missing, broken, or merely deprioritised. Ordering is a suggestion the eye overrides;
+    hiding is a claim that something is not there.
+
+    Checked across every role and intent rather than a sample, because the one combination that
+    drops a surface is exactly the one nobody would think to write a case for.
+    """
+    canonical = set(profile.CANONICAL_SURFACES)
+    for role in [None, *profile.ROLES]:
+        for intent in [None, *profile.INTENTS]:
+            order = profile.surface_order({"role": role, "intent": intent})["order"]
+            assert set(order) == canonical, f"{role}/{intent} changed which surfaces exist"
+            assert len(order) == len(profile.CANONICAL_SURFACES), f"{role}/{intent} duplicated one"
+
+
+def test_no_profile_is_exactly_the_order_everyone_gets_today():
+    for empty in (None, {}, {"role": "generalist", "intent": "unstated"}):
+        got = profile.surface_order(empty)
+        assert got["order"] == list(profile.CANONICAL_SURFACES)
+        assert got["personalised"] is False
+        assert got["because"] == ""
+
+
+def test_a_promoted_surface_comes_first_and_the_rest_keep_their_order():
+    """Stable, so the difference between two profiles is legible rather than a reshuffle."""
+    promoted = ["portfolio", "heatmap", "screener"]
+    got = profile.surface_order({"role": "portfolio_management"})
+    assert got["order"][:3] == promoted
+    assert got["order"][3:] == [s for s in profile.CANONICAL_SURFACES if s not in promoted]
+
+
+def test_a_reordered_terminal_says_so_and_offers_the_way_back():
+    """An adaptation nobody can see is one nobody can report as wrong."""
+    got = profile.surface_order({"role": "credit"})
+    assert got["personalised"] is True
+    assert "credit" in got["because"]
+    assert got["default"] == list(profile.CANONICAL_SURFACES), "the way back ships with the order"
+
+
+def test_role_and_intent_compose_without_duplicating():
+    got = profile.surface_order({"role": "trading", "intent": "monitor_positions"})
+    assert got["order"].count("heatmap") == 1, "promoted by both, listed once"
+    assert got["order"][0] == "feed", "the role leads"
+    assert "and" in got["because"], "both reasons are disclosed"
+
+
+def test_every_promoted_surface_is_a_real_one():
+    """A typo here would silently drop a tab from the order and add a phantom."""
+    canonical = set(profile.CANONICAL_SURFACES)
+    for table in (profile._ROLE_SURFACES, profile._INTENT_SURFACES):
+        for key, surfaces in table.items():
+            unknown = set(surfaces) - canonical
+            assert not unknown, f"{key} promotes surfaces that do not exist: {unknown}"
