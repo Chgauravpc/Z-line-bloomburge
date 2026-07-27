@@ -46,7 +46,11 @@ def publish_keys(body: PublishKeysRequest, user=Depends(get_current_user)):
         )
         for otk in body.oneTimeKeys:
             db.execute(
-                "INSERT OR IGNORE INTO one_time_keys (user_id, key_id, public_key) VALUES (?, ?, ?)",
+                """INSERT INTO one_time_keys (user_id, key_id, public_key, claimed)
+                   VALUES (?, ?, ?, 0)
+                   ON CONFLICT(user_id, key_id) DO UPDATE SET
+                       public_key = excluded.public_key,
+                       claimed = 0""",
                 (user["id"], otk.keyId, otk.publicKey),
             )
     return {"ok": True}

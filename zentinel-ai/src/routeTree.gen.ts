@@ -20,6 +20,7 @@ import { Route as FeedRouteImport } from './routes/feed'
 import { Route as EconRouteImport } from './routes/econ'
 import { Route as EarningsRouteImport } from './routes/earnings'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as InstrumentSymbolRouteImport } from './routes/instrument.$symbol'
 import { Route as CompanySymbolRouteImport } from './routes/company.$symbol'
 
 const WorldRoute = WorldRouteImport.update({
@@ -77,6 +78,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const InstrumentSymbolRoute = InstrumentSymbolRouteImport.update({
+  id: '/instrument/$symbol',
+  path: '/instrument/$symbol',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const CompanySymbolRoute = CompanySymbolRouteImport.update({
   id: '/company/$symbol',
   path: '/company/$symbol',
@@ -96,6 +102,7 @@ export interface FileRoutesByFullPath {
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
+  '/instrument/$symbol': typeof InstrumentSymbolRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -110,6 +117,7 @@ export interface FileRoutesByTo {
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
+  '/instrument/$symbol': typeof InstrumentSymbolRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -125,6 +133,7 @@ export interface FileRoutesById {
   '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
+  '/instrument/$symbol': typeof InstrumentSymbolRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -141,6 +150,7 @@ export interface FileRouteTypes {
     | '/screener'
     | '/world'
     | '/company/$symbol'
+    | '/instrument/$symbol'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -155,6 +165,7 @@ export interface FileRouteTypes {
     | '/screener'
     | '/world'
     | '/company/$symbol'
+    | '/instrument/$symbol'
   id:
     | '__root__'
     | '/'
@@ -169,6 +180,7 @@ export interface FileRouteTypes {
     | '/screener'
     | '/world'
     | '/company/$symbol'
+    | '/instrument/$symbol'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -184,6 +196,7 @@ export interface RootRouteChildren {
   ScreenerRoute: typeof ScreenerRoute
   WorldRoute: typeof WorldRoute
   CompanySymbolRoute: typeof CompanySymbolRoute
+  InstrumentSymbolRoute: typeof InstrumentSymbolRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -265,6 +278,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/instrument/$symbol': {
+      id: '/instrument/$symbol'
+      path: '/instrument/$symbol'
+      fullPath: '/instrument/$symbol'
+      preLoaderRoute: typeof InstrumentSymbolRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/company/$symbol': {
       id: '/company/$symbol'
       path: '/company/$symbol'
@@ -288,6 +308,7 @@ const rootRouteChildren: RootRouteChildren = {
   ScreenerRoute: ScreenerRoute,
   WorldRoute: WorldRoute,
   CompanySymbolRoute: CompanySymbolRoute,
+  InstrumentSymbolRoute: InstrumentSymbolRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

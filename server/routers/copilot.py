@@ -89,6 +89,7 @@ class Turn(BaseModel):
 class AskBody(BaseModel):
     question: str
     history: list[Turn] = []
+    context: str | None = None
 
 
 def get_quote(ticker: str) -> str:
@@ -682,8 +683,17 @@ def ask(body: AskBody):
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
     prior = prior[-config.COPILOT_HISTORY_MAX_MSGS:]
+    system_prompt = _build_system_prompt()
+    if body.context:
+        system_prompt += (
+            f"\n\nThe user is currently looking at the '{body.context}' panel of the "
+            "terminal. When they ask a vague question ('explain this', 'what does this "
+            "mean'), resolve it against that panel and call the matching tool "
+            "(get_macro for Econ/Macro, get_quote for a ticker detail page, get_world for "
+            "World Markets, etc.) rather than asking what they mean."
+        )
     messages = [
-        {"role": "system", "content": _build_system_prompt()},
+        {"role": "system", "content": system_prompt},
         *prior,
         {"role": "user", "content": body.question},
     ]
