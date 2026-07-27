@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from server import config
 from server import profile as vocab
 from server.auth import get_current_user
 from server.db import get_db
@@ -64,17 +65,20 @@ def _read(user_id: int) -> dict:
     }
 
 
-def prompt_lines_for(user) -> list[str]:
-    """Profile context for a resolved user, ready to append to a system prompt.
+_EMPTY: dict = {"role": None, "intent": None, "industries": []}
 
-    The seam sub-plan 6.4 consumes, so both copilots read a profile the same way rather than
-    each growing its own query.
 
-    **Never raises.** A copilot answering questions about live market data must not fail because
-    a preferences table would not open -- the honest degradation is the answer this user would
-    have got yesterday, not a 500. `[]` covers all of: nobody logged in, no profile saved, and
-    the database being unavailable, because to the caller those are the same instruction: say
-    nothing extra.
+def profile_for(user) -> dict:
+    """This user's profile, or the empty one. **Never raises.**
+
+    The single safe accessor every personalised surface goes through, so there is one answer to
+    "what is this user's profile" rather than one per caller.
+
+    Not raising is the requirement, not a nicety. A quote alert or a copilot answer must not fail
+    because a preferences table would not open; the honest degradation is what this user would
+    have got yesterday. The empty profile covers all of: nobody logged in, nothing saved, and the
+    database being unavailable, because to every caller those mean the same thing -- personalise
+    nothing.
     """
     # Subscript, not `.get`: `auth.user_for_token` hands back a `sqlite3.Row`, which supports
     # `row["id"]` and has no `.get` at all. Wrapped because this is also called with whatever a
@@ -83,16 +87,25 @@ def prompt_lines_for(user) -> list[str]:
     try:
         user_id = user["id"] if user is not None else None
     except (TypeError, KeyError, IndexError):
-        return []
+        return dict(_EMPTY)
     if user_id is None:
-        return []
+        return dict(_EMPTY)
 
     try:
-        return vocab.prompt_lines(_read(user_id))
+        return _read(user_id)
     except Exception:                                    # noqa: BLE001 -- see the docstring
-        log.warning("could not read the profile for user %s; answering unpersonalised",
+        log.warning("could not read the profile for user %s; treating it as unset",
                     user_id, exc_info=True)
-        return []
+        return dict(_EMPTY)
+
+
+def prompt_lines_for(user) -> list[str]:
+    """Profile context for a resolved user, ready to append to a system prompt.
+
+    The seam sub-plan 6.4 consumes, so both copilots read a profile the same way rather than
+    each growing its own query.
+    """
+    return vocab.prompt_lines(profile_for(user))
 
 
 @router.get("/api/profile")
@@ -111,6 +124,13 @@ def read_profile(user=Depends(get_current_user)):
         # interface cannot disclose is one nobody can report as wrong, so `personalised` and
         # `because` ship with the order rather than being inferred from it.
         "layout": vocab.surface_order(stored),
+        # Starting points for the surfaces that filter. Shipped rather than derived client-side
+        # so there is one definition of what a profile means, and so the alert threshold the UI
+        # displays is the same number the endpoint actually applied.
+        "defaults": {
+            "screener": vocab.screener_defaults(stored),
+            "alertThresholdPct": vocab.alert_threshold_pct(stored, config.ALERT_THRESHOLD_PCT),
+        },
         "options": {
             "roles": vocab.ROLES,
             "intents": vocab.INTENTS,

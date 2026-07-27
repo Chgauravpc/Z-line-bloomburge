@@ -191,3 +191,45 @@ def test_the_layout_ships_with_the_profile(authed):
     assert tuned["order"][0] == "model"
     assert set(tuned["order"]) == set(plain["default"]), "reordered, not shortened"
     assert tuned["default"] == plain["default"], "the way back is still offered"
+
+
+def test_the_defaults_ship_with_the_profile(authed):
+    plain = authed.get("/api/profile").json()["defaults"]
+    assert plain["screener"] == {}
+    assert plain["alertThresholdPct"] == 3.0
+
+    authed.put("/api/profile", json={"role": "trading", "industries": ["Utilities"]})
+    tuned = authed.get("/api/profile").json()["defaults"]
+    assert tuned["screener"] == {"sector": "Utilities"}
+    assert tuned["alertThresholdPct"] == 1.5
+
+
+def test_the_alerts_endpoint_applies_and_reports_the_users_threshold(tmp_path, monkeypatch):
+    """The header has to name the cut that was actually used, or the UI shows one number while
+    the endpoint applied another -- which is worse than not personalising at all.
+
+    And the direction is the assertion worth having: a finer tripwire shows MORE rows. If
+    personalisation ever starts removing alerts, this goes red.
+    """
+    from server import stream_client
+    from server.routers import news as news_router
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "alerts.db")
+    db.init_db()
+    monkeypatch.setattr(stream_client, "merged_quotes",
+                        lambda: {"AAA": {"p": 10.0, "chg": 2.0}, "BBB": {"p": 20.0, "chg": 5.0}})
+
+    app = FastAPI()
+    for r in (auth_router.router, profile_router.router, news_router.router):
+        app.include_router(r)
+    c = TestClient(app)
+
+    anon = c.get("/api/alerts")
+    assert anon.headers["X-Alert-Threshold-Pct"] == "3.0"
+    assert {a["t"] for a in anon.json()} == {"BBB"}, "the 2% move is below the house default"
+
+    c.post("/api/auth/register", json={"username": "ada", "password": "correct-horse-1"})
+    c.put("/api/profile", json={"role": "trading"})
+    tuned = c.get("/api/alerts")
+    assert tuned.headers["X-Alert-Threshold-Pct"] == "1.5"
+    assert {a["t"] for a in tuned.json()} == {"AAA", "BBB"}, "a finer tripwire shows MORE"

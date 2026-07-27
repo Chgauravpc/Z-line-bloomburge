@@ -10,9 +10,21 @@ export type SurfaceLayout = {
   because: string;
 };
 
+export type SurfaceDefaults = {
+  /** Starting filters. `sector` is only present when the profile names exactly one industry. */
+  screener: { sector?: string };
+  /**
+   * The move a price must make before it is worth an alert. Personalisation only ever LOWERS
+   * this, never raises it -- see server/profile.py. The server sends the number it actually
+   * applied, so the UI cannot display one cut while the endpoint used another.
+   */
+  alertThresholdPct: number;
+};
+
 export type ProfileResponse = {
   profile: { role: string | null; intent: string | null; industries: string[] };
   layout: SurfaceLayout;
+  defaults: SurfaceDefaults;
   options: {
     roles: Record<string, string>;
     intents: Record<string, string>;

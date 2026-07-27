@@ -178,3 +178,49 @@ def test_every_promoted_surface_is_a_real_one():
         for key, surfaces in table.items():
             unknown = set(surfaces) - canonical
             assert not unknown, f"{key} promotes surfaces that do not exist: {unknown}"
+
+
+# --- filtering surfaces: the rule is stricter than for ordering ---------------------------------
+
+def test_personalisation_can_only_ever_lower_the_alert_threshold():
+    """A threshold is a filter, so "reorder, never hide" has to mean something sharper here.
+
+    Raising it would quietly remove alerts a user would otherwise have seen, and an alert you
+    never received is not one you can notice was missing. Lowering only ever surfaces more, which
+    the user can see and dismiss. Checked across every role rather than the two in the table,
+    because the table is exactly what a later edit changes.
+    """
+    default = 3.0
+    for role in [None, *profile.ROLES]:
+        got = profile.alert_threshold_pct({"role": role}, default)
+        assert got <= default, f"{role} raised the threshold and would hide alerts"
+        assert got > 0, f"{role} disabled the filter entirely"
+
+
+def test_a_role_that_wants_a_finer_tripwire_gets_one():
+    assert profile.alert_threshold_pct({"role": "trading"}, 3.0) == 1.5
+    assert profile.alert_threshold_pct({"role": "equity_research"}, 3.0) == 3.0
+    assert profile.alert_threshold_pct(None, 3.0) == 3.0
+
+
+def test_a_lower_house_default_is_not_raised_to_meet_a_role():
+    """If the house tightens the default below a role's number, the house wins -- the guarantee
+    is 'never coarser than the default', not 'always this role's number'."""
+    assert profile.alert_threshold_pct({"role": "trading"}, 1.0) == 1.0
+
+
+def test_the_screener_defaults_only_when_one_industry_is_unambiguous():
+    """Two industries is not a default, it is a guess about which they meant today -- and unlike
+    a tab order, a pre-applied filter genuinely removes rows from view."""
+    assert profile.screener_defaults({"industries": ["Utilities"]}) == {"sector": "Utilities"}
+    assert profile.screener_defaults({"industries": ["Utilities", "Energy"]}) == {}
+    assert profile.screener_defaults({"industries": []}) == {}
+    assert profile.screener_defaults(None) == {}
+
+
+def test_a_screener_default_is_always_a_sector_the_universe_actually_has():
+    """A stored value that predates a taxonomy change must not preselect a filter matching
+    nothing, which would read as 'no results' rather than 'that sector is gone'."""
+    assert profile.screener_defaults({"industries": ["Cryptocurrency"]}) == {}
+    for sector in profile.industries():
+        assert profile.screener_defaults({"industries": [sector]}) == {"sector": sector}

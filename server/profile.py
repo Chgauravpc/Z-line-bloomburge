@@ -182,6 +182,43 @@ def surface_order(profile: dict | None) -> dict:
     }
 
 
+# Roles that want a finer alert tripwire than the house default. Only ever FINER -- see
+# `alert_threshold_pct`, where that is enforced rather than left to whoever edits this table.
+_ROLE_ALERT_PCT: dict[str, float] = {
+    "trading": 1.5,
+    "portfolio_management": 2.0,
+}
+
+
+def alert_threshold_pct(profile: dict | None, default: float) -> float:
+    """The move a price has to make before it is worth telling this user about.
+
+    **Personalisation may only ever LOWER this**, and the `min` below is the rule rather than a
+    coincidence of the table above. A threshold is a filter, and the tabs' "reorder, never hide"
+    rule has to mean something here too: raising it would quietly remove alerts a user would
+    otherwise have seen, and an alert you never got is not something you can notice was missing.
+    Lowering it only ever surfaces more, which is a change the user can see and dismiss.
+
+    So a role that wants fewer alerts cannot have them this way -- that has to be an explicit
+    setting the user chooses, not an inference drawn from their job title.
+    """
+    wanted = _ROLE_ALERT_PCT.get((profile or {}).get("role") or "")
+    return min(default, wanted) if wanted is not None else default
+
+
+def screener_defaults(profile: dict | None) -> dict:
+    """Where to start the screener's filters for this user.
+
+    Only the sector, and only when the profile names **exactly one** industry. Two or more is
+    not a default, it is a guess about which of them they meant today -- and unlike a tab order,
+    a pre-applied filter genuinely removes rows from view. The control shows the value, so the
+    filter is visible and one click from "All"; that visibility is the whole reason this is
+    allowed to pre-fill anything at all.
+    """
+    sectors = [s for s in (profile or {}).get("industries") or [] if s in set(industries())]
+    return {"sector": sectors[0]} if len(sectors) == 1 else {}
+
+
 def industries() -> list[str]:
     """The GICS sectors the terminal actually covers, read off the universe.
 
