@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
 import { useProfile } from "@/hooks/use-profile";
@@ -248,41 +248,9 @@ function ScreenerPage() {
               </tr>
             </thead>
             <tbody>
-              {shown.map((r) => {
-                const up = r.chg >= 0;
-                return (
-                  <tr key={r.t} className="hairline-t transition hover:bg-surface">
-                    <td className="px-4 py-2.5">
-                      <Link
-                        to="/company/$symbol"
-                        params={{ symbol: r.t }}
-                        className="flex items-center gap-2"
-                      >
-                        <span className="mono text-[12.5px] font-semibold text-foreground">
-                          {r.t}
-                        </span>
-                        <span className="max-w-[220px] truncate text-[11px] text-muted-foreground">
-                          {r.n}
-                        </span>
-                      </Link>
-                    </td>
-                    <td className="px-4 py-2.5 text-[11px] text-muted-foreground">{r.s}</td>
-                    <td className="mono px-4 py-2.5 text-right text-[12.5px]">{fmtNum(r.price)}</td>
-                    <td
-                      className={`mono px-4 py-2.5 text-right text-[12px] ${up ? "text-up" : "text-down"}`}
-                    >
-                      {up ? "+" : ""}
-                      {fmtNum(r.chg)}%
-                    </td>
-                    <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
-                      {r.mc != null ? `$${fmtCompact(r.mc * 1e9)}` : "—"}
-                    </td>
-                    <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
-                      {r.pe != null && r.pe > 0 ? fmtNum(r.pe, 1) : "—"}
-                    </td>
-                  </tr>
-                );
-              })}
+              {shown.map((r) => (
+                <ScreenerRowView key={r.t} r={r} />
+              ))}
               {shown.length === 0 && (
                 <tr>
                   <td
@@ -300,6 +268,45 @@ function ScreenerPage() {
     </AppShell>
   );
 }
+
+/**
+ * `filtered`/`shown` are rebuilt on every quote tick (§ universe-table.tsx carries the same
+ * note in full), so a plain inline row re-renders all `MAX_ROWS` names on every tick regardless
+ * of which symbol actually moved. Memoize on the fields that actually change tick-to-tick.
+ */
+const ScreenerRowView = memo(
+  function ScreenerRowView({ r }: { r: ScreenerRow }) {
+    const up = r.chg >= 0;
+    return (
+      <tr className="hairline-t transition hover:bg-surface">
+        <td className="px-4 py-2.5">
+          <Link to="/company/$symbol" params={{ symbol: r.t }} className="flex items-center gap-2">
+            <span className="mono text-[12.5px] font-semibold text-foreground">{r.t}</span>
+            <span className="max-w-[220px] truncate text-[11px] text-muted-foreground">{r.n}</span>
+          </Link>
+        </td>
+        <td className="px-4 py-2.5 text-[11px] text-muted-foreground">{r.s}</td>
+        <td className="mono px-4 py-2.5 text-right text-[12.5px]">{fmtNum(r.price)}</td>
+        <td className={`mono px-4 py-2.5 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
+          {up ? "+" : ""}
+          {fmtNum(r.chg)}%
+        </td>
+        <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
+          {r.mc != null ? `$${fmtCompact(r.mc * 1e9)}` : "—"}
+        </td>
+        <td className="mono px-4 py-2.5 text-right text-[12px] text-muted-foreground">
+          {r.pe != null && r.pe > 0 ? fmtNum(r.pe, 1) : "—"}
+        </td>
+      </tr>
+    );
+  },
+  (prev, next) =>
+    prev.r.t === next.r.t &&
+    prev.r.price === next.r.price &&
+    prev.r.chg === next.r.chg &&
+    prev.r.mc === next.r.mc &&
+    prev.r.pe === next.r.pe,
+);
 
 function SelectFilter({
   value,
