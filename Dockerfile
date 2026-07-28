@@ -1,6 +1,6 @@
 FROM node:20-slim AS frontend
 WORKDIR /app/zentinel-ai
-COPY zentinel-ai/package.json zentinel-ai/package-lock.json ./
+COPY zentinel-ai/package.json zentinel-ai/package-lock.json zentinel-ai/.npmrc ./
 RUN npm ci
 COPY zentinel-ai/ ./
 RUN npm run build
