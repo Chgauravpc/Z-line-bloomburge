@@ -4,7 +4,6 @@ import { ChartPanel } from "@/components/chart-panel";
 import { DepthLadder } from "@/components/depth-ladder";
 import { SecPanel } from "@/components/sec-panel";
 import { OptionsPanel } from "@/components/options-panel";
-import { OrderTicket } from "@/components/order-ticket";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useNews } from "@/hooks/use-news";
@@ -113,7 +112,6 @@ function CompanyPage() {
         </div>
 
         <div className="col-span-12 xl:col-span-4 flex flex-col gap-4">
-          <OrderTicket initialSymbol={sym} />
           {/* Beside the live quote on purpose: an option reprices every tick, and the whole
               reason this is here rather than in the modelling engine is that the spot has to be
               current. See issue #50. */}
