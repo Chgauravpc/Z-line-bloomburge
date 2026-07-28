@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Star, Search } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
@@ -232,7 +232,30 @@ function Th({
   );
 }
 
-function UniverseRow({ row, watched }: { row: UniverseItem; watched: boolean }) {
+/**
+ * `rows` in the parent is rebuilt on every quote tick (a new WebSocket snapshot means a new
+ * `quotes` object, which invalidates the `useMemo` for the whole 1500+ row list), so every row
+ * gets a brand-new object identity every tick regardless of whether ITS symbol actually moved.
+ * Plain memo would see a changed `row` reference and re-render all ~1,500 rows anyway --
+ * exactly the per-tick full-table reconciliation that made switching tabs feel stuck while the
+ * feed was live. Compare the fields that actually change tick-to-tick instead of the reference.
+ */
+const UniverseRow = memo(UniverseRowImpl, (prev, next) => {
+  return (
+    prev.watched === next.watched &&
+    prev.row.t === next.row.t &&
+    prev.row.p === next.row.p &&
+    prev.row.chg === next.row.chg &&
+    prev.row.mc === next.row.mc &&
+    prev.row.pe === next.row.pe &&
+    prev.row.div === next.row.div &&
+    prev.row.lo52 === next.row.lo52 &&
+    prev.row.hi52 === next.row.hi52 &&
+    prev.row.beta === next.row.beta
+  );
+});
+
+function UniverseRowImpl({ row, watched }: { row: UniverseItem; watched: boolean }) {
   const priceFlash = useFlash(row.p ?? undefined);
   const up = (row.chg ?? 0) >= 0;
 
