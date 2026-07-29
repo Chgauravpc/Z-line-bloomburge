@@ -4,6 +4,13 @@ A line-by-line audit of `server/` (15,466 lines) and `zentinel-ai/src/` (12,487 
 read on 2026-07-29 at `619b5f2`, against what a paying customer's security review would
 ask for. Every finding below carries the file and line it was read from.
 
+45 findings and 48 remediation items in four phases. The **supply chain and release
+engineering** section was added on 2026-07-30, after review pointed out that the first pass
+audited the code tree and skipped the pipeline around it — branch protection, token scope,
+action pinning, dependency locking, release artefacts. That section is checked against the
+GitHub API rather than inferred from the tree, and it corrected one earlier finding: O7
+understated what CI already does.
+
 This is an assessment plus a feature backlog, not a plan of work. Nothing here is
 implemented.
 
@@ -232,9 +239,12 @@ concurrent writers hit the 5-second default and raise `OperationalError: databas
 which no handler catches. `ferc.db` runs in WAL mode (its `-wal`/`-shm` files are on disk);
 `zlcg.db`, the one taking user writes, does not.
 
-**O7 — MEDIUM. No security scanning in CI.** `.github/workflows` runs pytest on 3.10/3.13 plus a
-frontend build. No `pip-audit`, no `npm audit`, no Dependabot, no CodeQL/SAST, no secret
-scanning, no container scan, no license check.
+**O7 — MEDIUM. No security scanning in CI.** The workflow does more than a first read suggests —
+pytest on 3.10 and 3.13, `npx tsc --noEmit`, `npx eslint .`, `npm run build`, and an assertion
+that the build actually emitted a shell (`.github/workflows/tests.yml:66-78`). What it has none of
+is *security* scanning: no `pip-audit`, no Dependabot, no CodeQL/SAST, no secret scanning, no
+container scan, no license check — and `npm ci --no-audit` (line 64) switches off the one check
+that came for free. See S6 and S7.
 
 **O8 — MEDIUM. Authorization is untested because there is none.** The suite is 41 files and
 genuinely good on modeling correctness and no-fabrication, and `tests/test_auth_session.py`
@@ -288,6 +298,63 @@ formatting assume USD (`lib/format.ts`); no locale, timezone or RTL support.
 `__root.tsx:102-107`). Cosmetic on a firewalled host, but it is a third-party request on every
 visit — a privacy-policy line item and a CSP complication.
 
+### Supply chain and release engineering
+
+The repository's own posture rather than the code inside it. This section was added on 2026-07-30
+after review pointed out that the first pass audited the tree and skipped the pipeline around it.
+Checked against the GitHub API, not inferred.
+
+**S1 — CRITICAL. There is no branch protection on `main`, and none is available on this plan.**
+`GET /repos/:owner/:repo/branches/main/protection` returns 404, and `/rulesets` returns 403
+*"Upgrade to GitHub Pro or make this repository public"* — the repository is private on a free
+plan. So: no required reviews, no required status checks, no restriction on who can push, no
+signed-commit requirement, no force-push block. CI runs on every pull request and **cannot block a
+merge**, which reduces it to advice. Anyone with write access can push directly to `main` or
+rewrite its history, and `CLAUDE.md` §7's "never push to `main`" is a convention with nothing
+enforcing it. This ranks above everything else in this section because it is the control that makes
+the other controls durable: a rule that can be bypassed silently is not a rule. Resolving it needs
+a plan change (Pro, or public) — worth knowing before it is filed as a config task.
+
+**S2 — HIGH. Actions are pinned by mutable tag, not commit SHA.** `actions/checkout@v4`
+(`tests.yml:23,48`), `actions/setup-python@v5` (`:25`), `actions/setup-node@v4` (`:50`). A tag is
+a moving pointer: a retagged or compromised upstream release executes inside a workflow that holds
+a repository-scoped `GITHUB_TOKEN`, with no review and no signal.
+
+**S3 — HIGH. The workflow declares no `permissions:` block,** so `GITHUB_TOKEN` inherits the
+repository default rather than least privilege. Nothing in this workflow needs more than
+`contents: read`. Combined with S2, a compromised action inherits whatever the default grants.
+
+**S4 — HIGH. There is no Python lockfile.** `requirements.txt` declares floors only —
+`fastapi>=0.115`, `bcrypt>=4.0`, `uvicorn[standard]>=0.32` — so two installs a week apart are
+different software, CI cannot reproduce a past run, and an upstream release can turn the build red
+with no change on this side. This is not a separate problem from A12; it is A12's **cause**. The
+password-length behaviour varies by install precisely because the bcrypt major floats: 5.0.0 raises
+where 4.x truncates. The frontend already solved this and the comment at `tests.yml:59-62` records
+why — a committed `package-lock.json` and `npm ci`, added after an unpinned float broke an
+unrelated backend PR. The backend never got the same treatment.
+
+**S5 — HIGH. No release engineering.** No version scheme (`zentinel-ai/package.json` carries no
+`version` field at all), no changelog, no git tags, no GitHub releases, no retained build artefact.
+There is no way to state what is deployed, diff two deployments, or return to a known-good build.
+That is tolerable while the only deployment is a laptop; it stops being tolerable the moment
+Phase 1 ships something a user depends on.
+
+**S6 — MEDIUM. The backend has no quality gates.** No ruff, flake8, black or mypy; no coverage
+measurement and no threshold; no pre-commit hooks; no `pyproject.toml` or `setup.cfg`. The
+asymmetry is the finding rather than the absence: the frontend is both typechecked and linted in CI
+(`tests.yml:66-70`), and the 15,466-line Python backend is neither. A codebase whose central rule
+is "never let a wrong number reach a cell" has no static analysis on the half that computes.
+
+**S7 — MEDIUM. `npm ci --no-audit` disables the one dependency check that was wired up**
+(`tests.yml:64`). Defensible as a speed and flake decision — `npm audit` fails on transitive
+advisories with no fix available — but the effect is that neither side of the stack emits a
+dependency vulnerability signal.
+
+**S8 — LOW. Workflow hygiene.** No `concurrency` group, so pushes in quick succession run
+redundantly and can complete out of order; no `timeout-minutes`, so a hung job runs to the platform
+ceiling and consumes the runner budget; no environments, so no environment protection rules exist
+to attach a deploy gate to later.
+
 ---
 
 ## The backlog
@@ -313,6 +380,9 @@ Everything here is a precondition for a second user existing.
 | 1.10 | **Session hardening.** Rotate the token on login, add an absolute cap and an idle timeout, sweep expired rows on a schedule, record IP/user-agent, and add "sign out everywhere". | A9 | 2 d |
 | 1.11 | **Fix the password-length 500** and pin `bcrypt` to a single major version. | A12 | 1 h |
 | 1.12 | **Turn off public API docs** in production, and set `SESSION_COOKIE_SECURE` from the environment rather than a source constant. | A11 | 2 h |
+| 1.13 | **Branch protection on `main`** — required PR review, required status checks, no force-push, restricted push access. Needs a plan change first (Pro, or public), so raise it now rather than filing it as a toggle. Without this, every rule in Phases 1–4 is bypassable and unenforced. | S1 | 0.5 d + plan |
+| 1.14 | **Least-privilege workflow token.** Add `permissions: contents: read` to the workflow. | S3 | 1 h |
+| 1.15 | **Pin the Python dependencies.** A lockfile (`pip-compile`/`uv`) or exact pins, so an install is reproducible. Do this with 1.11 — it is the same defect at two altitudes, and pinning bcrypt is what stops A12 recurring. | S4, A12 | 0.5 d |
 
 ### Phase 2 — Cannot hold anyone's confidential data (3–4 weeks)
 
@@ -339,7 +409,11 @@ Everything here is a precondition for a second user existing.
 | 3.2 | **Postgres for `zlcg.db`.** Managed, replicated, with PITR — the durability answer that backups alone are not. | D1, O6 | 1 w |
 | 3.3 | **Containerize and automate the deploy.** Dockerfile, compose or Helm, CI/CD with migrations and rollback. | O4 | 1 w |
 | 3.4 | **Observability.** Structured JSON logs with shipping and retention, Prometheus metrics, distributed tracing, real error tracking to replace the dead Lovable hook, uptime alerting, and separate `/healthz`/`/readyz`. | O3 | 1 w |
-| 3.5 | **Security scanning in CI.** `pip-audit`, `npm audit`, Dependabot, SAST, secret scanning, on every PR. | O7 | 2 d |
+| 3.5 | **Security scanning in CI.** `pip-audit`, Dependabot, SAST, secret scanning, on every PR — and re-enable `npm audit` with a documented allowlist rather than the blanket `--no-audit`. | O7, S7 | 2 d |
+| 3.8 | **SHA-pin every action,** with Dependabot raising the bumps so pinning does not mean going stale. | S2 | 0.5 d |
+| 3.9 | **Release engineering.** A version scheme, a changelog, tagged releases, a retained build artefact, and a documented rollback to the previous tag. Pairs with 3.3 — a pipeline with nothing to roll back to is half a pipeline. | S5 | 3 d |
+| 3.10 | **Backend quality gates.** ruff plus mypy in CI, coverage measured with a floor that ratchets, and pre-commit hooks so it is cheap locally. Start non-blocking and tighten. | S6 | 3 d |
+| 3.11 | **Workflow hygiene** — `concurrency` group, `timeout-minutes`, and environments to hang deploy gates on. | S8 | 2 h |
 | 3.6 | **Load and soak testing,** and fix the §4.1 yfinance feedback loop the runbook already names. | O9 | 1 w |
 | 3.7 | **Zero-downtime deploys and HA** — follows from 3.1 and 3.3. | O1 | 3 d |
 
@@ -373,3 +447,10 @@ If only a few things get done, these:
 3. **Rate-limit `/api/auth/login` and the LLM endpoints** (1.3, 1.6). Today an unauthenticated
    loop brute-forces passwords without leaving a log line, or empties the shared model quota
    before anyone else gets a turn.
+
+And one that is not engineering work but gates all of it: **get branch protection onto `main`**
+(1.13). It currently cannot be turned on — the repository is private on a free plan, so required
+reviews and required status checks are unavailable, CI cannot block a merge, and nothing stops a
+direct push or a history rewrite. Every convention in `CLAUDE.md` §7 and every gate added in
+Phases 1–4 is advisory until this exists. It needs a billing decision before it needs a
+configuration change, which is why it belongs in the same conversation as the three above.

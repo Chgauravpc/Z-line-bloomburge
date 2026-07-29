@@ -1,8 +1,9 @@
 # Industry readiness — problem list
 
-Findings only. Read line by line across `server/` (15,466 lines) and `zentinel-ai/src/`
-(12,487 lines) on 2026-07-29 at `619b5f2`. Severity is judged against a hosted,
-multi-customer deployment — on a laptop behind localhost most of the Blocking items look
+Findings only — 45 of them. Read line by line across `server/` (15,466 lines) and
+`zentinel-ai/src/` (12,487 lines) on 2026-07-29 at `619b5f2`, plus the repository's own
+supply-chain posture checked against the GitHub API on 2026-07-30. Severity is judged against a
+hosted, multi-customer deployment — on a laptop behind localhost most of the Blocking items look
 harmless, which is why none of them has bitten yet.
 
 The remediation backlog, the effort estimates and the full reasoning behind each finding are
@@ -49,7 +50,7 @@ in [INDUSTRY-READINESS.md](INDUSTRY-READINESS.md).
 | O4 | High | **No deployment automation.** No Dockerfile, compose file, IaC or deploy pipeline. The documented procedure is a manual pull, pip install, npm build, source `.env`, run uvicorn — a human following prose, with no rollback. |
 | O5 | High | **No `zlcg.db` migration system.** `CREATE TABLE IF NOT EXISTS` only (`db.py:7-51`), so any column change on live account data is a manual intervention. The three rebuildable data DBs have versioned init; the irreplaceable one does not. *Known — RUNBOOK §8.* |
 | O6 | Medium | **SQLite write contention surfaces as 500s.** A connection per call with no `timeout=` and no WAL pragma for `zlcg.db` (`db.py:61-72`), so concurrent writers raise `OperationalError: database is locked`, which nothing catches. `ferc.db` runs in WAL; the one taking user writes does not. |
-| O7 | Medium | **No security scanning in CI.** The workflow runs pytest and a frontend build. No `pip-audit`, `npm audit`, Dependabot, SAST, secret scanning, container scan or license check. |
+| O7 | Medium | **No security scanning in CI.** The workflow is more thorough than it first appears — pytest on 3.10 and 3.13, `tsc --noEmit`, `eslint .`, the build, and an assertion that the build emitted a shell — but none of it is *security* scanning: no `pip-audit`, Dependabot, SAST, secret scanning, container scan or license check, and `npm ci --no-audit` (line 64) explicitly turns off the one check that was available. See also S6, S7. |
 | O8 | Medium | **Authorization is untested, because there is none.** The suite is strong on modeling correctness and covers the session cookie flags carefully, but no test anywhere asserts that an endpoint rejects an anonymous caller — consistent with A1. |
 | O9 | Medium | **Long-session degradation is the known top operational risk.** RUNBOOK §4.1 names the yfinance throttle feedback loop and says prices stall during market hours. No load test, soak test or capacity model, so the ceiling is unknown. |
 
@@ -64,6 +65,22 @@ in [INDUSTRY-READINESS.md](INDUSTRY-READINESS.md).
 | U5 | Medium | **No first-run experience.** No onboarding, no empty-state guidance for a new account, no in-app help or shortcut reference, no product tour. A new user lands in a dense twelve-route terminal with no orientation. |
 | U6 | Low | **No internationalization.** All copy is hardcoded English; currency and number formatting assume USD; no locale, timezone or RTL support. |
 | U7 | Low | **Google Fonts on every cold load.** *Known — RUNBOOK §9.* Cosmetic on a firewalled host, but a third-party request on every visit: a privacy-policy line item and a CSP complication. |
+
+## Supply chain & release engineering
+
+The repository's own posture, as opposed to the code in it. Checked against the GitHub API on
+2026-07-30, not inferred from the tree.
+
+| # | Severity | Problem |
+|---|---|---|
+| S1 | Critical | **No branch protection on `main`, and none is available on the current plan.** `GET /repos/:owner/:repo/branches/main/protection` returns 404 and `/rulesets` returns 403 *"Upgrade to GitHub Pro or make this repository public"* — the repo is private on a free plan. So there are no required reviews, no required status checks, no push restriction, no signed-commit requirement and no force-push block: CI runs on every PR but **cannot gate a merge**, and anyone with write access can push straight to `main` or rewrite its history. This is the control that makes every other control durable, so it ranks above the rest of this table. |
+| S2 | High | **Actions pinned by mutable tag, not commit SHA.** `actions/checkout@v4`, `actions/setup-python@v5`, `actions/setup-node@v4`. A retagged or compromised upstream action executes inside a workflow holding a repository-scoped token. |
+| S3 | High | **No `permissions:` block on the workflow,** so `GITHUB_TOKEN` inherits the repository default scope instead of least privilege (`contents: read` is all this workflow needs). |
+| S4 | High | **No Python lockfile.** `requirements.txt` declares floors (`fastapi>=0.115`, `bcrypt>=4.0`) with nothing pinned, so two installs a week apart are different software and CI cannot reproduce a past run. This is the *cause* of A12 — the password-length behaviour varies because the bcrypt major does. The frontend gets this right: a committed `package-lock.json` plus `npm ci`, added after an unpinned float broke an unrelated PR. |
+| S5 | High | **No release engineering.** No version scheme (`package.json` carries no `version`), no changelog, no git tags, no GitHub releases, no build artefact retained. There is no way to say what is deployed, diff two deploys, or roll back to a known-good state — a gap that matters more once anything in Phase 1 has shipped. |
+| S6 | Medium | **No Python quality gates.** No ruff, flake8, black or mypy; no coverage measurement and no threshold; no pre-commit hooks; no `pyproject.toml` or `setup.cfg`. The asymmetry is the point: the frontend is typechecked *and* linted in CI, and the 15,466-line backend is neither. |
+| S7 | Medium | **`npm ci --no-audit` disables the one dependency check that was wired up** (workflow line 64). Defensible as a speed and flake decision, but it means no dependency vulnerability signal exists on either side of the stack. |
+| S8 | Low | **Workflow hygiene.** No `concurrency` group, so pushes in quick succession run redundantly and can finish out of order; no `timeout-minutes`, so a hung job runs to the platform ceiling; no environment protection rules (there are no environments). |
 
 ---
 
