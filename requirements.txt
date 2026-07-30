@@ -3,9 +3,9 @@
 # the register() bcrypt 500 (5.0.0 raises above 72 bytes, older 4.x truncated silently) from
 # being able to recur silently -- see server/routers/auth.py's password length check.
 # Bump deliberately, one PR at a time, not by floating the version back open.
-fastapi==0.139.0
-uvicorn[standard]==0.51.0
-yfinance==1.5.1
+fastapi==0.141.1
+uvicorn[standard]==0.52.0
+yfinance==1.5.2
 requests==2.34.2
 pydantic==2.13.4
 lxml==6.1.1
