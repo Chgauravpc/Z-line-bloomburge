@@ -157,3 +157,43 @@ jobs:
       - name: Audit npm dependencies
         run: npm audit --audit-level=high
         continue-on-error: true
+
+  # Coverage measurement (S6). MEASUREMENT, not a gate -- there is deliberately no --cov-fail-under.
+  #
+  # Measured baseline on main before this job existed: 74% of 7,810 statements, 2,043 uncovered.
+  # A threshold is a separate decision and a worse one to take blind: set it at today's number and
+  # it ratchets on noise, set it lower and it certifies nothing. The number needs to be visible for
+  # a while before anyone can say what it should be, which is what this job is for.
+  #
+  # Its own job rather than a flag on the pytest matrix, for two reasons. Coverage costs about 50%
+  # wall clock here (42s -> 62s locally) and there is no reason to pay that twice across the matrix
+  # or to slow the gate that actually blocks. And a coverage plugin failing should never be able to
+  # turn the real test signal red.
+  #
+  # 3.13 only: coverage of the same code on two interpreters measures the same lines twice.
+  coverage:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Measure coverage
+        run: pytest -q --cov=server --cov-report=term-missing:skip-covered
+
+      # Reuses the .coverage written by the step above -- no second test run. Puts the table on
+      # the run summary page so the trend is readable without opening logs.
+      - name: Coverage total to the job summary
+        if: always()
+        run: |
+          echo "### Coverage" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" \
+            || echo "(no coverage data -- the run above did not complete)" >> "$GITHUB_STEP_SUMMARY"
