@@ -1,0 +1,24 @@
+# Baseline config for the ruff job in CI (non-blocking for now, see tests.yml). Explicit
+# [lint] select so the gate is defined by this file, not by whichever ruff version
+# Dependabot has most recently bumped -- with no select, ruff 0.16.0 resolves 414 rules
+# across 38 prefixes by default, and that count (and the PR annotation volume) would move
+# on every ruff release with zero code change here.
+#
+# E4/E7/E9/F is ruff's own classic conservative default (pyflakes plus a handful of
+# pycodestyle checks) and reduces the backend's baseline from 133 violations to 7 -- small
+# enough to actually triage and flip this job to blocking, rather than a number that moves
+# under you. Expand deliberately, one prefix at a time, as the existing 7 are fixed.
+target-version = "py310"
+# Formatter-only at this select: E501 (line-too-long) lives in the E5 prefix, which
+# ["E4","E7","E9","F"] below does not include (25 violations in server/ today), so this
+# line-length only bounds `ruff format`, which CI does not run. Add E501 to [lint].select
+# once those 25 are triaged if a line-length lint gate is wanted.
+line-length = 120
+
+exclude = [
+    ".venv",
+    "zentinel-ai",
+]
+
+[lint]
+select = ["E4", "E7", "E9", "F"]

@@ -67,3 +67,10 @@ def test_login_with_a_wrong_password_sets_no_cookie(client):
     res = client.post("/api/auth/login", json={**CREDS, "password": "not-the-password"})
     assert res.status_code == 401
     assert "set-cookie" not in res.headers
+
+
+def test_register_rejects_a_password_over_72_bytes(client):
+    """bcrypt.hashpw raises ValueError above 72 bytes -- this is what stops that reaching
+    the caller as an unhandled 500 instead of a 400."""
+    res = client.post("/api/auth/register", json={"username": "long_pw_probe", "password": "a" * 73})
+    assert res.status_code == 400

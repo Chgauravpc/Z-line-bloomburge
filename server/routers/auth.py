@@ -44,6 +44,13 @@ def register(creds: Credentials, response: Response):
         raise HTTPException(400, "username must be 3-24 characters: letters, numbers, underscore")
     if len(creds.password) < 8:
         raise HTTPException(400, "password must be at least 8 characters")
+    if len(creds.password.encode("utf-8")) > 72:
+        raise HTTPException(400, "password must be at most 72 bytes")
+    # Migration note: bcrypt 5.0.0 (now pinned, requirements.txt) raises above 72 bytes where
+    # older 4.x truncated silently. An account registered under 4.x with a >72-byte password
+    # got hashed on the truncated prefix; verify_password's checkpw on 5.0.0 now raises on
+    # the full password too, so login() catches ValueError and returns 401 instead of the
+    # truncated match succeeding. That account can still log in with just the first 72 bytes.
 
     try:
         with get_db() as db:

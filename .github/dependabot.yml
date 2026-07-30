@@ -1,0 +1,30 @@
+version: 2
+updates:
+  # requirements.txt, requirements-dev.txt, requirements-ci.txt all live at the repo root.
+  # Batched into one PR for minor/patch so 11 exactly-pinned runtime deps don't turn into
+  # 11 separate PRs, each firing the full pytest x2 matrix.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      pip-minor-patch:
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "npm"
+    directory: "/zentinel-ai"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      npm-minor-patch:
+        update-types: ["minor", "patch"]
+
+  # SHA-pinned actions (tests.yml, codeql.yml) never receive their own security fixes
+  # without this -- a pin is only as safe as the mechanism that moves it forward.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
