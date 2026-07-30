@@ -1,0 +1,52 @@
+name: codeql
+
+# NOT wired to push/PR/schedule yet. Verified live against this repo's GitHub API:
+#   - private, owned by chriswilliams1234 -- a personal User account, not an organization
+#     (owner.type == "User"), and this collaborator has push, not admin, access
+#   - GET /code-scanning/alerts returns 403 "Code scanning is not enabled for this
+#     repository" (true today, but not on its own proof of why -- the plan argument below
+#     is what actually settles it)
+# CodeQL is free on public repos. On a private repo it needs GitHub Code Security, and per
+# GitHub's own docs that requires the GitHub Team or Enterprise plan -- both of which are
+# organization-only; there is no personal-account tier that offers it
+# (docs.github.com/en/get-started/learning-about-github/githubs-plans). So this isn't a
+# "confirm it's paid for" toggle: a personal-account-owned repo cannot enable Code Security
+# at all until it's transferred to an organization on Team or Enterprise, which is the
+# owner's call, not a config change. Running this as written would produce a permanently
+# red check on every push/PR and a failing-workflow email every week. Trigger it by hand
+# (Actions tab -> this workflow -> Run workflow) to smoke-test once that transfer and plan
+# are in place, then move the triggers below back to push/pull_request/schedule.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # required to upload SARIF results to the Security tab
+
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ["python", "javascript-typescript"]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
+
+      - uses: github/codeql-action/init@4187e74d05793876e9989daffde9c3e66b4acd07 # v3.31.5
+        with:
+          languages: ${{ matrix.language }}
+
+      # Neither language needs a build step for CodeQL's analysis.
+      - uses: github/codeql-action/analyze@4187e74d05793876e9989daffde9c3e66b4acd07 # v3.31.5
+        with:
+          category: "/language:${{ matrix.language }}"

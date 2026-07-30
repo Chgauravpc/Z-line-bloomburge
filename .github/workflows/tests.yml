@@ -8,10 +8,26 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Catches a newly-published advisory against a pinned dependency even on a week with
+    # no push -- exact pins (see requirements.txt) buy reproducibility, not safety.
+    - cron: "0 6 * * 1"
+
+# Least privilege: nothing in this workflow needs more than read access to the checkout.
+permissions:
+  contents: read
+
+# Cancel a superseded PR run, but never a push to main -- that would erase the pass/fail
+# record of the commit that's about to be the deployed one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -20,9 +36,9 @@ jobs:
         python-version: ["3.10", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -33,21 +49,77 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  # Backend quality gate. Non-blocking: the 15,466-line backend has never been linted, and
+  # even under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it's pinned)
+  # there are 7 pre-existing violations on first run (see docs/INDUSTRY-READINESS.md S6).
+  # --output-format=github still emits inline PR annotations for every violation even though
+  # continue-on-error keeps the check green -- annotations aren't gated on exit code, only
+  # the merge-blocking status is. Tighten to blocking once those 7 are fixed.
+  lint-python:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install ruff
+        run: pip install -r requirements-ci.txt
+
+      - name: Ruff check
+        run: ruff check --output-format=github server/
+        continue-on-error: true
+
+  # Dependency vulnerability scanning (O7, S7). pip-audit resolves and checks the pinned
+  # versions itself -- it does not need the packages actually installed, so this only
+  # installs the audit tool, not requirements-dev.txt's full tree. Blocking on push/schedule
+  # (a real advisory should stop a merge to main); non-blocking on pull_request, because an
+  # advisory against a pinned transitive can land mid-review for a reason the PR didn't
+  # cause, and Dependabot (.github/dependabot.yml) is what actually resolves it.
+  python-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install pip-audit
+        run: pip install -r requirements-ci.txt
+
+      # All three requirements files, so the CI tooling itself (ruff, pip-audit) is in
+      # scope, not just the runtime and test deps. Note this resolves each dependency
+      # freshly against PyPI rather than checking a frozen set (there's no hash lock here),
+      # so a green run is a statement about today's transitive resolution, not a guarantee
+      # that tomorrow's identical command stays green.
+      - name: Audit Python dependencies
+        run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-ci.txt
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+
   # The frontend is no longer decorative to the backend: server/spa.py serves
   # zentinel-ai/dist/client, so `uvicorn server.main:app` alone is the deploy path and a
   # frontend that does not build is a deployment that does not work. pytest cannot see any
   # of that -- tests/test_spa.py proves FastAPI serves whatever is in dist/client, not that
   # anything got built. This job is what proves it did.
   frontend:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: zentinel-ai
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Node, not bun: bun's net.Socket shim has no destroySoon(), which the dev proxy
           # calls -- see run-dev.sh. Only the dev server is affected, but there is no reason
@@ -76,3 +148,12 @@ jobs:
       # only, with `/` reporting "frontend not built" in production.
       - name: Verify the build output
         run: test -f dist/client/_shell.html && test -d dist/client/assets
+
+      # Advisory only (O7, S7): `npm ci --no-audit` above disabled the install-time check
+      # because npm audit fails on transitive advisories with no available fix -- confirmed
+      # live, brace-expansion via eslint's own dependency chain, fixable only by an eslint
+      # major bump. continue-on-error keeps that from blocking every unrelated PR; Dependabot
+      # is the mechanism that actually clears it once an eslint major is taken deliberately.
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+        continue-on-error: true
