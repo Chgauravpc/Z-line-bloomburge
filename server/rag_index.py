@@ -19,7 +19,7 @@ def _hash(kind: str, source: str, body: str) -> str:
 # --- Doc corpus -----------------------------------------------------------------------------
 
 def _txt_chunks() -> list[dict]:
-    out = []
+    out: list[dict] = []
     if not docs_index.DOCS_DIR.is_dir():
         return out
     for path in sorted(docs_index.DOCS_DIR.glob("*.txt")):

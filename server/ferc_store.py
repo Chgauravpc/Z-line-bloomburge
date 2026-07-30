@@ -338,7 +338,7 @@ OVERVIEW_MAX_ROWS = 200
 def company_overview(ticker: str, max_rows: int = OVERVIEW_MAX_ROWS) -> dict:
     """FERC identity, affiliates, rate authority, generation fleet and Form 1 for one ticker."""
     t = ticker.upper()
-    empty = {
+    empty: dict = {
         "ticker": t, "entities": [], "affiliates": [], "authorizations": [],
         "genAssets": [], "form1": [], "totalCapacityMw": None,
         "disclaimer": DISCLAIMER, "form1Note": FORM1_NOTE, "asOf": None,
