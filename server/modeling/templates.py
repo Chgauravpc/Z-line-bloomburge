@@ -7,6 +7,7 @@ Its revenue lines still come from the caller.
 """
 
 import re
+from typing import TypeGuard
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -637,12 +638,16 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
-def _put(sheet: Sheet, r: int, c: int, formula: str, fmt: str = MONEY) -> None:
+# `formula` is usually an Excel formula string, but both helpers are also called with a bare
+# number for the handful of cells that are genuine literals -- the depreciation-method selector
+# and the asset-age counter seed. openpyxl accepts either, so the annotation is widened to match
+# what the callers already pass rather than the callers being changed to match the annotation.
+def _put(sheet: Sheet, r: int, c: int, formula: str | int | float, fmt: str = MONEY) -> None:
     cell = sheet.ws.cell(r, c, formula)
     cell.number_format = fmt
 
 
-def _kv(sheet: Sheet, label: str, formula: str, bold: bool = False,
+def _kv(sheet: Sheet, label: str, formula: str | int | float, bold: bool = False,
         fmt: str = MONEY) -> int:
     r = sheet.label_row(label, TOTAL_FONT if bold else None)
     cell = sheet.ws.cell(r, FIRST_DATA_COL, formula)
@@ -805,7 +810,10 @@ _COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max
                 ("n (peers with the multiple)", "COUNT"))
 
 
-def _is_num(v) -> bool:
+def _is_num(v) -> TypeGuard[float]:
+    # TypeGuard rather than bool so the `_is_num(x) and x > 0` idiom this file uses everywhere
+    # type-checks. It is an annotation only -- the returned value and every caller's behaviour
+    # are unchanged; it just tells a checker what the isinstance() already proved.
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
