@@ -230,7 +230,6 @@ def _write_capex_block(wb, spec: dict, periods: list[str]):
     if not isinstance(capex, dict):
         return None, None
 
-    model = schema.MODEL_TYPES["three_statement"]
     ws = wb.create_sheet()
     ws.title = "Capex Schedule"
     sheet = Sheet(ws, periods, [])
