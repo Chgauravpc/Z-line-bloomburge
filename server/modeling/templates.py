@@ -581,8 +581,9 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
 
     r_eq = _kv(sheet, "Less: net debt -> equity value",
                f"={vc}{r_ev}-{a('net_debt')}", bold=True)
-    r_ps = _kv(sheet, "Implied value per share",
-               f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
+    # Row number unused, but _kv writes the row -- this is the per-share line, not a lookup.
+    _kv(sheet, "Implied value per share",
+        f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
     # Each method expressed in the other's units. A reviewer's first question about a Gordon TV is
     # "what exit multiple does that imply?", and about an exit multiple "what perpetuity growth is
