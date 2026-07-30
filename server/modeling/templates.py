@@ -18,7 +18,7 @@ from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Cases, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
-    ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
+    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
     HEAD_FILL_RGB, TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
@@ -230,7 +230,6 @@ def _write_capex_block(wb, spec: dict, periods: list[str]):
     if not isinstance(capex, dict):
         return None, None
 
-    model = schema.MODEL_TYPES["three_statement"]
     ws = wb.create_sheet()
     ws.title = "Capex Schedule"
     sheet = Sheet(ws, periods, [])
@@ -582,8 +581,9 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
 
     r_eq = _kv(sheet, "Less: net debt -> equity value",
                f"={vc}{r_ev}-{a('net_debt')}", bold=True)
-    r_ps = _kv(sheet, "Implied value per share",
-               f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
+    # Row number unused, but _kv writes the row -- this is the per-share line, not a lookup.
+    _kv(sheet, "Implied value per share",
+        f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
     # Each method expressed in the other's units. A reviewer's first question about a Gordon TV is
     # "what exit multiple does that imply?", and about an exit multiple "what perpetuity growth is

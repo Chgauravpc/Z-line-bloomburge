@@ -16,7 +16,9 @@ def _fetch_series(series_id: str) -> list[tuple[date, float]]:
     resp = requests.get(url, timeout=10)
     resp.raise_for_status()
     reader = csv.reader(io.StringIO(resp.text))
-    header = next(reader, None)
+    # Consume the header row. The return value is unused but the call is not optional -- it
+    # advances the reader, and without it the header parses as the first data row.
+    next(reader, None)
     out: list[tuple[date, float]] = []
     for row in reader:
         if len(row) < 2:

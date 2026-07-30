@@ -1,17 +1,17 @@
-# Baseline config for the ruff job in CI (non-blocking for now, see tests.yml). Explicit
-# [lint] select so the gate is defined by this file, not by whichever ruff version
-# Dependabot has most recently bumped -- with no select, ruff 0.16.0 resolves 414 rules
-# across 38 prefixes by default, and that count (and the PR annotation volume) would move
-# on every ruff release with zero code change here.
+# Config for the ruff job in CI, which is BLOCKING (see tests.yml). Explicit [lint] select so
+# the gate is defined by this file, not by whichever ruff version Dependabot has most recently
+# bumped -- with no select, ruff 0.16.0 resolves 414 rules across 38 prefixes by default, and
+# that count (and the PR annotation volume) would move on every ruff release with zero code
+# change here. That matters more now the job blocks: an upgrade must not silently widen a gate.
 #
-# E4/E7/E9/F is ruff's own classic conservative default (pyflakes plus a handful of
-# pycodestyle checks) and reduces the backend's baseline from 153 violations to 9 -- small
-# enough to actually triage and flip this job to blocking, rather than a number that moves
-# under you. Expand deliberately, one prefix at a time, as the existing 9 are fixed.
+# E4/E7/E9/F is ruff's own classic conservative default (pyflakes plus a handful of pycodestyle
+# checks). It cut the backend from 153 violations to 9, and those 9 are now fixed, so the
+# baseline is 0. Expand one prefix at a time, and drive each addition to 0 before the next --
+# a permanently-failing gate teaches people to ignore it.
 #
-# All three counts here are measured on `main`. An earlier revision said 133/7/25, taken in
-# the primary checkout while it sat on a feature branch -- CI runs against `main`, so a count
-# from anywhere else is not the one it enforces. Re-measure in a worktree off `main`.
+# Counts here are measured on `main`. An earlier revision said 133/7/25, taken in the primary
+# checkout while it sat on a feature branch -- CI runs against `main`, so a count from anywhere
+# else is not the one it enforces. Re-measure in a worktree off `main`.
 target-version = "py310"
 # Formatter-only at this select: E501 (line-too-long) lives in the E5 prefix, which
 # ["E4","E7","E9","F"] below does not include (28 violations in server/ today), so this
