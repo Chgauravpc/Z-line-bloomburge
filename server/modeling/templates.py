@@ -2715,11 +2715,25 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
         if not r_draw:
             _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
             if r_head:
+                # r_head and r_short are both created under `has_min`, so one existing means the
+                # other does. Asserted rather than assumed because the failure is silent: an
+                # f-string formats None into the formula instead of raising, and the sheet then
+                # looks finished while the cell is broken (see
+                # tests/test_modeling_no_none_in_formulas.py).
+                assert r_short is not None
                 _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
                 # Floored at zero so a comfortable week reports no shortfall rather than a
                 # negative one, which would read as spare cash of the wrong sign.
                 _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
             continue
+
+        # Reaching here means r_draw exists, which means `has_min and has_rev`. Every row below
+        # is created under that same condition or a weaker one (r_before on has_rev, r_short and
+        # r_head on has_min), so all of them exist too. Stated as an assertion because the
+        # alternative failure is invisible -- None formats into an f-string as the word "None"
+        # rather than raising, leaving a broken formula on a sheet that looks complete.
+        assert (r_before is not None and r_short is not None and r_repay is not None
+                and r_bal is not None and r_head is not None and r_rev is not None)
 
         # With a facility the week runs: cash before any revolver movement, draw what the
         # minimum balance requires, repay what the surplus allows, then close. Each line reads
