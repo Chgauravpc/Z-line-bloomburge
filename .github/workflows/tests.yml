@@ -153,11 +153,12 @@ jobs:
   # to harden the supply chain would be self-defeating otherwise -- this is the same reasoning
   # that put commit SHAs on the actions above.
   #
-  # `--no-git` scans the WORKING TREE only, not history, and that is the cautious first step
-  # rather than the finished job. History is where a rotated-but-committed key would show, and
-  # this repo has had live OpenRouter and FERC keys; surfacing one belongs in a deliberate run
-  # whose output someone is watching, not in an incidental CI log. Widen to history once the
-  # working tree is known clean.
+  # `--no-git` scans the WORKING TREE only, and that stays a deliberate limit rather than an
+  # oversight. History is where a committed-then-rotated key would show, and this repo has had
+  # live OpenRouter and FERC keys -- a hit there is a rotation decision for a human watching the
+  # output, not something to discover incidentally in a retained CI log on every PR. The history
+  # sweep is a one-off someone should run and act on, not a per-PR gate; this job guards the
+  # thing a PR can actually introduce, which is a secret in the tree it is adding.
   secret-scan:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -173,12 +174,15 @@ jobs:
             | sha256sum -c -
           tar -xzf gitleaks.tar.gz gitleaks
 
-      # Advisory on this first pass: the baseline has not been measured on a runner yet, and a
-      # blocking scanner with an unmeasured baseline turns every PR red. Tighten once a clean run
-      # is on record -- same sequence as bandit and ruff.
+      # Blocking. The baseline was measured on a runner first, exactly as the ruff and bandit
+      # gates were: the initial run of this job reported "no leaks found" over 2.57 MB, so the
+      # gated baseline is 0 and a new secret in the working tree stops the line.
+      #
+      # --redact so a hit names the file and rule without reprinting the secret into a log that
+      # is then retained. If a legitimate fixture ever trips a rule, add it to .gitleaksignore
+      # with a reason rather than dropping the gate.
       - name: Gitleaks (working tree)
         run: ./gitleaks detect --no-git --redact --verbose --source .
-        continue-on-error: true
 
   # The frontend is no longer decorative to the backend: server/spa.py serves
   # zentinel-ai/dist/client, so `uvicorn server.main:app` alone is the deploy path and a
