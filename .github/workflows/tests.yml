@@ -49,12 +49,21 @@ jobs:
       - name: Run tests
         run: pytest -q
 
-  # Backend quality gate. Non-blocking: the 15,466-line backend has never been linted, and
-  # even under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it's pinned)
-  # there are 7 pre-existing violations on first run (see docs/INDUSTRY-READINESS.md S6).
-  # --output-format=github still emits inline PR annotations for every violation even though
-  # continue-on-error keeps the check green -- annotations aren't gated on exit code, only
-  # the merge-blocking status is. Tighten to blocking once those 7 are fixed.
+  # Backend quality gate. BLOCKING as of the commit that cleared the backlog: the baseline
+  # under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it is pinned) is now
+  # 0, so continue-on-error has been removed and a new violation fails the job.
+  #
+  # It was advisory while 9 pre-existing violations stood, because a gate nobody can pass is
+  # just noise. Four of those nine could not be taken at face value -- two were calls whose
+  # return value was unused but whose side effect was load bearing, and two were E741 on
+  # Pydantic wire field names the frontend reads -- so see docs/CI-HARDENING-PLAN.md before
+  # assuming the next batch is mechanical.
+  #
+  # --output-format=github emits inline PR annotations, which is what makes a failure
+  # actionable in the diff rather than only in the log.
+  #
+  # Honest scope: with no branch protection (S1, unavailable on this plan) a red check does
+  # not physically prevent a merge. This makes the signal unambiguous, not enforced.
   lint-python:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -72,7 +81,6 @@ jobs:
 
       - name: Ruff check
         run: ruff check --output-format=github server/
-        continue-on-error: true
 
   # Dependency vulnerability scanning (O7, S7). pip-audit resolves and checks the pinned
   # versions itself -- it does not need the packages actually installed, so this only
@@ -102,6 +110,87 @@ jobs:
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-ci.txt
         continue-on-error: ${{ github.event_name == 'pull_request' }}
+
+  # SAST (O7). CodeQL is the obvious tool and cannot run here: Code Security is organization-only
+  # (Team or Enterprise) and this is a private repo under a personal account, so codeql.yml is
+  # parked at workflow_dispatch. bandit needs none of that -- it is an ordinary pip package.
+  #
+  # Measured baseline on main before this job existed: 13 findings -- 1 HIGH, 6 MEDIUM, 6 LOW.
+  # The single HIGH was B324, SHA1 in news_client._make_id, which is a story dedupe key and not a
+  # security hash; it is fixed in this same change with usedforsecurity=False (the digest is
+  # unchanged, so existing story ids stay stable). HIGH is therefore 0, which is what makes the
+  # first step below safe to block on -- the same rule the ruff job followed: measure, drive to
+  # zero, then gate.
+  #
+  # The remaining 12 are MEDIUM/LOW and largely false positives of the kind bandit is known for:
+  # 6x B608 (SQL built by generating `?` placeholders, values still parameterised) and 6x
+  # B112/B110 (deliberate try/except/continue around optional upstreams). They are reported, not
+  # gated, so they can be triaged without holding up unrelated work.
+  sast:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install bandit
+        run: pip install -r requirements-ci.txt
+
+      # Blocking: baseline is 0 and a new HIGH should stop the line.
+      - name: Bandit (high severity)
+        run: bandit -r server/ -lll
+
+      # Advisory: the MEDIUM/LOW backlog, visible for triage without gating.
+      - name: Bandit (full report)
+        run: bandit -r server/
+        continue-on-error: true
+
+  # Secret scanning (O7). GitHub's native secret scanning is gated behind the same
+  # organization-only plan as CodeQL, so this runs gitleaks directly instead.
+  #
+  # Deliberately NOT the gitleaks action: its v2 action requires a licence key for organizations,
+  # which is a dependency on a billing arrangement this repo may not keep. A pinned release
+  # tarball has no such condition.
+  #
+  # Pinned by version AND sha256. Downloading a binary at CI time inside a workflow that exists
+  # to harden the supply chain would be self-defeating otherwise -- this is the same reasoning
+  # that put commit SHAs on the actions above.
+  #
+  # `--no-git` scans the WORKING TREE only, and that stays a deliberate limit rather than an
+  # oversight. History is where a committed-then-rotated key would show, and this repo has had
+  # live OpenRouter and FERC keys -- a hit there is a rotation decision for a human watching the
+  # output, not something to discover incidentally in a retained CI log on every PR. The history
+  # sweep is a one-off someone should run and act on, not a per-PR gate; this job guards the
+  # thing a PR can actually introduce, which is a secret in the tree it is adding.
+  secret-scan:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch gitleaks (pinned, checksum-verified)
+        run: |
+          curl -sSLo gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" \
+            | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      # Blocking. The baseline was measured on a runner first, exactly as the ruff and bandit
+      # gates were: the initial run of this job reported "no leaks found" over 2.57 MB, so the
+      # gated baseline is 0 and a new secret in the working tree stops the line.
+      #
+      # --redact so a hit names the file and rule without reprinting the secret into a log that
+      # is then retained. If a legitimate fixture ever trips a rule, add it to .gitleaksignore
+      # with a reason rather than dropping the gate.
+      - name: Gitleaks (working tree)
+        run: ./gitleaks detect --no-git --redact --verbose --source .
 
   # The frontend is no longer decorative to the backend: server/spa.py serves
   # zentinel-ai/dist/client, so `uvicorn server.main:app` alone is the deploy path and a

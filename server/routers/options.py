@@ -25,7 +25,7 @@ import asyncio
 import math
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from server import options, stream_client, yf_client
