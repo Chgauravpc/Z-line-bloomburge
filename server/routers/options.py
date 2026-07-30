@@ -211,6 +211,10 @@ def price_option(req: PriceRequest):
 
     ticker = (req.ticker or "").upper().strip() or None
 
+    # Declared `| None` because the live-quote branch below can yield None and is guarded one
+    # line later. Without this mypy infers `float` from the first branch and reports the guarded
+    # assignment as an error. A bare annotation emits no bytecode inside a function.
+    spot: float | None
     # An explicitly supplied spot wins -- someone may be pricing a hypothetical -- but it is
     # labelled as theirs so the output never implies a market price it did not use.
     if req.spot is not None:
@@ -229,6 +233,7 @@ def price_option(req: PriceRequest):
     if years < 0:
         raise HTTPException(400, f"{req.expiry} is in the past")
 
+    rate: float | None
     if req.riskFreeRate is not None:
         rate, rate_source = float(req.riskFreeRate), "supplied by the caller"
     else:
@@ -241,6 +246,7 @@ def price_option(req: PriceRequest):
         # error whenever the curve is steep or inverted.
         rate_source = f"Treasury curve, interpolated to {years:.3f} years"
 
+    div: float | None
     if req.dividendYield is not None:
         div, div_source = float(req.dividendYield), "supplied by the caller"
     elif ticker:

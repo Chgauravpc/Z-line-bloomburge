@@ -231,8 +231,11 @@ def get_news(ticker: str | None = None) -> str:
 
     if not ticker:
         quotes = stream_client.merged_quotes() or {}
-        movers = [(t, q.get("chg")) for t, q in quotes.items()
-                  if q.get("chg") is not None and abs(q["chg"]) >= config.ALERT_THRESHOLD_PCT]
+        # Bound once with a walrus rather than three lookups of the same key. Identical values
+        # and identical filtering -- it also lets the None check narrow the type, which two
+        # separate .get() calls cannot do.
+        movers = [(t, chg) for t, q in quotes.items()
+                  if (chg := q.get("chg")) is not None and abs(chg) >= config.ALERT_THRESHOLD_PCT]
         movers.sort(key=lambda x: abs(x[1]), reverse=True)
         if movers:
             out["biggestMoversPct"] = {t: chg for t, chg in movers[:config.MOVERS_TOOL_MAX]}
