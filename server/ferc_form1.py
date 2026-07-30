@@ -195,7 +195,9 @@ def load(pudl_db_path, db_path=None, dry_run=False) -> dict:
     raw_count = len(facts)
     facts = consolidate(facts)
 
-    summary = {
+    # Annotated because the values are heterogeneous -- ints and a list -- so without it every
+    # lookup comes back as `object` and len(summary["tickers"]) does not type-check.
+    summary: dict = {
         "respondents": len(respondents),
         "mapped": len(id_to_ticker),
         "respondent_facts": raw_count,
