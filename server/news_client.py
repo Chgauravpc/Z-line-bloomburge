@@ -15,7 +15,10 @@ _ATOM_NS = "{http://www.w3.org/2005/Atom}"
 
 
 def _make_id(key: str) -> str:
-    return hashlib.sha1(key.encode("utf-8", "ignore")).hexdigest()[:16]
+    # A dedupe key for stories, not a security hash -- usedforsecurity=False says so to bandit
+    # (B324) and to FIPS-mode Python, which refuses SHA1 otherwise. The digest is unchanged, so
+    # ids stay stable across the flag.
+    return hashlib.sha1(key.encode("utf-8", "ignore"), usedforsecurity=False).hexdigest()[:16]
 
 
 def _story_id(link: str | None, title: str) -> str:
