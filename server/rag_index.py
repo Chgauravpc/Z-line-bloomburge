@@ -75,6 +75,10 @@ def build_docs(db_path=None) -> int:
             f"({placeholders}))",
             (model, *desired_hashes))
         if missing:
+            # vectors is only left None when missing is empty; the embed failure path above
+            # returns rather than falling through. So reaching here with work to do means the
+            # vectors exist, and zip() will not silently truncate to nothing.
+            assert vectors is not None
             conn.executemany(
                 "INSERT OR IGNORE INTO chunk (kind, source, ticker, accession, content_hash, "
                 "body, embedding, model, updated_at) VALUES ('doc', ?, NULL, NULL, ?, ?, ?, "

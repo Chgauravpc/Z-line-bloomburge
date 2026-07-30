@@ -1202,8 +1202,11 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
                          ("sotp", _validate_sotp), ("variance", _validate_variance)):
         if model.key == key:
-            found, problems = checker(spec)
-            return found, scenario_problems + problems
+            # Named separately from the `problems` built further down. Nothing was shadowed --
+            # this branch returns immediately -- but reusing the name meant the annotated
+            # binding below counted as a redefinition of it.
+            found, checker_problems = checker(spec)
+            return found, scenario_problems + checker_problems
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.

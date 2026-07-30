@@ -819,6 +819,12 @@ def _is_num(v) -> TypeGuard[float]:
 
 _FWD_KEYS = ("fwdEps", "fwdRevenue")
 
+# Hoisted out of the provenance string builder: it was rebuilt on every call, and as a literal
+# there its keys typed as `str`, so looking up a basis that may be absent did not check. A
+# missing basis still falls through to the default, exactly as before.
+_BASIS_LABELS: dict = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
+                       "instant": "as at"}
+
 
 def _estimate_period(c: dict) -> str:
     """'FY1E to 2026-12-31 · 15 analysts', or empty when the row carries no estimate."""
@@ -827,8 +833,10 @@ def _estimate_period(c: dict) -> str:
     end = str(c.get("fwdPeriodEnd") or "").strip()
     # The EPS and revenue consensus rarely have the same contributor count. A range rather than
     # one of the two, so the column agrees with both cell comments instead of contradicting one.
-    counts = sorted({int(c.get(f"{k}Analysts")) for k in _FWD_KEYS
-                     if _is_num(c.get(f"{k}Analysts")) and c.get(f"{k}Analysts") > 0})
+    # Bound once with a walrus -- this looked up each key three times, which is also why the
+    # _is_num check could not narrow the int() call.
+    counts = sorted({int(n) for k in _FWD_KEYS
+                     if _is_num(n := c.get(f"{k}Analysts")) and n > 0})
     parts = [f"FY1E to {end}" if end else "FY1E (period not stated)"]
     if counts:
         span = f"{counts[0]}" if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
@@ -877,9 +885,7 @@ def _prov_parts(src: dict) -> list[str]:
     # "FY2025 Q3" because it appeared in a Q3 filing is worse than saying nothing, and `end` was
     # already being captured in `_prov` and then thrown away here.
     if src.get("end"):
-        basis = src.get("basis")
-        label = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
-                 "instant": "as at"}.get(basis, "period to")
+        label = _BASIS_LABELS.get(src.get("basis"), "period to")
         parts.append(f"{label} {src['end']}")
     elif src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
@@ -1098,7 +1104,7 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         # A per-share denominator gives a share price in one step. Bridging it for net debt or
@@ -1159,7 +1165,7 @@ def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_deb
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         ws.cell(r, LABEL_COL, label)
@@ -1499,6 +1505,10 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             # Allocate the shortfall across the facilities in priority order, carrying the
             # unmet remainder forward -- the same shape as the sweep waterfall below, and for
             # the same reason: each step must reference only cells already written.
+            # r_shortfall and r_draw are created together under `if revolvers`, so one being
+            # set means the other is. Same reason as the 13-week sweep: a None here would be
+            # formatted into the formula rather than raising.
+            assert r_draw is not None
             drawn, still_needed = [], f"{cl}{r_shortfall}"
             for t, rows in blocks:
                 if not rows["_revolver"]:

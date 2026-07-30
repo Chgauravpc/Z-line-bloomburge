@@ -1,7 +1,7 @@
 # CI-only tooling (lint, dependency audit, SAST) -- kept out of requirements-dev.txt so the
 # pytest matrix (3.10 and 3.13) doesn't pull pip-audit's resolver dependency tree
 # (cyclonedx-python-lib, packageurl-python, license-expression...) just to run tests.
-# Not installed by `pytest -q`; only by the lint-python, python-audit and sast CI jobs.
+# Not installed by `pytest -q`; only by the lint-python, python-audit, sast and typecheck jobs.
 #
 # These pins no longer move on their own: .github/dependabot.yml dropped the pip ecosystem, so
 # nothing bumps them without a deliberate PR. That is what makes a blocking gate on one of them
@@ -9,3 +9,4 @@
 ruff==0.16.0
 pip-audit==2.10.1
 bandit==1.9.4
+mypy==2.3.0

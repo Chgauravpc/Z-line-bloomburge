@@ -221,7 +221,9 @@ def _filing_index_url(accn: str | None) -> str | None:
     return f"{_WWW}/Archives/edgar/data/{int(accn[:10])}/{accn.replace('-', '')}/"
 
 
-def _prov(p: dict | None, tag: str, *, basis: str | None = None) -> dict | None:
+# `tag` is `str | None` because _flow_prov already declares it that way and passes it straight
+# through -- the narrower annotation here described the other callers, not this one.
+def _prov(p: dict | None, tag: str | None, *, basis: str | None = None) -> dict | None:
     """Filing provenance for one fact point, so a comps driver traces to its source line.
 
     `basis` is `annual`, `quarterly` or `instant` -- see _pick for why a flow driver has to say

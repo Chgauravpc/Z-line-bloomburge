@@ -171,6 +171,12 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
                         choice_finish(body), usage.get("completion_tokens"),
                         config.LLM_MAX_TOKENS)
 
+        # _EMPTY_ROUND_RETRIES is a module constant of 3, so range(4) always runs at least once
+        # and msg is always assigned before here -- every path that leaves it None returns from
+        # inside the loop. mypy cannot see that across the loop, and the invariant is worth
+        # stating anyway: it is the thing that would break if the constant ever became 0.
+        assert msg is not None
+
         calls = msg.get("tool_calls") or []
         if not calls:
             return msg.get("content") or ""
