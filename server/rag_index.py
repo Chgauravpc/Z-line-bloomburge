@@ -96,14 +96,16 @@ def _paragraph_chunks(text: str, target: int) -> list[str]:
         while len(para) > target:
             head, para = para[:target], para[target:]
             if buf:
-                chunks.append(buf); buf = ""
+                chunks.append(buf)
+                buf = ""
             chunks.append(head)
         if not buf:
             buf = para
         elif len(buf) + 2 + len(para) <= target:
             buf += "\n\n" + para
         else:
-            chunks.append(buf); buf = para
+            chunks.append(buf)
+            buf = para
     if buf:
         chunks.append(buf)
     return chunks
