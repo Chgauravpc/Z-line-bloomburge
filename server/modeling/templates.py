@@ -18,7 +18,7 @@ from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Cases, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
-    ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
+    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
     HEAD_FILL_RGB, TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
