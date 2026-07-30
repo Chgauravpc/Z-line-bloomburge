@@ -521,12 +521,15 @@ def _dur_days(p: dict) -> int | None:
         return None
 
 
+# `(_dur_days(p) or 0) and ...` called _dur_days twice, so the None check could not narrow the
+# second call. Bound once with a walrus: `d` falsy covers both None (unparseable or missing
+# dates) and 0 (a zero-length period), which is exactly what `or 0` covered before.
 def _quarterly(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 80 <= _dur_days(p) <= 100]
+    return [p for p in points if (d := _dur_days(p)) and 80 <= d <= 100]
 
 
 def _annual(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 340 <= _dur_days(p) <= 380]
+    return [p for p in points if (d := _dur_days(p)) and 340 <= d <= 380]
 
 
 def _latest_flow(points: list[dict]):
