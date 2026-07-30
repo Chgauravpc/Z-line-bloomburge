@@ -116,7 +116,7 @@ OVERVIEW_MAX_ROWS = 200
 
 def state_overview(state: str, max_rows: int = OVERVIEW_MAX_ROWS, db_path=None) -> dict:
     s = state.upper()
-    empty = {"state": s, "facts": [], "entities": [], "disclaimer": DISCLAIMER, "asOf": None}
+    empty: dict = {"state": s, "facts": [], "entities": [], "disclaimer": DISCLAIMER, "asOf": None}
 
     with get_eia_db_readonly(db_path) as conn:
         facts = conn.execute(

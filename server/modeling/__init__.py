@@ -25,6 +25,11 @@ def build(spec: dict) -> tuple[bytes, dict]:
     if problems:
         raise SpecIncomplete(problems)
 
+    # validate() returns model=None only alongside a problem -- an unknown model_type is
+    # reported, not returned silently -- so an empty problem list means there is a model. The
+    # contract is not expressible in the return type, so it is stated here.
+    assert model is not None
+
     wb = templates.BUILDERS[model.key](model, spec)
     buf = io.BytesIO()
     wb.save(buf)

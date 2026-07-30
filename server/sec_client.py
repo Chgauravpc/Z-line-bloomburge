@@ -221,7 +221,9 @@ def _filing_index_url(accn: str | None) -> str | None:
     return f"{_WWW}/Archives/edgar/data/{int(accn[:10])}/{accn.replace('-', '')}/"
 
 
-def _prov(p: dict | None, tag: str, *, basis: str | None = None) -> dict | None:
+# `tag` is `str | None` because _flow_prov already declares it that way and passes it straight
+# through -- the narrower annotation here described the other callers, not this one.
+def _prov(p: dict | None, tag: str | None, *, basis: str | None = None) -> dict | None:
     """Filing provenance for one fact point, so a comps driver traces to its source line.
 
     `basis` is `annual`, `quarterly` or `instant` -- see _pick for why a flow driver has to say
@@ -521,12 +523,15 @@ def _dur_days(p: dict) -> int | None:
         return None
 
 
+# `(_dur_days(p) or 0) and ...` called _dur_days twice, so the None check could not narrow the
+# second call. Bound once with a walrus: `d` falsy covers both None (unparseable or missing
+# dates) and 0 (a zero-length period), which is exactly what `or 0` covered before.
 def _quarterly(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 80 <= _dur_days(p) <= 100]
+    return [p for p in points if (d := _dur_days(p)) and 80 <= d <= 100]
 
 
 def _annual(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 340 <= _dur_days(p) <= 380]
+    return [p for p in points if (d := _dur_days(p)) and 340 <= d <= 380]
 
 
 def _latest_flow(points: list[dict]):

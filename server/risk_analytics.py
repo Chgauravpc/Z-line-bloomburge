@@ -118,6 +118,13 @@ def compute_ratios(ticker: str) -> tuple[list[dict], str | None]:
     if d.get("totalDebt") is not None and d.get("equity") is not None:
         invested_capital = d["totalDebt"] + d["equity"] - (d.get("cash") or 0)
 
+    # Bound once instead of three .get("currentAssets") calls inside the Quick Ratio expression,
+    # which is what stopped the None check from narrowing. Same two branches as before: no
+    # current assets means no ratio at all, and absent inventory counts as zero rather than
+    # dropping the metric.
+    current_assets = d.get("currentAssets")
+    quick_assets = None if current_assets is None else current_assets - (d.get("inventory") or 0)
+
     rows = [
         ("Gross Margin", _pct(_safe_div(gross_profit, revenue)), "profitability"),
         ("EBITDA Margin", _pct(_safe_div(d.get("ebitda"), revenue)), "profitability"),
@@ -126,9 +133,7 @@ def compute_ratios(ticker: str) -> tuple[list[dict], str | None]:
         ("Return on Assets", _pct(_safe_div(d.get("netIncome"), avg_assets)), "profitability"),
         ("Return on Invested Capital", _pct(_safe_div(nopat, invested_capital)), "profitability"),
         ("Current Ratio", _mult(_safe_div(d.get("currentAssets"), d.get("currentLiabilities"))), "liquidity"),
-        ("Quick Ratio", _mult(_safe_div(
-            (d.get("currentAssets") - (d.get("inventory") or 0)) if d.get("currentAssets") is not None else None,
-            d.get("currentLiabilities"))), "liquidity"),
+        ("Quick Ratio", _mult(_safe_div(quick_assets, d.get("currentLiabilities"))), "liquidity"),
         ("Debt / EBITDA", _mult(_safe_div(d.get("totalDebt"), d.get("ebitda"))), "leverage"),
         ("Debt / Equity", _mult(_safe_div(d.get("totalDebt"), d.get("equity"))), "leverage"),
         ("Interest Coverage", _mult(_safe_div(d.get("operatingIncome"), d.get("interestExpense"))), "leverage"),
@@ -214,7 +219,9 @@ def compute_quant_risk(ticker: str) -> list[dict]:
 
     beta = ((cache.get("fundamentals") or {}).get(t) or {}).get("beta")
 
-    rows = [
+    # Annotated because the values are mixed -- str, float and None -- so the inferred element
+    # type collapses to object and the `r["value"] is not None` filter below stops type-checking.
+    rows: list[dict] = [
         {"label": "Historical Volatility (ann.)", "value": round(annual_vol * 100, 1), "unit": "%"},
         {"label": "Beta (vs. market)", "value": round(beta, 2) if beta is not None else None, "unit": "x"},
         {"label": "Max Drawdown", "value": round(max_dd * 100, 1), "unit": "%"},

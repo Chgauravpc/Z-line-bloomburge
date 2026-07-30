@@ -7,6 +7,7 @@ Its revenue lines still come from the caller.
 """
 
 import re
+from typing import TypeGuard
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -637,12 +638,16 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
-def _put(sheet: Sheet, r: int, c: int, formula: str, fmt: str = MONEY) -> None:
+# `formula` is usually an Excel formula string, but both helpers are also called with a bare
+# number for the handful of cells that are genuine literals -- the depreciation-method selector
+# and the asset-age counter seed. openpyxl accepts either, so the annotation is widened to match
+# what the callers already pass rather than the callers being changed to match the annotation.
+def _put(sheet: Sheet, r: int, c: int, formula: str | int | float, fmt: str = MONEY) -> None:
     cell = sheet.ws.cell(r, c, formula)
     cell.number_format = fmt
 
 
-def _kv(sheet: Sheet, label: str, formula: str, bold: bool = False,
+def _kv(sheet: Sheet, label: str, formula: str | int | float, bold: bool = False,
         fmt: str = MONEY) -> int:
     r = sheet.label_row(label, TOTAL_FONT if bold else None)
     cell = sheet.ws.cell(r, FIRST_DATA_COL, formula)
@@ -805,11 +810,20 @@ _COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max
                 ("n (peers with the multiple)", "COUNT"))
 
 
-def _is_num(v) -> bool:
+def _is_num(v) -> TypeGuard[float]:
+    # TypeGuard rather than bool so the `_is_num(x) and x > 0` idiom this file uses everywhere
+    # type-checks. It is an annotation only -- the returned value and every caller's behaviour
+    # are unchanged; it just tells a checker what the isinstance() already proved.
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 _FWD_KEYS = ("fwdEps", "fwdRevenue")
+
+# Hoisted out of the provenance string builder: it was rebuilt on every call, and as a literal
+# there its keys typed as `str`, so looking up a basis that may be absent did not check. A
+# missing basis still falls through to the default, exactly as before.
+_BASIS_LABELS: dict = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
+                       "instant": "as at"}
 
 
 def _estimate_period(c: dict) -> str:
@@ -819,8 +833,10 @@ def _estimate_period(c: dict) -> str:
     end = str(c.get("fwdPeriodEnd") or "").strip()
     # The EPS and revenue consensus rarely have the same contributor count. A range rather than
     # one of the two, so the column agrees with both cell comments instead of contradicting one.
-    counts = sorted({int(c.get(f"{k}Analysts")) for k in _FWD_KEYS
-                     if _is_num(c.get(f"{k}Analysts")) and c.get(f"{k}Analysts") > 0})
+    # Bound once with a walrus -- this looked up each key three times, which is also why the
+    # _is_num check could not narrow the int() call.
+    counts = sorted({int(n) for k in _FWD_KEYS
+                     if _is_num(n := c.get(f"{k}Analysts")) and n > 0})
     parts = [f"FY1E to {end}" if end else "FY1E (period not stated)"]
     if counts:
         span = f"{counts[0]}" if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
@@ -869,9 +885,7 @@ def _prov_parts(src: dict) -> list[str]:
     # "FY2025 Q3" because it appeared in a Q3 filing is worse than saying nothing, and `end` was
     # already being captured in `_prov` and then thrown away here.
     if src.get("end"):
-        basis = src.get("basis")
-        label = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
-                 "instant": "as at"}.get(basis, "period to")
+        label = _BASIS_LABELS.get(src.get("basis"), "period to")
         parts.append(f"{label} {src['end']}")
     elif src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
@@ -1090,7 +1104,7 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         # A per-share denominator gives a share price in one step. Bridging it for net debt or
@@ -1151,7 +1165,7 @@ def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_deb
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         ws.cell(r, LABEL_COL, label)
@@ -1491,6 +1505,10 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             # Allocate the shortfall across the facilities in priority order, carrying the
             # unmet remainder forward -- the same shape as the sweep waterfall below, and for
             # the same reason: each step must reference only cells already written.
+            # r_shortfall and r_draw are created together under `if revolvers`, so one being
+            # set means the other is. Same reason as the 13-week sweep: a None here would be
+            # formatted into the formula rather than raising.
+            assert r_draw is not None
             drawn, still_needed = [], f"{cl}{r_shortfall}"
             for t, rows in blocks:
                 if not rows["_revolver"]:
@@ -2707,11 +2725,25 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
         if not r_draw:
             _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
             if r_head:
+                # r_head and r_short are both created under `has_min`, so one existing means the
+                # other does. Asserted rather than assumed because the failure is silent: an
+                # f-string formats None into the formula instead of raising, and the sheet then
+                # looks finished while the cell is broken (see
+                # tests/test_modeling_no_none_in_formulas.py).
+                assert r_short is not None
                 _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
                 # Floored at zero so a comfortable week reports no shortfall rather than a
                 # negative one, which would read as spare cash of the wrong sign.
                 _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
             continue
+
+        # Reaching here means r_draw exists, which means `has_min and has_rev`. Every row below
+        # is created under that same condition or a weaker one (r_before on has_rev, r_short and
+        # r_head on has_min), so all of them exist too. Stated as an assertion because the
+        # alternative failure is invisible -- None formats into an f-string as the word "None"
+        # rather than raising, leaving a broken formula on a sheet that looks complete.
+        assert (r_before is not None and r_short is not None and r_repay is not None
+                and r_bal is not None and r_head is not None and r_rev is not None)
 
         # With a facility the week runs: cash before any revolver movement, draw what the
         # minimum balance requires, repay what the surplus allows, then close. Each line reads

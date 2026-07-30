@@ -82,6 +82,40 @@ jobs:
       - name: Ruff check
         run: ruff check --output-format=github server/
 
+  # Type checking (S6). BLOCKING from the start, which is only defensible because the baseline
+  # was driven to zero before the job existed: 47 errors at the outset, now `Success: no issues
+  # found in 61 source files`. Same measure-then-gate order as ruff, bandit and gitleaks.
+  #
+  # --ignore-missing-imports because yfinance, openpyxl and lxml ship partial or no stubs. Without
+  # it the real findings drown in missing-import noise and the check gets ignored.
+  #
+  # Worth knowing what this does and does not prove. Roughly 88% of the backend's functions were
+  # already annotated; none of it had ever been checked, so those annotations were unverified
+  # claims. This makes them checked. It does not make the code safe -- the suite is offline, and
+  # a type checker cannot see a live upstream any better than a mock can.
+  #
+  # Not one error was silenced: there is no `# type: ignore` anywhere in server/. Where an
+  # invariant was real but unprovable to the checker it is stated as an assert with the
+  # implication written out, because a None reaching an f-string formats as "None" rather than
+  # raising -- see tests/test_modeling_no_none_in_formulas.py.
+  typecheck:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install mypy
+        run: pip install -r requirements-ci.txt
+
+      - name: Mypy
+        run: mypy server/ --ignore-missing-imports
+
   # Dependency vulnerability scanning (O7, S7). pip-audit resolves and checks the pinned
   # versions itself -- it does not need the packages actually installed, so this only
   # installs the audit tool, not requirements-dev.txt's full tree. Blocking on push/schedule

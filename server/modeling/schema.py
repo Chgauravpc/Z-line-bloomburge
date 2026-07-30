@@ -875,15 +875,20 @@ def _validate_merger(spec: dict) -> tuple[ModelType, list[str]]:
 
     assumptions = spec.get("assumptions") or {}
     mix = [assumptions.get(k) for k in ("cash_pct", "stock_pct", "debt_pct")]
-    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in mix):
-        total = sum(mix)
+    # Filtering to a typed list and length-checking is equivalent to the `all(...)` this
+    # replaces -- three in, three out means every one passed -- and unlike `all()` over a
+    # generator it leaves something a checker can see is numeric. bool stays excluded on
+    # purpose: it is a subclass of int, so True would otherwise sum as 1.0 and pass.
+    nums = [v for v in mix if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if len(nums) == len(mix):
+        total = sum(nums)
         if abs(total - 1.0) > 1e-9:
             problems.append(
                 f"a consideration mix that sums to 1 -- cash {mix[0]}, stock {mix[1]} and debt "
                 f"{mix[2]} sum to {round(total, 6)}. A mix that does not add up funds part of the "
                 f"purchase price and still produces an EPS figure, with nothing on the model to "
                 f"say the deal was underfunded")
-        for key, v in zip(("cash_pct", "stock_pct", "debt_pct"), mix):
+        for key, v in zip(("cash_pct", "stock_pct", "debt_pct"), nums):
             if v < 0:
                 problems.append(f"'{key}' cannot be negative")
     return model, problems
@@ -1197,8 +1202,11 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
                          ("sotp", _validate_sotp), ("variance", _validate_variance)):
         if model.key == key:
-            found, problems = checker(spec)
-            return found, scenario_problems + problems
+            # Named separately from the `problems` built further down. Nothing was shadowed --
+            # this branch returns immediately -- but reusing the name meant the annotated
+            # binding below counted as a redefinition of it.
+            found, checker_problems = checker(spec)
+            return found, scenario_problems + checker_problems
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.

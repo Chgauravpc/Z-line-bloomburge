@@ -14,8 +14,8 @@ MAX_ROWS = eia_store.OVERVIEW_MAX_ROWS
 
 @router.get("/api/eia/state/{state}")
 def get_eia_state(state: str):
-    empty = {"state": state.upper(), "facts": [], "entities": [],
-              "disclaimer": DISCLAIMER, "asOf": None}
+    empty: dict = {"state": state.upper(), "facts": [], "entities": [],
+                   "disclaimer": DISCLAIMER, "asOf": None}
     if not config.EIA_ENABLED:
         return empty
 

@@ -103,7 +103,11 @@ def _filing_passages(ticker: str) -> list[dict]:
             log.warning("search_filings failed for %s / %r", ticker, query, exc_info=True)
             continue
         passages.extend(results)
-    seen: set[str] = set()
+    # `str | None` because a passage without a "source" puts None in here. That is existing
+    # behaviour and this only documents it -- worth knowing, though, that two sourceless
+    # passages therefore dedupe against each other. Changing that is a behaviour decision, not
+    # a typing one.
+    seen: set[str | None] = set()
     out = []
     for p in passages:
         src = p.get("source")
