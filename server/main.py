@@ -8,15 +8,16 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import (config, eia_client, embeddings, ferc_client, ferc_project, ferc_store,
-                    fred_client, news_client, puc_client, rag_index, rag_store, sec_client,
-                    spa, stream_client, yf_client)
+from server import (audit, auth, config, eia_client, embeddings, ferc_client, ferc_project,
+                    ferc_store, fred_client, news_client, puc_client, ratelimit, rag_index,
+                    rag_store, sec_client, spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
-from server.routers import (analysis, auth, copilot, econ, eia, feed, ferc, history, keys,
+from server.routers import auth as auth_router
+from server.routers import (analysis, copilot, econ, eia, feed, ferc, history, keys,
                             messages, model_copilot, news, options, profile, puc, sec, stream,
                             universe, world)
 
@@ -236,6 +237,17 @@ async def refresh_wire_news():
     cache.set("news:wire", items)
 
 
+async def refresh_housekeeping():
+    """Bounds three tables that would otherwise only grow: expired sessions, rate-limit /
+    LLM-budget counters, and the audit trail. Also run once at startup (see lifespan),
+    so a restart cleans up rather than waiting a full HOUSEKEEPING_REFRESH_SEC."""
+    swept = await asyncio.to_thread(auth.sweep_expired_sessions)
+    counters = await asyncio.to_thread(ratelimit.prune, config.USAGE_COUNTER_RETENTION_SEC)
+    events = await asyncio.to_thread(audit.prune, config.AUTH_EVENT_RETENTION_DAYS)
+    log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
+             swept, counters, events)
+
+
 BACKGROUND_TASKS = [
     ("quotes", config.QUOTES_REFRESH_SEC, refresh_quotes),
     ("fundamentals", config.FUNDAMENTALS_REFRESH_SEC, refresh_fundamentals),
@@ -245,6 +257,7 @@ BACKGROUND_TASKS = [
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
     ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
     ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
+    ("housekeeping", config.HOUSEKEEPING_REFRESH_SEC, refresh_housekeeping),
 ]
 
 SEC_TASKS = [
@@ -291,6 +304,7 @@ async def _earnings_loop():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    await refresh_housekeeping()
     if config.FERC_ENABLED:
         try:
             version = await asyncio.to_thread(init_ferc_db)
@@ -377,7 +391,7 @@ app.include_router(history.router)
 app.include_router(world.router)
 app.include_router(econ.router)
 app.include_router(news.router)
-app.include_router(auth.router)
+app.include_router(auth_router.router)
 app.include_router(profile.router)
 app.include_router(keys.router)
 app.include_router(messages.router)

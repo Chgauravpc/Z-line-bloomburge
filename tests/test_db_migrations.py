@@ -101,6 +101,48 @@ def test_wal_is_enabled_after_init(tmp_path):
     assert mode.lower() == "wal"
 
 
+def test_migration_three_adds_the_authorization_columns(tmp_path):
+    path = tmp_path / "fresh3.db"
+    assert db.init_db(path) == len(db.MIGRATIONS)
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
+        assert {"app_role", "is_active"} <= cols
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
+        assert {"ip", "user_agent", "last_seen_at"} <= cols
+    assert {"auth_events", "invite_codes", "usage_counters"} <= _tables(path)
+
+
+def test_a_version_two_database_adopts_migration_three_without_losing_data(tmp_path):
+    path = tmp_path / "v2.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(db.MIGRATIONS[0])
+        conn.executescript(db.MIGRATIONS[1])
+        conn.execute("PRAGMA user_version = 2")
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?,?,?)",
+            ("ada", b"hash", "2026-01-01T00:00:00Z"))
+        conn.execute(
+            """INSERT INTO sessions (token, user_id, created_at, expires_at)
+               VALUES (?,?,?,?)""",
+            ("tok1", 1, "2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z"))
+        conn.commit()
+    assert _version(path) == 2
+
+    assert db.init_db(path) == len(db.MIGRATIONS)
+
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        user = conn.execute(
+            "SELECT username, app_role, is_active FROM users WHERE username='ada'").fetchone()
+        assert user["username"] == "ada"
+        assert user["app_role"] == "user"
+        assert user["is_active"] == 1
+        session = conn.execute(
+            "SELECT created_at, last_seen_at FROM sessions WHERE token='tok1'").fetchone()
+        assert session["last_seen_at"] == session["created_at"]
+
+
 def test_migration_one_is_the_baseline_and_stays_that_way():
     """Append, never edit. A shipped migration cannot be changed -- a database that already ran
     it will not run it again, so an edit reaches new installs only and the two silently diverge.

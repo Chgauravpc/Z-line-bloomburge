@@ -37,9 +37,11 @@ def authed(client):
 
 
 def test_the_ladder_carries_the_second_migration(tmp_path):
-    """P1-a existed so that this moment would be ordinary. It is the first append."""
+    """P1-a existed so that this moment would be ordinary. It is the first append -- later
+    appends (auth hardening) are covered by their own tests in test_db_migrations.py, so this
+    one only pins that migration 2 specifically still lands `user_profiles`."""
     path = tmp_path / "ladder.db"
-    assert db.init_db(path) == len(db.MIGRATIONS) == 2
+    assert db.init_db(path) == len(db.MIGRATIONS)
     with sqlite3.connect(path) as conn:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -57,7 +59,7 @@ def test_an_existing_v1_database_gains_the_table_without_losing_accounts(tmp_pat
                      ("ada", b"hash", "2026-01-01T00:00:00Z"))
         conn.commit()
 
-    assert db.init_db(path) == 2
+    assert db.init_db(path) == len(db.MIGRATIONS)
 
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT username FROM users").fetchall() == [("ada",)]
