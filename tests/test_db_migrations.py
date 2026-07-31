@@ -91,6 +91,16 @@ def test_init_db_still_reads_the_module_path_when_called_bare(tmp_path, monkeypa
     assert (tmp_path / "bare.db").exists()
 
 
+def test_wal_is_enabled_after_init(tmp_path):
+    """After A1 every request reads `sessions`; WAL is what keeps that read from blocking
+    behind the housekeeping loop's writes."""
+    path = tmp_path / "wal.db"
+    db.init_db(path)
+    with sqlite3.connect(path) as conn:
+        mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+    assert mode.lower() == "wal"
+
+
 def test_migration_one_is_the_baseline_and_stays_that_way():
     """Append, never edit. A shipped migration cannot be changed -- a database that already ran
     it will not run it again, so an edit reaches new installs only and the two silently diverge.

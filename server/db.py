@@ -123,6 +123,12 @@ def init_db(db_path: Path | str | None = None) -> int:
             conn.commit()
             log.info("zlcg.db migrated to user_version %d", i)
 
+        # WAL is persistent in the database file, so setting it once here is enough --
+        # every later connection (get_db) inherits it. After A1, every request reads
+        # `sessions`, and the housekeeping loop plus session touches plus rate-limit/audit
+        # writes now contend with those reads. Without WAL a writer blocks every reader.
+        conn.execute("PRAGMA journal_mode = WAL")
+
         return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
@@ -131,6 +137,10 @@ def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Per-connection, so it must be set here rather than only in init_db: without it, a
+    # contended write raises "database is locked" instead of waiting a bounded time for the
+    # writer holding the lock (see the WAL comment above for why contention now exists).
+    conn.execute("PRAGMA busy_timeout = 5000")
     try:
         yield conn
         conn.commit()

@@ -1,3 +1,38 @@
+import os
+
+# The only environment reads in this file. Everything else here is a constant, and that is
+# deliberate: a value that can differ between two deployments is a value that can differ
+# between a bug report and a reproduction. These are the exceptions -- deployment-shaped
+# settings (which model, what quota, is there TLS) that must change without a code change.
+#
+# Read at IMPORT, not at call time, unlike the API keys in llm.py and ferc_client.py. That
+# is a real difference and RUNBOOK section 1 must say so: nothing loads .env for you, so an
+# env var set after uvicorn started has no effect until a restart.
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _env_str(name: str, default: str) -> str:
+    raw = os.environ.get(name)
+    return raw.strip() if raw and raw.strip() else default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        # Loud, not silent. A typo'd quota that quietly reverts to the default is how a
+        # deployment ends up with a limit nobody chose.
+        raise RuntimeError(f"{name}={raw!r} is not an integer")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    return raw in _TRUE if raw else default
+
+
 # (rank, symbol, name, GICS sector)
 UNIVERSE = [
     (1, 'AAPL', 'Apple Inc', 'Information Technology'),
@@ -1696,17 +1731,23 @@ LLM_ENABLED = True
 # gpt-oss-20b called build_comps once and returned a workbook; nemotron produced no tool call
 # and no file. It stays as the fallback rather than being dropped, since a wrong-shaped answer
 # still beats no answer when the first model is unavailable.
-LLM_MODEL = "openai/gpt-oss-20b:free"
-LLM_MODEL_FALLBACK = "nvidia/nemotron-3-super-120b-a12b:free"
-LLM_MAX_TOKENS = 4000
+LLM_MODEL = _env_str("ZLCG_LLM_MODEL", "openai/gpt-oss-20b:free")
+LLM_MODEL_FALLBACK = _env_str("ZLCG_LLM_MODEL_FALLBACK", "nvidia/nemotron-3-super-120b-a12b:free")
+LLM_MAX_TOKENS = _env_int("ZLCG_LLM_MAX_TOKENS", 4000)
 LLM_TIMEOUT_SEC = (10, 60)
 LLM_MAX_TOOL_ROUNDS = 6
 LLM_APP_URL = "https://github.com/zlinecapital/zlcg"
 LLM_APP_TITLE = "ZLCG Terminal"
 COPILOT_HISTORY_MAX_MSGS = 20
 
-LLM_DAILY_REQUEST_BUDGET = 50
+LLM_DAILY_REQUEST_BUDGET = _env_int("ZLCG_LLM_DAILY_REQUEST_BUDGET", 50)
 LLM_DAILY_SOFT_STOP_HEADROOM = LLM_MAX_TOOL_ROUNDS
+# Per-user ceiling, enforced alongside the account-wide one. On the free tier the account
+# gets 50/day, so a single caller must not be able to spend all of it: 12 is two full
+# LLM_MAX_TOOL_ROUNDS tool loops, enough for real work, and leaves room for at least three
+# other people to do the same. Raise it with the env var when the key goes paid -- see
+# RUNBOOK section 9.
+LLM_DAILY_REQUEST_BUDGET_PER_USER = _env_int("ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER", 12)
 
 NEWS_TOOL_MAX = 15
 MOVERS_TOOL_MAX = 10
@@ -1803,7 +1844,67 @@ SPA_SHELL_NAME = "_shell.html"
 # Marks the session cookie Secure, so the browser withholds it from plain HTTP. Off by
 # default because dev runs on http://127.0.0.1 and a Secure cookie there would silently
 # never come back. **Set it True for any deployment behind TLS** -- see RUNBOOK §9.
-SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = _env_bool("ZLCG_SESSION_COOKIE_SECURE", False)
+
+# --- Sessions (A9) ---------------------------------------------------------------------
+# SESSION_TTL_DAYS stays in auth.py where it already lives (30).
+SESSION_IDLE_TIMEOUT_DAYS = _env_int("ZLCG_SESSION_IDLE_TIMEOUT_DAYS", 7)
+# A write per request would be a write per grid poll. 300s means a live session is touched
+# at most twelve times an hour, which is far below the idle timeout's resolution.
+SESSION_TOUCH_INTERVAL_SEC = 300
+
+# --- Registration (A5) -----------------------------------------------------------------
+# 'invite' | 'closed' | 'open'. Defaults to invite: an open endpoint on a pre-launch
+# product is an account-creation surface with no owner.
+REGISTRATION_MODE = _env_str("ZLCG_REGISTRATION_MODE", "invite")
+
+# --- Authorization ---------------------------------------------------------------------
+# Deliberately absent: there is no env var that disables authentication. A kill switch for
+# auth is a switch that will be found flipped.
+
+# --- Rate limits (A6). Each is (limit, window_seconds). -------------------------------
+RL_LOGIN_PER_IP = (_env_int("ZLCG_RL_LOGIN_PER_IP", 10), 15 * 60)
+RL_LOGIN_FAILS_PER_USERNAME = (_env_int("ZLCG_RL_LOGIN_FAILS_PER_USERNAME", 5), 15 * 60)
+RL_LOGIN_LOCKOUT_SEC = _env_int("ZLCG_RL_LOGIN_LOCKOUT_SEC", 15 * 60)
+RL_REGISTER_PER_IP = (_env_int("ZLCG_RL_REGISTER_PER_IP", 5), 60 * 60)
+RL_KEYS_PUBLISH_PER_USER = (12, 60 * 60)
+RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
+RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
+# Trusting X-Forwarded-For unconditionally makes every per-IP limit above bypassable with
+# one header. Off by default; turn it on only when a reverse proxy you control sets it.
+TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
+
+# --- One-time keys (D8) ----------------------------------------------------------------
+KEYS_MAX_PER_PUBLISH = 100
+KEYS_MAX_UNCLAIMED_PER_USER = 200
+
+# --- User directory (D5) ---------------------------------------------------------------
+USER_DIRECTORY_MIN_QUERY = 2
+USER_DIRECTORY_MAX_RESULTS = 25
+
+# --- Live quote socket (O2) ------------------------------------------------------------
+STREAM_MAX_CLIENTS = _env_int("ZLCG_STREAM_MAX_CLIENTS", 64)
+
+# --- Housekeeping ----------------------------------------------------------------------
+HOUSEKEEPING_REFRESH_SEC = 6 * 60 * 60
+AUTH_EVENT_RETENTION_DAYS = _env_int("ZLCG_AUTH_EVENT_RETENTION_DAYS", 90)
+USAGE_COUNTER_RETENTION_SEC = 3 * 24 * 60 * 60
+
+# --- Interactive API docs (A11) --------------------------------------------------------
+# Default OFF. FastAPI's defaults were publicly reachable, and a flag that defaults on
+# leaves production insecure until somebody remembers. When on, the docs are additionally
+# behind require_admin -- see server/main.py.
+DOCS_ENABLED = _env_bool("ZLCG_DOCS_ENABLED", False)
+
+# --- Security headers (A7) -------------------------------------------------------------
+# 'off' | 'report' | 'enforce'. Report-only by default because the CSP that this SPA needs
+# was derived from the built shell and has not been verified in a browser yet; enforcing an
+# untested CSP breaks the terminal in a way that looks like a backend outage.
+CSP_MODE = _env_str("ZLCG_CSP_MODE", "report")
+# HSTS gets its own flag rather than riding SESSION_COOKIE_SECURE: a max-age sent from a
+# dev server pins http://localhost to HTTPS for every other project on that host.
+HSTS_ENABLED = _env_bool("ZLCG_HSTS_ENABLED", False)
+HSTS_MAX_AGE_SEC = 63072000
 
 NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
