@@ -23,9 +23,9 @@ from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from server.auth import get_current_user_optional
+from server.auth import get_current_user, get_current_user_optional
 from server.routers import profile as profile_router
-from server import config, llm, llm_budget, modeling, peers, sec_client, yf_client
+from server import audit, config, llm, llm_budget, modeling, peers, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
 from server.modeling import schema, store, templates, uploads
@@ -220,8 +220,9 @@ class ChatBody(BaseModel):
 class Session:
     """Per-request state the tools close over: what was attached, and what got built."""
 
-    def __init__(self, upload_token: str | None, ticker: str | None = None):
+    def __init__(self, upload_token: str | None, ticker: str | None = None, owner_id: int | None = None):
         self.upload_token = upload_token
+        self.owner_id = owner_id
         # The ticker the page is showing, if any. A fallback for tools the model calls without
         # one, so a missing argument becomes a build rather than a question the user has
         # already answered.
@@ -282,7 +283,8 @@ def _get_sec_financials(ticker: str) -> str:
 
 
 def _get_uploaded_inputs(session: Session) -> str:
-    parsed = store.uploads.get(session.upload_token) if session.upload_token else None
+    parsed = (store.uploads.get(session.upload_token, owner=session.owner_id)
+              if session.upload_token else None)
     if not parsed:
         return ("no file is attached to this conversation -- ask the user to drag one in, or "
                 "ask them for the figures directly")
@@ -546,7 +548,8 @@ def _build_model(session: Session, spec) -> str:
         return f"error building the workbook: {exc}"
 
     filename = modeling.filename_for(spec, summary["modelType"])
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail=summary["modelType"])
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
     log.info("built %s for %s (%d bytes)", summary["modelType"],
@@ -630,7 +633,8 @@ def _build_comps(session: Session, target, tickers) -> str:
         return f"error building the comps workbook: {exc}"
 
     filename = modeling.filename_for(spec, "comps")
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail="comps")
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
 
@@ -782,7 +786,8 @@ def _build_ratios(session: Session, ticker) -> str:
         return f"error building the ratio sheet: {exc}"
 
     filename = modeling.filename_for(spec, "ratios")
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail="ratios")
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
     missing = [k for k in schema.RATIO_DRIVERS if k not in drivers]
@@ -1168,7 +1173,7 @@ def _tools(session: Session) -> dict:
 
 
 @router.post("/api/model/upload")
-async def upload(file: UploadFile = File(...)):
+async def upload(file: UploadFile = File(...), user=Depends(get_current_user)):
     """Parse a dragged .xlsx/.csv in memory and hand back a token. HTTP 200 either way --
     a rejected upload is a normal outcome the user needs to read, not an error state."""
     if not config.MODELING_ENABLED:
@@ -1182,7 +1187,7 @@ async def upload(file: UploadFile = File(...)):
     except uploads.UploadRejected as exc:
         return {"error": str(exc)}
 
-    token = store.uploads.put(parsed)
+    token = store.uploads.put(parsed, owner=user["id"])
     return {
         "uploadToken": token,
         "filename": parsed["filename"],
@@ -1193,11 +1198,17 @@ async def upload(file: UploadFile = File(...)):
 
 
 @router.get("/api/model/download/{token}")
-def download(token: str):
-    entry = store.workbooks.get(token)
+def download(token: str, user=Depends(get_current_user)):
+    """A3. The token was never guessable (secrets.token_urlsafe(16), 128 bits) -- what this
+    fixes is a SHARED url, a far more likely leak than a brute force. A token owned by
+    someone else must return the identical 404 body an expired token gets: a distinguishable
+    response would be an oracle telling an attacker which tokens exist."""
+    entry = store.workbooks.get(token, owner=user["id"])
     if not entry:
         return Response("This download has expired -- rebuild the model to get a fresh link.",
                         status_code=404, media_type="text/plain")
+    audit.record("model_downloaded", user_id=user["id"], username=user["username"],
+                 detail=entry["filename"])
     return Response(
         entry["data"], media_type=XLSX_MEDIA,
         headers={"Content-Disposition": f'attachment; filename="{entry["filename"]}"'},
@@ -1218,7 +1229,7 @@ def chat(body: ChatBody, request: Request, user=Depends(get_current_user_optiona
     if decline:
         return {"answer": f"MODELING BUSY: {decline}"}
 
-    session = Session(body.uploadToken, body.ticker)
+    session = Session(body.uploadToken, body.ticker, owner_id=user["id"] if user is not None else None)
 
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
@@ -1227,10 +1238,11 @@ def chat(body: ChatBody, request: Request, user=Depends(get_current_user_optiona
     context = []
     if body.ticker:
         context.append(f"The user is looking at {body.ticker.upper()}.")
-    if session.upload_token and store.uploads.get(session.upload_token):
-        parsed = store.uploads.get(session.upload_token)
-        context.append(f"A file is attached: {parsed['filename']} -- "
-                       f"{uploads.summarize(parsed)}. Call get_uploaded_inputs to read it.")
+    uploaded = (store.uploads.get(session.upload_token, owner=session.owner_id)
+                if session.upload_token else None)
+    if uploaded:
+        context.append(f"A file is attached: {uploaded['filename']} -- "
+                       f"{uploads.summarize(uploaded)}. Call get_uploaded_inputs to read it.")
 
     question = body.question
     if context:

@@ -6,6 +6,12 @@ is a download the user is about to take. Persisting either would mean writing us
 financial data to disk beside zlcg.db, which this feature has no reason to do.
 
 A restart drops both, and that is the correct behaviour -- the user rebuilds in one turn.
+
+**A3.** Every entry is bound to the `owner` (a `users.id`) who created it. The token itself
+was never guessable (`secrets.token_urlsafe(16)`, 128 bits) -- what owner-binding fixes is a
+*shared* URL, a far more likely leak than a brute force. `owner` is required on both `put`
+and `get`, never defaulted: a defaulted `owner=None` that matched everything would be a hole
+that looks like a guard.
 """
 
 import secrets
@@ -19,31 +25,36 @@ class TTLStore:
     def __init__(self, ttl: float, max_entries: int):
         self.ttl = ttl
         self.max_entries = max_entries
-        self._data: dict[str, tuple[float, object]] = {}
+        self._data: dict[str, tuple[float, int, object]] = {}
         self._lock = threading.Lock()
 
     def _reap(self, now: float) -> None:
-        for k in [k for k, (exp, _) in self._data.items() if exp <= now]:
+        for k in [k for k, (exp, _owner, _v) in self._data.items() if exp <= now]:
             self._data.pop(k, None)
         # Oldest-first eviction, so a burst cannot grow this without bound even inside TTL.
         while len(self._data) > self.max_entries:
             oldest = min(self._data, key=lambda k: self._data[k][0])
             self._data.pop(oldest, None)
 
-    def put(self, value) -> str:
+    def put(self, value, *, owner: int) -> str:
         token = secrets.token_urlsafe(16)
         now = time.time()
         with self._lock:
-            self._data[token] = (now + self.ttl, value)
+            self._data[token] = (now + self.ttl, owner, value)
             self._reap(now)
         return token
 
-    def get(self, token: str):
+    def get(self, token: str, *, owner: int):
+        """None when the token is missing, expired, OR owned by someone else. A token owned
+        by another user must be indistinguishable from an expired one -- a caller that could
+        tell the difference would have an oracle for which tokens exist."""
         now = time.time()
         with self._lock:
             self._reap(now)
             entry = self._data.get(token or "")
-        return entry[1] if entry else None
+        if entry is None or entry[1] != owner:
+            return None
+        return entry[2]
 
     def clear(self) -> None:
         with self._lock:
