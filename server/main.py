@@ -4,7 +4,7 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
@@ -13,6 +13,7 @@ from server import (audit, auth, config, eia_client, embeddings, ferc_client, fe
                     rag_store, sec_client, spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
+from server.middleware import SecurityHeadersMiddleware
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
@@ -383,7 +384,28 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan)
+app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+
+# A11. Off by default -- FastAPI's defaults were publicly reachable, and a flag that
+# defaults on leaves production insecure until somebody remembers. When on, the schema and
+# the Swagger UI sit behind require_admin: the schema is a map of the attack surface and a
+# signed-in non-admin has no reason to hold one. Registered before spa.mount(), since the
+# SPA catch-all claims whatever is left -- spa.RESERVED still lists docs/redoc/openapi.json
+# so a disabled docs surface is a clean 404 rather than the HTML shell with a 200.
+if config.DOCS_ENABLED:
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    from server.auth import require_admin
+
+    @app.get("/openapi.json", include_in_schema=False)
+    def openapi_json(user=Depends(require_admin)):
+        return app.openapi()
+
+    @app.get("/docs", include_in_schema=False)
+    def swagger_ui(user=Depends(require_admin)):
+        return get_swagger_ui_html(openapi_url="/openapi.json", title="ZLCG Terminal API")
 
 app.include_router(universe.router)
 app.include_router(feed.router)
