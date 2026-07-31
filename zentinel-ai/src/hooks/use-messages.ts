@@ -58,9 +58,21 @@ export function useMessagingAuth() {
 export function useContacts(enabled: boolean) {
   return useQuery({
     queryKey: ["messages", "users"],
-    queryFn: messagesRepository.listUsers,
+    queryFn: () => messagesRepository.listUsers(),
     enabled,
     refetchInterval: enabled ? 15_000 : false,
+  });
+}
+
+// D5: the directory search is a SEPARATE query from the contact list -- no `q` returns prior
+// contacts only, so starting a conversation with someone new needs its own lookup. The
+// backend refuses a query shorter than 2 characters, so this never fires one.
+export function useUserSearch(query: string, enabled: boolean) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: ["messages", "search", trimmed],
+    queryFn: () => messagesRepository.listUsers(trimmed),
+    enabled: enabled && trimmed.length >= 2,
   });
 }
 

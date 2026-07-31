@@ -500,6 +500,14 @@ foundation rather than a modification of one.**
 | Tabs | A hardcoded `TABS` array in `components/terminal-tabs.tsx`. |
 | Nearest thing to "industry" | The GICS sector on each universe row (`UniverseItem.s`), 11 values, tagged in `config.py`. A filter, not a profile. |
 
+> **Superseded 2026-07-31 by the auth & authorization hardening plan** (§9 below). The "auth
+> plumbing … exactly three routers" row is no longer true: every data router now requires a
+> session (A1, `server/main.py`'s `AUTHENTICATED` list), so `get_current_user` is used far
+> more widely. Both copilots still read the OPTIONAL dependency, unchanged — A1 added a
+> router-level STRICT gate in front of them, which is a different property (see §9's note on
+> why that is not a contradiction). Left here rather than rewritten because the reasoning
+> that led to P1-c below is still correct and still the reason the copilots read `Optional`.
+
 ### 6.2 Prerequisites
 
 **P1-a · Give `zlcg.db` a migration mechanism before adding a single column.** It is the
@@ -518,6 +526,16 @@ second taxonomy that will drift from `config.py`.
 Everything except MSG works logged-out today, and this feature must not change that. Use
 `get_current_user_optional` so an anonymous user gets the default terminal rather than a 401.
 A personalisation layer that forces a login is a worse product than no personalisation.
+
+> **Corrected 2026-07-31.** "Everything except MSG works logged-out" stopped being true of
+> the API the moment A1 landed (§9) — every data router now requires a session, full stop.
+> It is still true, and was always meant, of the *personalisation* layer specifically: the
+> copilots keep the optional dependency and still answer identically for a user with no
+> profile. Those are two different rules answering two different questions — "can this
+> request read the terminal at all" (security, now always no for an anonymous caller) versus
+> "does personalising require an account" (product, still yes by design, P1-d). The frontend
+> already gated the whole terminal behind login before A1 (`<LoginGate>` in `__root.tsx`), so
+> in practice no real user's experience changed — only a direct API caller's did.
 
 **P1-d · Decide where the profile lives.** Server-side (follows the user across browsers, needs
 auth) or `localStorage` like the three existing stores (works logged-out, does not follow).
@@ -619,3 +637,64 @@ helps (C). Revisit after both.
 | §6 B — feed it to the copilots | ✅ Done | Profile appended LAST to both prompts and framed as emphasis, so a preference cannot outrank a data caveat. A user who set nothing gets a byte-identical prompt; a broken profile table answers unpersonalised rather than 500ing |
 | §6 C — re-arrange surfaces | 🟡 Part | **3 of the 5 things §6.5 lists.** Done: tab order, screener sector default, alert threshold -- ordering never hides, and filters may only ever WIDEN. Not done: the default sector on the other five filtering tabs (universe, earnings, feed, heatmap, news), and the order model types are offered in |
 | §6 D — AI suggests, user confirms | ✅ Done | Suggests sectors from the WATCHLIST -- no usage tracking exists, and adding some is a data-collection decision rather than a step in this plan. Aggregate counts only leave the browser; thin evidence is labelled; accepting is an ordinary `PUT /api/profile`, so there is no apply path at all |
+| **Authentication & authorization hardening** (§9, docs/plans/AUTH-HARDENING-PLAN.md) | ✅ Delivered | All 7 phases. A1 route auth, A2 per-user LLM budget, A3 owner-bound modeling artefacts, A5 invite-gated registration, A6 rate limiting, A7 security headers, A9 session lifecycle, A10 audit trail, A11 docs gate, D5 user-directory search, D8 one-time-key caps. Decided explicitly against Supabase (§9, ARCHITECTURE §9) |
+
+## 9. Delivered: Authentication & Authorization Hardening
+
+> **Built.** Kept as its own section, the way §5 is, because the reasoning behind two calls
+> here is still load-bearing for anyone touching auth next: the decision against Supabase,
+> and the fact that A1's router-level dependency was a no-op for every real user because the
+> frontend already gated the whole terminal behind login. The full plan, phase by phase, with
+> every finding re-verified against the code, lives in `docs/plans/AUTH-HARDENING-PLAN.md` —
+> it is worth reading before extending any of this, since it also records what was
+> deliberately left out and why (§11 there).
+
+**What shipped, in one screen.** Every data router now requires a session
+(`server/main.py`'s `AUTHENTICATED` list, applied once at `include_router()` rather than per
+endpoint) — three routers are excluded on purpose (`auth`, and `stream`/`messages` for their
+WebSockets) and the exclusion is enforced by `tests/test_auth_authorization.py`, which walks
+the OpenAPI schema and fails by name if a new route ever forgets the dependency. Registration
+is closed behind invite codes by default (`ZLCG_REGISTRATION_MODE=invite`); the virgin-
+database rule makes the very first account on a fresh clone an admin automatically, and
+`server/admin_cli.py` is the door for every deployment after that. Login, registration, key
+publish/claim and message send are all rate-limited on top of a new SQLite-backed primitive
+(`server/ratelimit.py`) rather than a process dict — the keys are IP/user-derived, so a dict
+would be the exact unbounded-key-set leak rule §3.7 warns `cache.py`'s `TTLCache` against.
+The per-account OpenRouter budget (`llm_budget.py`) now has a per-USER ceiling alongside it,
+so one caller cannot spend the whole day's quota alone. Modeling uploads and workbooks are
+bound to their owner, closing a shared-URL leak (the token itself was already unguessable).
+Every state change worth knowing about — logins, lockouts, registrations, invite use, role
+changes, rate-limit refusals, key claims, message sends (never the ciphertext), model
+builds/downloads — lands in an audit trail (`auth_events`), readable at `GET
+/api/admin/audit`. Security response headers ship on every response, including a
+Content-Security-Policy built from the actual built frontend shell rather than guessed, in
+report-only mode until verified in a browser. The interactive API docs are off by default and
+admin-only when enabled.
+
+**The single most important fact for anyone re-litigating A1:** the frontend has always
+gated the whole terminal behind login (`zentinel-ai/src/routes/__root.tsx`'s `<LoginGate>`,
+which renders a "Terminal Access Required" screen until `/api/auth/me` returns a username).
+Enforcing auth server-side was therefore a no-op for every real user — it closed a direct-API
+hole, not a product change. Do not read "every route now requires a session" as a UX
+regression to justify walking back; it never changed what anyone using the actual terminal
+experiences.
+
+**The Supabase decision, briefly** (full reasoning and the adoption-trigger table in
+ARCHITECTURE.md §9): considered and rejected. Every finding in scope was local enforcement
+code an identity provider would leave untouched, and the one genuine argument for it (email
+verification) dissolved once registration closed behind invite codes instead. Moving `users`
+alone would need a cross-database join four other tables in the one irreplaceable database
+cannot do. Revisit only if self-serve external signup, contractual MFA, SSO, or more than one
+uvicorn worker/host becomes real — see the trigger table for the narrow migration path if
+that day comes.
+
+**What is explicitly NOT built, and should not be re-proposed without new information** (§11
+of the plan has the full list and the argument behind each): multi-tenancy / row-level
+security beyond `user`/`admin`; SSO, SAML, SCIM, MFA/TOTP; password reset by email (there is
+no email column, and `admin_cli.py reset-password` covers a handful of known people); an
+audit-log UI (the table plus the admin endpoint is the answer); a global per-IP rate limiter
+on every route (argued against — the abusable routes are bounded individually, and a limiter
+loose enough not to break the grid protects nothing); moving anything to Postgres/Supabase;
+enforcing the CSP without a browser check first; per-session revocation (only "list mine" and
+"sign out everywhere" exist — a token prefix would be the obvious next step and the wrong
+one, narrowing a brute force for no benefit the user can act on).

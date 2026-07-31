@@ -32,11 +32,32 @@ class MessageOut(BaseModel):
 
 
 @router.get("/api/users", response_model=List[str])
-def list_users(user=Depends(get_current_user)):
+def list_users(q: str | None = None, user=Depends(get_current_user)):
+    """D5. Used to return every username in the deployment to any authenticated caller --
+    a full user-enumeration surface. Now: no `q` returns only people this caller has actually
+    exchanged messages with (the contact list the MSG tab wants), and `q` searches by
+    username prefix, capped and gated behind a minimum query length so it cannot be used to
+    enumerate the directory a page at a time."""
     with get_db() as db:
-        rows = db.execute(
-            "SELECT username FROM users WHERE id != ? ORDER BY username", (user["id"],)
-        ).fetchall()
+        if q is None:
+            rows = db.execute(
+                """SELECT DISTINCT u.username FROM messages m
+                   JOIN users u ON u.id = (
+                       CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END)
+                   WHERE m.sender_id = ? OR m.recipient_id = ?
+                   ORDER BY u.username""",
+                (user["id"], user["id"], user["id"]),
+            ).fetchall()
+        else:
+            if len(q) < config.USER_DIRECTORY_MIN_QUERY:
+                raise HTTPException(
+                    400, f"q must be at least {config.USER_DIRECTORY_MIN_QUERY} characters")
+            rows = db.execute(
+                """SELECT username FROM users WHERE id != ? AND username LIKE ? ESCAPE '\\'
+                   ORDER BY username LIMIT ?""",
+                (user["id"], q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+                 config.USER_DIRECTORY_MAX_RESULTS),
+            ).fetchall()
     return [r["username"] for r in rows]
 
 

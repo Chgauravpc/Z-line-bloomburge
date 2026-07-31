@@ -110,6 +110,12 @@ PROTECTED = [
     ("GET", "/api/admin/audit", "/api/admin/audit", {}),
     ("PUT", "/api/admin/users/{username}/role", "/api/admin/users/someone/role",
      {"json": {"appRole": "user"}}),
+    # currentPassword matches authed_client's real registered password (see that fixture) --
+    # a wrong one would 401 for a business reason, indistinguishable here from "no session".
+    ("POST", "/api/auth/password", "/api/auth/password",
+     {"json": {"currentPassword": "correct-horse-1", "newPassword": "correct-horse-2"}}),
+    ("POST", "/api/auth/logout-all", "/api/auth/logout-all", {}),
+    ("GET", "/api/auth/sessions", "/api/auth/sessions", {}),
 ]
 
 

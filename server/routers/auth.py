@@ -10,6 +10,7 @@ from server.auth import (
     SESSION_TTL_DAYS,
     create_session,
     delete_session,
+    delete_sessions_for_user,
     get_current_user,
     hash_password,
     user_for_token,
@@ -181,3 +182,69 @@ def logout(response: Response, zlcg_session: Optional[str] = Cookie(default=None
 @router.get("/api/auth/me", response_model=MeResponse)
 def me(user=Depends(get_current_user)):
     return MeResponse(username=user["username"])
+
+
+class PasswordChange(BaseModel):
+    currentPassword: str
+    newPassword: str
+
+
+@router.post("/api/auth/password")
+def change_password(body: PasswordChange, zlcg_session: Optional[str] = Cookie(default=None),
+                    user=Depends(get_current_user)):
+    if len(body.newPassword) < 8:
+        raise HTTPException(400, "password must be at least 8 characters")
+    if len(body.newPassword.encode("utf-8")) > 72:
+        raise HTTPException(400, "password must be at most 72 bytes")
+
+    with get_db() as db:
+        row = db.execute(
+            "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
+        ).fetchone()
+        if not verify_password(body.currentPassword, row["password_hash"]):
+            raise HTTPException(401, "current password is incorrect")
+        db.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(body.newPassword), user["id"]),
+        )
+
+    # Every OTHER session for this account is signed out -- a changed password is the
+    # standard signal that a stolen session should stop working, except the one that just
+    # proved it holds the current password.
+    delete_sessions_for_user(user["id"], except_token=zlcg_session)
+    audit.record("password_change", user_id=user["id"], username=user["username"])
+    return {"ok": True}
+
+
+@router.post("/api/auth/logout-all")
+def logout_all(response: Response, user=Depends(get_current_user)):
+    delete_sessions_for_user(user["id"])
+    response.delete_cookie(SESSION_COOKIE)
+    audit.record("logout_all", user_id=user["id"], username=user["username"])
+    return {"ok": True}
+
+
+class SessionOut(BaseModel):
+    createdAt: str
+    lastSeenAt: str | None
+    ip: str | None
+    userAgent: str | None
+
+
+@router.get("/api/auth/sessions", response_model=list[SessionOut])
+def list_sessions(user=Depends(get_current_user)):
+    """The caller's own sessions. Never the token, not even a prefix -- a prefix would
+    narrow a brute force and buy the user nothing they can act on."""
+    with get_db() as db:
+        rows = db.execute(
+            """SELECT created_at, last_seen_at, ip, user_agent FROM sessions
+               WHERE user_id = ? ORDER BY created_at DESC""",
+            (user["id"],),
+        ).fetchall()
+    return [
+        SessionOut(
+            createdAt=r["created_at"], lastSeenAt=r["last_seen_at"], ip=r["ip"],
+            userAgent=(r["user_agent"] or "")[:120] or None,
+        )
+        for r in rows
+    ]
