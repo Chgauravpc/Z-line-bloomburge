@@ -5,6 +5,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from server import audit, config, ratelimit
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
 from server.db import get_db
 
@@ -41,6 +42,14 @@ def list_users(user=Depends(get_current_user)):
 
 @router.post("/api/messages/send", response_model=MessageOut)
 async def send_message(body: SendRequest, user=Depends(get_current_user)):
+    limit, window = config.RL_MESSAGE_SEND_PER_USER
+    decision = ratelimit.take(f"message_send:user:{user['id']}", limit=limit, window_sec=window)
+    if not decision.allowed:
+        audit.record("rate_limited", user_id=user["id"], username=user["username"],
+                     detail="message_send")
+        raise HTTPException(429, "too many messages sent -- slow down",
+                            headers={"Retry-After": str(decision.retry_after_sec)})
+
     with get_db() as db:
         recipient = db.execute(
             "SELECT id FROM users WHERE username = ?", (body.recipientUsername,)
@@ -54,6 +63,11 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
             (user["id"], recipient["id"], body.msgType, body.ciphertext, now),
         )
         msg_id = cur.lastrowid
+
+    # Sender, recipient and message id -- NEVER the ciphertext. The server cannot read it,
+    # and an audit log is not the place to start keeping a copy.
+    audit.record("message_sent", user_id=user["id"], username=user["username"],
+                 detail=f"to={recipient['id']} id={msg_id}")
 
     out = MessageOut(
         id=msg_id, senderUsername=user["username"], recipientUsername=body.recipientUsername,

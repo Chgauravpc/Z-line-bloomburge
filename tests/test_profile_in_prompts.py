@@ -31,6 +31,10 @@ def client(tmp_path, monkeypatch):
     db.init_db()
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(config, "MODELING_ENABLED", True)
+    # A5: several tests here register a SECOND user ("ada" is the bootstrap admin; "grace"
+    # would otherwise need an invite code). Personalisation, not registration control, is
+    # what this file tests.
+    monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
 
     app = FastAPI()
     for r in (auth_router.router, profile_router.router, copilot.router, model_copilot.router):

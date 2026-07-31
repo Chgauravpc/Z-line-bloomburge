@@ -18,7 +18,7 @@ from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
-from server.routers import (analysis, copilot, econ, eia, feed, ferc, history, keys,
+from server.routers import (admin, analysis, copilot, econ, eia, feed, ferc, history, keys,
                             messages, model_copilot, news, options, profile, puc, sec, stream,
                             universe, world)
 
@@ -445,6 +445,9 @@ app.include_router(ferc.router, dependencies=AUTHENTICATED)
 app.include_router(eia.router, dependencies=AUTHENTICATED)
 app.include_router(puc.router, dependencies=AUTHENTICATED)
 app.include_router(options.router, dependencies=AUTHENTICATED)
+# require_admin (inside admin.py) is what actually restricts this to admins; the router
+# dependency here is only for the enforcement matrix's benefit, same as profile/keys above.
+app.include_router(admin.router, dependencies=AUTHENTICATED)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 

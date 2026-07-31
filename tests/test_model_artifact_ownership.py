@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import db
+from server import config, db
 from server.modeling import store
 from server.routers import auth as auth_router
 from server.routers import model_copilot
@@ -46,6 +46,7 @@ def _good_spec():
 
 
 def test_user_b_gets_404_on_user_as_download_token_identical_to_expired(client, monkeypatch):
+    monkeypatch.setattr(config, "REGISTRATION_MODE", "open")  # "alice" is the bootstrap admin
     _register(client, "alice")
     from server import llm, llm_budget
     monkeypatch.setattr(llm, "available", lambda: True)

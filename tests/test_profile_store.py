@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import db
+from server import config, db
 from server.routers import auth as auth_router
 from server.routers import profile as profile_router
 
@@ -24,6 +24,9 @@ from server.routers import profile as profile_router
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "profiles.db")
     db.init_db()
+    # A5: test_one_users_profile_is_not_another_users registers a SECOND user ("ada" is the
+    # bootstrap admin here); this file is about profile isolation, not registration control.
+    monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
     app = FastAPI()
     app.include_router(auth_router.router)
     app.include_router(profile_router.router)

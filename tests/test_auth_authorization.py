@@ -105,6 +105,11 @@ PROTECTED = [
      {"json": {"strike": 100, "expiry": "2030-01-01", "volatility": 0.2}}),
     ("POST", "/api/profile/suggestions", "/api/profile/suggestions", {"json": {}}),
     ("PUT", "/api/profile", "/api/profile", {"json": {}}),
+    ("POST", "/api/admin/invites", "/api/admin/invites", {"json": {}}),
+    ("GET", "/api/admin/invites", "/api/admin/invites", {}),
+    ("GET", "/api/admin/audit", "/api/admin/audit", {}),
+    ("PUT", "/api/admin/users/{username}/role", "/api/admin/users/someone/role",
+     {"json": {"appRole": "user"}}),
 ]
 
 
