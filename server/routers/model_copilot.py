@@ -19,7 +19,7 @@ process-local TTL buffer. Nothing here writes to disk.
 import json
 import logging
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -1205,7 +1205,7 @@ def download(token: str):
 
 
 @router.post("/api/model/chat")
-def chat(body: ChatBody, user=Depends(get_current_user_optional)):
+def chat(body: ChatBody, request: Request, user=Depends(get_current_user_optional)):
     """One conversational turn. Always HTTP 200 with {answer, download?} -- like /api/copilot,
     failures are reported in-band because the frontend renders whatever comes back."""
     if not config.MODELING_ENABLED:
@@ -1213,10 +1213,10 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     if not llm.available():
         return {"answer": "MODELING OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
-    if llm_budget.soft_limit_reached():
-        return {"answer": "MODELING BUSY: near today's request quota "
-                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
-                          "Resets at midnight UTC, or add OpenRouter credit to raise it."}
+    subject = llm_budget.subject_for(user, request)
+    decline = llm_budget.decline_reason(subject)
+    if decline:
+        return {"answer": f"MODELING BUSY: {decline}"}
 
     session = Session(body.uploadToken, body.ticker)
 
@@ -1243,7 +1243,7 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     ]
 
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session), subject=subject)
         # A turn that produces neither text nor a workbook is a failure, not an answer, and it
         # reached the user as a blank chat bubble. Measured against the live model it happened on
         # roughly two first attempts in five, and a single retry cleared every one of them -- so
@@ -1251,7 +1251,7 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
         # fires on the unambiguous nothing-at-all case, so it costs nothing on a normal turn.
         if not (answer or "").strip() and not session.download:
             log.info("model returned nothing and built nothing -- retrying once")
-            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session), subject=subject)
     except llm.LLMRateLimitError:
         return {"answer": "MODELING BUSY: rate limited upstream. Try again shortly."}
 

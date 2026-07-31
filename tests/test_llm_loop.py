@@ -13,7 +13,18 @@ import json
 
 import pytest
 
-from server import llm
+from server import db, llm
+
+SUBJECT = "user:1"
+
+
+@pytest.fixture(autouse=True)
+def _db(tmp_path, monkeypatch):
+    # server.llm now charges every _post() to server.llm_budget, which is backed by
+    # zlcg.db (server.ratelimit) rather than a process dict -- so every test in this file
+    # that reaches run_tools needs its own database, or it would write to the real one.
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "llm_loop.db")
+    db.init_db()
 
 
 class FakeResponse:
@@ -93,6 +104,7 @@ def test_two_turn_tool_exchange(patched_session):
         messages,
         tools=[{"type": "function", "function": {"name": "get_quote"}}],
         tool_fns={"get_quote": lambda ticker: f"{ticker}=250"},
+        subject=SUBJECT,
     )
 
     assert answer == "AAPL is at 250."
@@ -122,7 +134,7 @@ def test_malformed_tool_arguments_do_not_raise(patched_session):
 
     messages = [{"role": "user", "content": "price?"}]
     answer = llm.run_tools(
-        messages, tools=[], tool_fns={"get_quote": lambda ticker: "unused"},
+        messages, tools=[], tool_fns={"get_quote": lambda ticker: "unused"}, subject=SUBJECT,
     )
 
     assert answer == "Sorry, retrying."
@@ -140,7 +152,7 @@ def test_raising_tool_is_reported_not_propagated(patched_session):
     ])
 
     messages = [{"role": "user", "content": "price?"}]
-    answer = llm.run_tools(messages, tools=[], tool_fns={"get_quote": boom})
+    answer = llm.run_tools(messages, tools=[], tool_fns={"get_quote": boom}, subject=SUBJECT)
 
     assert answer == "Data unavailable."
     assert "cache is cold" in messages[2]["content"]
@@ -154,7 +166,7 @@ def test_unknown_tool_name_is_handled(patched_session):
     ])
 
     messages = [{"role": "user", "content": "weather?"}]
-    answer = llm.run_tools(messages, tools=[], tool_fns={"get_quote": lambda ticker: "x"})
+    answer = llm.run_tools(messages, tools=[], tool_fns={"get_quote": lambda ticker: "x"}, subject=SUBJECT)
 
     assert answer == "I cannot do that."
     assert "unknown tool get_weather" in messages[2]["content"]
@@ -170,7 +182,8 @@ def test_max_rounds_bounds_the_loop(patched_session):
 
     messages = [{"role": "user", "content": "loop forever"}]
     answer = llm.run_tools(
-        messages, tools=[], tool_fns={"get_quote": lambda ticker: "250"}, max_rounds=3,
+        messages, tools=[], tool_fns={"get_quote": lambda ticker: "250"}, subject=SUBJECT,
+        max_rounds=3,
     )
 
     assert answer is None
@@ -183,7 +196,7 @@ def test_rate_limit_raises_for_backoff(patched_session):
     patched_session([FakeResponse({}, status_code=429)])
 
     with pytest.raises(llm.LLMRateLimitError):
-        llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={})
+        llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={}, subject=SUBJECT)
 
 
 def test_http_200_with_error_envelope_is_a_failure(patched_session):
@@ -191,7 +204,7 @@ def test_http_200_with_error_envelope_is_a_failure(patched_session):
     fails. Checking the status code alone would treat that as success."""
     patched_session([FakeResponse({"error": {"message": "upstream provider down"}})])
 
-    answer = llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={})
+    answer = llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={}, subject=SUBJECT)
     assert answer is None
 
 
@@ -199,7 +212,7 @@ def test_missing_choices_is_a_failure(patched_session):
     """A malformed response body must degrade to None, not raise a KeyError."""
     patched_session([FakeResponse({"id": "x"})])
 
-    answer = llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={})
+    answer = llm.run_tools([{"role": "user", "content": "hi"}], tools=[], tool_fns={}, subject=SUBJECT)
     assert answer is None
 
 
@@ -212,7 +225,7 @@ def test_system_prompt_reaches_the_request(patched_session):
     llm.run_tools(
         [{"role": "system", "content": "You are Z-Line Copilot."},
          {"role": "user", "content": "hi"}],
-        tools=[], tool_fns={},
+        tools=[], tool_fns={}, subject=SUBJECT,
     )
 
     sent = fake.requests[0]["messages"]
@@ -241,6 +254,7 @@ def test_the_final_round_withholds_tools_so_the_model_must_answer():
             [{"role": "user", "content": "q"}],
             [{"type": "function", "function": {"name": "t", "parameters": {}}}],
             {"t": lambda: "tool output"},
+            subject=SUBJECT,
             max_rounds=4,
         )
 
@@ -271,7 +285,7 @@ def test_a_connection_error_is_retried_once(monkeypatch):
     monkeypatch.setattr(llm, "_session", FlakySession())
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT)
     assert out == "recovered"
     assert calls["n"] == 2, "exactly one retry, not a retry storm"
 
@@ -289,7 +303,7 @@ def test_a_retry_that_also_fails_gives_up(monkeypatch):
     monkeypatch.setattr(llm, "_session", DeadSession())
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert calls["n"] == 2, "one attempt plus one retry, then stop"
 
 
@@ -306,7 +320,7 @@ def test_a_non_transport_error_is_not_retried(monkeypatch):
     monkeypatch.setattr(llm, "_session", BrokenSession())
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert calls["n"] == 1, "a bug in the request is not retried"
 
 
@@ -329,7 +343,7 @@ def test_a_retry_is_counted_against_the_daily_budget(monkeypatch):
     monkeypatch.setattr(llm, "_session", FlakySession())
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT)
     assert llm_budget.used() == 2, "both the attempt and its retry are billable"
     llm_budget.reset()
 
@@ -346,7 +360,7 @@ def test_a_transient_upstream_502_is_retried_once(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) == "recovered"
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) == "recovered"
     assert len(fake.requests) == 2
 
 
@@ -358,7 +372,7 @@ def test_a_permanent_upstream_error_is_not_retried(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert len(fake.requests) == 1
 
 
@@ -370,7 +384,7 @@ def test_a_repeated_upstream_502_gives_up_rather_than_recursing(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert len(fake.requests) == 2, "exactly one retry, no recursion"
 
 
@@ -394,7 +408,7 @@ def test_a_withdrawn_model_fails_over_to_the_fallback(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    out = llm.run_tools([{"role": "user", "content": "q"}], [], {})
+    out = llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT)
     assert out == "answered on the fallback"
     assert len(fake.requests) == 2, "primary once, then the fallback"
     assert fake.requests[0]["model"] == config.LLM_MODEL
@@ -407,7 +421,7 @@ def test_both_models_withdrawn_returns_none(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert len(fake.requests) == 2, "primary and fallback, then give up -- no third try"
 
 
@@ -429,6 +443,7 @@ def test_the_fallback_sticks_for_the_rest_of_the_loop(monkeypatch):
         [{"role": "user", "content": "q"}],
         [{"type": "function", "function": {"name": "t", "parameters": {}}}],
         {"t": lambda: "tool output"},
+        subject=SUBJECT,
     )
     assert out == "done"
     assert len(fake.requests) == 3
@@ -445,7 +460,7 @@ def test_failover_is_disabled_when_no_fallback_is_configured(monkeypatch):
     monkeypatch.setattr(llm, "_session", fake)
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
 
-    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}) is None
+    assert llm.run_tools([{"role": "user", "content": "q"}], [], {}, subject=SUBJECT) is None
     assert len(fake.requests) == 1, "no fallback configured -- exactly one attempt"
 
 
@@ -472,12 +487,12 @@ EMPTY = {"choices": [{"message": {"role": "assistant", "content": "",
 def test_an_empty_round_is_retried_until_the_model_answers(monkeypatch):
     posts = []
 
-    def fake_post(payload):
+    def fake_post(payload, subject=None):
         posts.append(payload)
         return EMPTY if len(posts) < 3 else _reply("here is the answer")
 
     monkeypatch.setattr(llm, "_post", fake_post)
-    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}) == "here is the answer"
+    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}, subject=SUBJECT) == "here is the answer"
     assert len(posts) == 3, "the dead rounds must be retried, not passed through"
 
 
@@ -487,37 +502,37 @@ def test_the_retry_reissues_an_identical_request(monkeypatch):
     seen = []
     calls = []
 
-    def fake_post(payload):
+    def fake_post(payload, subject=None):
         seen.append([dict(m) for m in payload["messages"]])
         calls.append(1)
         return EMPTY if len(calls) < 2 else _reply("done")
 
     monkeypatch.setattr(llm, "_post", fake_post)
-    llm.run_tools([{"role": "user", "content": "hi"}], [], {})
+    llm.run_tools([{"role": "user", "content": "hi"}], [], {}, subject=SUBJECT)
     assert seen[0] == seen[1], "the retry must not alter the transcript"
 
 
 def test_a_good_round_is_not_retried(monkeypatch):
     calls = []
 
-    def fake_post(payload):
+    def fake_post(payload, subject=None):
         calls.append(1)
         return _reply("straight away")
 
     monkeypatch.setattr(llm, "_post", fake_post)
-    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}) == "straight away"
+    assert llm.run_tools([{"role": "user", "content": "hi"}], [], {}, subject=SUBJECT) == "straight away"
     assert len(calls) == 1
 
 
 def test_retries_are_bounded(monkeypatch):
     calls = []
 
-    def fake_post(payload):
+    def fake_post(payload, subject=None):
         calls.append(1)
         return EMPTY
 
     monkeypatch.setattr(llm, "_post", fake_post)
-    llm.run_tools([{"role": "user", "content": "hi"}], [], {}, max_rounds=1)
+    llm.run_tools([{"role": "user", "content": "hi"}], [], {}, subject=SUBJECT, max_rounds=1)
     assert len(calls) == llm._EMPTY_ROUND_RETRIES + 1
 
 
@@ -525,7 +540,7 @@ def test_private_reasoning_is_never_returned_as_the_answer(monkeypatch):
     """It is monologue, not an answer, and it routinely contains figures the model is still
     working out. Surfacing it would put invented numbers in front of a user, which is the exact
     failure this copilot exists to prevent."""
-    monkeypatch.setattr(llm, "_post", lambda payload: EMPTY)
-    out = llm.run_tools([{"role": "user", "content": "hi"}], [], {}, max_rounds=1)
+    monkeypatch.setattr(llm, "_post", lambda payload, subject=None: EMPTY)
+    out = llm.run_tools([{"role": "user", "content": "hi"}], [], {}, subject=SUBJECT, max_rounds=1)
     assert out == ""
     assert "worked out the answer privately" not in (out or "")

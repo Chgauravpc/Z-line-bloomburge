@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from server import config, llm
+from server import config, db, llm
 from server.modeling import schema, store, templates, uploads
 from server.routers import model_copilot
 
@@ -25,6 +25,15 @@ def clean_stores():
     yield
     store.uploads.clear()
     store.workbooks.clear()
+
+
+@pytest.fixture(autouse=True)
+def _db(tmp_path, monkeypatch):
+    # chat() now calls the real llm_budget.decline_reason() before reaching llm.run_tools
+    # (unless a test stubs it), which is backed by zlcg.db -- every test in this file needs
+    # its own database, or a subset of them would silently touch the real one.
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "model_copilot.db")
+    db.init_db()
 
 
 @pytest.fixture
@@ -255,7 +264,7 @@ def test_chat_is_offline_when_the_feature_flag_is_off(client, monkeypatch):
 
 def test_chat_returns_the_download_when_a_tool_built_one(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
 
     def fake_run_tools(messages, tools, fns, **kw):
         fns["build_model"](spec=good_spec())
@@ -270,7 +279,7 @@ def test_chat_returns_the_download_when_a_tool_built_one(client, monkeypatch):
 
 def test_chat_omits_download_when_nothing_was_built(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
     monkeypatch.setattr(llm, "run_tools",
                         lambda *a, **k: "What tax rate should I use?")
     body = client.post("/api/model/chat", json={"question": "dcf for us"}).json()
@@ -280,7 +289,7 @@ def test_chat_omits_download_when_nothing_was_built(client, monkeypatch):
 
 def test_chat_tells_the_model_a_file_is_attached(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
     token = store.uploads.put(uploads.parse("actuals.csv", csv_bytes(SAMPLE)))
     seen = {}
 
@@ -303,7 +312,7 @@ def test_uploaded_inputs_tool_without_a_file_says_to_ask(client):
 
 def test_rate_limit_is_reported_in_band(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
 
     def boom(*a, **k):
         raise llm.LLMRateLimitError("x")
