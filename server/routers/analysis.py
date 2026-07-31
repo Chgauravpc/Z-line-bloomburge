@@ -14,10 +14,11 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from server import analysis_store, config, llm, llm_budget, rag_index, risk_analytics
+from server.auth import get_current_user
 from server.cache import cache
 from server.config import UNIVERSE
 from server.routers.copilot import TOOL_FNS, TOOL_SCHEMAS
@@ -241,7 +242,8 @@ def _build_report(ticker: str) -> dict:
 
 @router.get("/api/analysis/{ticker}")
 def get_analysis(ticker: str, capital: float = Query(..., gt=0),
-                  horizonMonths: int = Query(..., ge=1, le=120)):
+                  horizonMonths: int = Query(..., ge=1, le=120),
+                  user=Depends(get_current_user)):
     if not config.ANALYSIS_ENABLED:
         raise HTTPException(404, "analysis is disabled on this deployment")
     t = ticker.upper().strip()
@@ -264,7 +266,7 @@ def get_analysis(ticker: str, capital: float = Query(..., gt=0),
 
 
 @router.post("/api/analysis/{ticker}/ask")
-def ask(ticker: str, body: AskBody):
+def ask(ticker: str, body: AskBody, user=Depends(get_current_user)):
     if not config.ANALYSIS_ENABLED:
         raise HTTPException(404, "analysis is disabled on this deployment")
     if not llm.available():

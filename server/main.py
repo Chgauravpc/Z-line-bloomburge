@@ -407,25 +407,44 @@ if config.DOCS_ENABLED:
     def swagger_ui(user=Depends(require_admin)):
         return get_swagger_ui_html(openapi_url="/openapi.json", title="ZLCG Terminal API")
 
-app.include_router(universe.router)
-app.include_router(feed.router)
-app.include_router(history.router)
-app.include_router(world.router)
-app.include_router(econ.router)
-app.include_router(news.router)
+# A1. Applied at the router rather than per-endpoint, because a per-endpoint decorator is a
+# thing somebody forgets on the next endpoint they add. The frontend has always gated the
+# whole terminal behind login (zentinel-ai/src/routes/__root.tsx wraps the shell in
+# <LoginGate>), so this changes nothing for a real user -- it stops a direct API caller from
+# reading the terminal without an account, which was possible on every router below.
+#
+# Three routers are deliberately EXCLUDED, and a future reader adding one back in without
+# re-reading this comment will break the login page:
+#   - auth_router  -- register/login/logout must be reachable anonymously or nobody can ever
+#                     log in; /api/auth/me already uses the strict dependency itself.
+#   - stream       -- contains a WebSocket. A router-level HTTP dependency that raises
+#                     HTTPException during a WS handshake is not a clean 401; handled per-route
+#                     inside server/routers/stream.py instead.
+#   - messages     -- same reason (/ws/messages); its three HTTP routes already use
+#                     Depends(get_current_user) individually.
+AUTHENTICATED = [Depends(auth.get_current_user)]
+
+app.include_router(universe.router, dependencies=AUTHENTICATED)
+app.include_router(feed.router, dependencies=AUTHENTICATED)
+app.include_router(history.router, dependencies=AUTHENTICATED)
+app.include_router(world.router, dependencies=AUTHENTICATED)
+app.include_router(econ.router, dependencies=AUTHENTICATED)
+app.include_router(news.router, dependencies=AUTHENTICATED)
 app.include_router(auth_router.router)
-app.include_router(profile.router)
-app.include_router(keys.router)
+# profile and keys already enforce per-endpoint; the router-level dependency is added anyway
+# so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
+app.include_router(profile.router, dependencies=AUTHENTICATED)
+app.include_router(keys.router, dependencies=AUTHENTICATED)
 app.include_router(messages.router)
 app.include_router(stream.router)
-app.include_router(sec.router)
-app.include_router(copilot.router)
-app.include_router(model_copilot.router)
-app.include_router(analysis.router)
-app.include_router(ferc.router)
-app.include_router(eia.router)
-app.include_router(puc.router)
-app.include_router(options.router)
+app.include_router(sec.router, dependencies=AUTHENTICATED)
+app.include_router(copilot.router, dependencies=AUTHENTICATED)
+app.include_router(model_copilot.router, dependencies=AUTHENTICATED)
+app.include_router(analysis.router, dependencies=AUTHENTICATED)
+app.include_router(ferc.router, dependencies=AUTHENTICATED)
+app.include_router(eia.router, dependencies=AUTHENTICATED)
+app.include_router(puc.router, dependencies=AUTHENTICATED)
+app.include_router(options.router, dependencies=AUTHENTICATED)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 
