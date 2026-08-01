@@ -27,7 +27,10 @@ def client():
 
 @pytest.fixture(autouse=True)
 def curve(monkeypatch):
-    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    # `_backend._data` (O1's KVBackend seam), not `cache._data` directly -- swapping in a
+    # fresh copy of the in-process dict isolates whatever this test's cache.set() calls write
+    # from every other test sharing the same global `cache` singleton.
+    monkeypatch.setattr(cache._backend, "_data", dict(cache._backend._data), raising=False)
     for tenor, pct in (("1M", 5.30), ("3M", 5.25), ("6M", 5.10), ("1Y", 4.80),
                        ("2Y", 4.40), ("5Y", 4.10), ("10Y", 4.20), ("30Y", 4.50)):
         cache.set(f"yield:{tenor}", pct)

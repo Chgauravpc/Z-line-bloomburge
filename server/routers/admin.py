@@ -89,7 +89,7 @@ def read_metrics(username: str | None = None, user=Depends(require_admin)):
     cache_report = {k: _cache_summary(k, with_coverage=True) for k in _TICKER_CACHE_KEYS}
     cache_report.update({k: _cache_summary(k, with_coverage=False) for k in _OTHER_CACHE_KEYS})
 
-    llm_report = {
+    llm_report: dict[str, object] = {
         "accountUsed": llm_budget.used(),
         "accountLimit": config.LLM_DAILY_REQUEST_BUDGET,
         "accountRemaining": llm_budget.remaining(),

@@ -49,6 +49,43 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  # O1. The default `pytest` job above runs with no REDIS_URL set, so every _RedisKV-
+  # parametrized test in tests/test_state_backend.py and tests/test_modeling_store_backends.py
+  # skips there (by design -- local dev without Redis running still gets full coverage of the
+  # default `memory` path). This job is what actually exercises _RedisKV, against a real
+  # redis:7-alpine service container -- verified locally against a real Redis instance while
+  # writing this, not assumed correct from reading the client's docstring (that's how the
+  # sub-second-TTL rounding bug in _RedisKV.set was actually found).
+  redis-backend-tests:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run Redis-backed tests
+        env:
+          REDIS_URL: "redis://localhost:6379/0"
+        run: pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py -v
+
   # Backend quality gate. BLOCKING as of the commit that cleared the backlog: the baseline
   # under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it is pinned) is now
   # 0, so continue-on-error has been removed and a new violation fails the job.
