@@ -598,9 +598,23 @@ in-flight `/ws/quotes` and `/ws/messages` sockets are now sent a close frame on 
 of silently dropped from their registries, so a client fails over immediately rather than
 waiting up to `HEARTBEAT_TIMEOUT_SEC` (40 s) for the TCP connection to notice.
 
-**O1 (multi-instance/Redis-backed shared state) is still open.** `--workers 1` below remains
-load-bearing; see `docs/plans/RELIABILITY-OPS-PLAN.md` §O1 for the design (a `KVBackend` seam
-behind `cache.py`/`modeling/store.py`, Redis pub/sub fan-out for the two WebSocket registries).
+**O1 finished 2026-08-01: Redis-backed shared state, behind a flag that defaults to today's
+behaviour.** `server/state_backend.py` (a `KVBackend` seam behind `cache.py`/
+`modeling/store.py`) and `server/pubsub.py` (Redis pub/sub fan-out for the two WebSocket
+registries, `stream.py`'s `CLIENTS` and `messages.py`'s `CONNECTIONS`) are both implemented
+and tested against a real Redis instance -- not just the default path. Set
+`ZLCG_STATE_BACKEND=redis` and `ZLCG_REDIS_URL=redis://...` to turn it on; unset (the default,
+`memory`), every one of these behaves exactly as it did before either module existed.
+
+**This closes the correctness gap `--workers 1` exists to route around, but does not retire
+the constraint by itself** -- turning `STATE_BACKEND=redis` on is necessary, not sufficient,
+for `--workers N` or N replicas to be safe: `DEPLOYMENT-READINESS-SHEET.md`'s `PLAT2` (replica
+count pinned to exactly one) is a platform decision for whoever runs this, gated on actually
+wanting to scale, not something this code change flips on its own. `STREAM_MAX_CLIENTS`
+(§below) is also a **per-process** cap even under the redis backend -- a deliberate choice,
+recorded in `server/routers/stream.py`'s own comment, over a cluster-wide counter that would
+need its own crash-safe decrement story for a bound whose only job is protecting one worker's
+own broadcast fan-out cost.
 
 **O4/B1 finished 2026-08-01: the remaining deployment settings are env-driven.** `ZLCG_ENV`
 (`development` default), `ZLCG_DATA_DIR` (below), `ZLCG_SEC_USER_AGENT`, `ZLCG_SPA_CLIENT_DIR`,
@@ -689,17 +703,27 @@ the next section — and is not something to raise from an env var (`DEPLOYMENT-
 
 ### `--workers 1` is not a placeholder
 
-The quote cache (`server/cache.py`) is a plain dict in the process, and so are the modeling
-copilot's upload and workbook stores (`server/modeling/store.py`). With two workers you get:
+The quote cache (`server/cache.py`) is a plain dict in the process by default, and so are the
+modeling copilot's upload and workbook stores (`server/modeling/store.py`) -- "by default"
+because as of O1 both now sit behind `server/state_backend.py`'s `KVBackend` seam, which
+CAN be Redis (`ZLCG_STATE_BACKEND=redis`). With the default `memory` backend and two workers
+you get:
 
 - **a download token minted on worker A and redeemed on worker B → 404 "expired"**, at
   random, roughly half the time;
 - two independent sets of background refresh loops hitting yfinance and SEC, doubling the
-  request rate into sources that already rate-limit (see §4.1);
-- two caches disagreeing, so the same reload shows different prices.
+  request rate into sources that already rate-limit (see §4.1) -- **this one is unaffected by
+  the redis backend**, since each worker's own sweep loops keep running independently either
+  way; O1 fixes the shared-state disagreement, not the duplicated upstream polling;
+- two caches disagreeing, so the same reload shows different prices;
+- `/ws/quotes` and `/ws/messages` pushes only reaching whichever worker happens to hold the
+  socket, since each worker's `CLIENTS`/`CONNECTIONS` registry only ever knew about its own
+  sockets -- `server/pubsub.py`'s Redis fan-out is what fixes this specific one.
 
-Scale by making one process bigger, not by adding workers, unless the caches move to
-something shared first.
+Scale by making one process bigger, not by adding workers, **unless** `ZLCG_STATE_BACKEND=redis`
+is set with a real `ZLCG_REDIS_URL`, which closes the state-sharing half of this -- and even
+then, replica count is a platform decision (`DEPLOYMENT-READINESS-SHEET.md`'s `PLAT2`) to make
+deliberately, not something to flip because the code now supports it.
 
 ### Before the first TLS deploy
 

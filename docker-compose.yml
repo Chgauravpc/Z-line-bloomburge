@@ -2,10 +2,14 @@
 # recipe (there's no TLS termination, no reverse proxy, no replica pinning here; those are
 # platform decisions, docs/RUNBOOK.md §9 and docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6).
 #
-# Deliberately no Redis service: O1 (Redis-backed shared state) is still open, and this file
-# has no reason to add a dependency the running code doesn't use yet -- see the plan's own
-# note that O1 is a sequencing dependency for adding Redis to whatever this file becomes, not
-# something to speculatively wire in now.
+# Deliberately no Redis service here, even though O1's KVBackend/pubsub seams are implemented
+# (server/state_backend.py, server/pubsub.py) and STATE_BACKEND=redis is a real, tested code
+# path: this file still runs ONE instance on the default `memory` backend, and adding Redis
+# only matters once running MORE than one replica is an actual decision someone has made
+# (PLAT1-4, docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6) -- landing the code doesn't retire
+# that decision, it's what makes retiring it possible. To try the redis path locally:
+#   docker run -d -p 6379:6379 redis:7-alpine
+#   ZLCG_STATE_BACKEND=redis ZLCG_REDIS_URL=redis://host.docker.internal:6379/0 docker compose up
 services:
   zlcg:
     build:

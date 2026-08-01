@@ -84,7 +84,9 @@ jobs:
       - name: Run Redis-backed tests
         env:
           REDIS_URL: "redis://localhost:6379/0"
-        run: pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py -v
+        run: |
+          pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py \
+            tests/test_pubsub.py tests/test_stream_broadcast.py tests/test_messages_pubsub.py -v
 
   # Backend quality gate. BLOCKING as of the commit that cleared the backlog: the baseline
   # under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it is pinned) is now

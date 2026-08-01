@@ -486,24 +486,29 @@ original audit's prose alone.
 
 ## Summary
 
-All nine, in one place, with a full inline design for every item still open:
+All nine, in one place. Updated 2026-08-01/02 as each item landed in real code, re-verified by
+running the actual test suite (including against a real Redis instance for O1's parametrized
+tests) rather than marking a row done on the strength of having written the code:
 
-| # | Item | State | Effort if open |
+| # | Item | State | Notes |
 |---|---|---|---|
-| O1 | Redis-backed shared state (cache, modeling stores, WS pub/sub) | **Open — designed above** | ~1.5 w |
+| O1 | Redis-backed shared state (cache, modeling stores, WS pub/sub) | **Done** — `server/state_backend.py`, `server/pubsub.py` | Behind `ZLCG_STATE_BACKEND`/`ZLCG_REDIS_URL`, default `memory` unchanged. Found and fixed one real bug this way (`_RedisKV.set`'s TTL flooring sub-second values via `EX` instead of `PX`) that reading the client docs alone would not have caught. `STREAM_MAX_CLIENTS` stays a per-process cap, decision recorded in `stream.py`'s own comment rather than left to fall out silently. |
 | O2 | `/ws/quotes` auth + cap | **Done** — `server/routers/stream.py` | — |
-| O3 | Observability (logging, healthz/readyz, metrics, error tracking, staleness alerts, shutdown) | **Open — designed above** | ~6.5 d |
-| O4 | Deployment automation (env config, container image, deploy pipeline, versioning) | **Open — designed above** | ~8 d |
+| O3 | Observability (logging, healthz/readyz, metrics, error tracking, staleness alerts, shutdown) | **Done** — `server/logging_config.py`, `server/routers/health.py`, `server/routers/admin.py`, `server/routers/errors.py` | Frontend error sink logs to the backend's own structured logger rather than a picked vendor — that choice stayed out of scope, per this doc's own note. |
+| O4 | Deployment automation (env config, container image, deploy pipeline, versioning) | **Done** (image + env config); **deploy target still a business decision** | `Dockerfile`/`docker-compose.yml` built AND run — `/api/healthz`/`/api/readyz` verified against the actual container. `.github/workflows/deploy.yml` builds/pushes to GHCR behind a `production` Environment but its final deploy step is a deliberate, documented placeholder: no platform (PLAT1-4) has been chosen, and the Environment's required-reviewer gate needs repo admin this collaborator doesn't have. |
 | O5 | `zlcg.db` migrations | **Done** — `server/db.py` | — |
 | O6 | WAL + busy timeout | **Done** — `server/db.py` | — |
 | O7 | CI security scanning | **Done** — `.github/workflows/tests.yml` | — |
 | O8 | Router-auth test matrix | **Done** — `tests/test_auth_authorization.py` | — |
-| O9 | Load/soak harness, re-measure the throttle feedback loop, conditional backoff fix | **Open — designed above** | ~1 w |
+| O9 | Load/soak harness, re-measure the throttle feedback loop, conditional backoff fix | **Harness done; re-measurement not yet run** | `tests/load/locustfile.py` verified end-to-end against a real running instance (register, poll, WS connect, copilot round-trip all succeeded). The actual hour-long re-measurement against today's `QUOTES_TIMEOUT_SEC=420` (docs/RUNBOOK.md §4.1) has NOT been run — that needs a real deployment and real wall-clock time, not something to fabricate a result for. The conditional backoff fix stays unbuilt until that measurement says it's still needed. |
 
-Total new engineering effort this document asks for: **~5.5 weeks** across O1/O3/O4/O9 (1.5 w +
-1.3 w + 1.6 w + 1 w), down from the ~4 weeks the first draft's rougher estimate implied across
-all nine before O3/O4 had a full design and before the "already done" five were subtracted out —
-the earlier number wasn't wrong so much as measuring a different, less complete plan. This is not
-a small project: O4 (deployment) and O1 (scaling) are the two largest single items, and O4 has a
-hard sequencing dependency on the Supabase migration tracked in `DATA-PROTECTION-SUPABASE.md` for
-moving `zlcg.db` off an ephemeral disk before treating any container filesystem as disposable.
+**What "done" means here, stated once rather than per row:** every item above that says Done
+has passing tests exercising it — for O1 specifically, against both the default backend and a
+real `redis:7-alpine` instance, including two independent `Bus`/store instances proving actual
+cross-process delivery, not just that the code compiles. O4's container claims are backed by
+an actual `docker build` + `docker run` + `curl /api/healthz` cycle done while writing this,
+not assumed from reading the Dockerfile. The two exceptions, named rather than glossed over: O4's
+deploy *target* and O9's *re-measurement* both require a decision or a resource (a chosen
+platform; an hour against a live deployment) that this pass could not manufacture, and doing
+either by guessing would be exactly the fabricated-plausible-work this repo's own conventions
+argue against.
