@@ -191,6 +191,8 @@ whether values change.
 ## 3. Health checks
 
 ```bash
+curl -s localhost:8000/api/healthz                # liveness -- process up, no DB/upstream touched
+curl -s localhost:8000/api/readyz                 # readiness -- DB reachable + migrated; 503 otherwise
 curl -s localhost:8000/api/stream/health          # shards, ticks, reconnects
 curl -sI localhost:8000/api/universe | grep -i as-of
 grep -c "refreshed quotes"          server.log    # successes
@@ -204,6 +206,43 @@ Full feature audit — 61 checks across every route, both WebSockets, and fronte
 ```bash
 .venv/Scripts/python.exe -m pytest -q             # 70 unit tests, offline
 ```
+
+### O3 additions: `/api/healthz`, `/api/readyz`, `/api/admin/metrics`, structured logs
+
+`/api/healthz` and `/api/readyz` (`server/routers/health.py`) answer different questions and a
+load balancer's liveness/readiness probes must point at them **respectively**, not
+interchangeably: `/api/healthz` touches nothing and is meant to always answer 200 while the
+process is alive, even during a cold sweep or an upstream outage — pointing a liveness probe at
+`/api/readyz` instead turns a slow-but-recovering data source into a restart loop. `/api/readyz`
+checks the database is reachable and migrated to the current schema version; it deliberately
+does **not** check quote coverage (a cold 1,513-ticker sweep takes ~216 s -- see §2 -- and would
+never look "ready" in time for most orchestrators' startup-probe windows). Both are registered
+under `/api/`, which `spa.py`'s `RESERVED` already claims, so a probe misconfigured against the
+bare path (`/healthz` instead of `/api/healthz`) gets a clean 404 rather than the SPA shell with
+a false-healthy 200 — a probe configuration mistake to catch at review time, not something the
+server can prevent for you.
+
+`GET /api/admin/metrics` (admin-only, alongside `/api/admin/audit`) reports cache coverage per
+sweep key, the last measured sweep duration, stream/message WebSocket registry sizes, and the
+account-wide (and, given `?username=`, per-user) LLM request budget usage.
+
+**Logs are one JSON object per line now** (`server/logging_config.py`), each carrying a
+`request_id` that's also echoed back as the `X-Request-ID` response header — matching a user's
+bug report to a log line no longer requires guessing from a timestamp. The existing `grep`
+commands above still work (`message` is a plain string field), and `jq` works better:
+`tail -f server.log | jq -r 'select(.level=="ERROR")'`. Set `ZLCG_LOG_LEVEL` (default `INFO`) to
+change verbosity; nothing loads `.env` for you (§1), so this needs a restart like every other
+setting here.
+
+**No secrets in logs, as a rule, not a habit (OBS8):** ciphertext, password hashes, session
+tokens and API keys must never enter a log line — `D2`/`D4` exist specifically to protect that
+data, and an audit log or a log aggregator is not the place to accidentally keep a second copy.
+`JSONFormatter` redacts common secret-bearing key names (`password`, `token`, `session`,
+`ciphertext`, `api_key`, `cookie`, the E2EE key columns, ...) as a mechanical backstop, but that
+is defence in depth, not the only guard — a log line should never carry a raw request/response
+body in the first place. Retention is whatever your log shipper/aggregator is configured to keep;
+this repo does not manage log rotation itself (stdout only, by design, so a container platform's
+own log collection owns retention).
 
 ---
 
@@ -235,6 +274,19 @@ into the throttle.
 against a 60–70 s healthy sweep, so *every* healthy cycle was cancelled and the quote cache
 never populated at all. **Any timeout must sit above the measured cost of the call it
 guards.**
+
+**Status as of O9 (2026-08-01): `QUOTES_TIMEOUT_SEC` was raised to 420 s** (`config.py`, on the
+1,513-ticker universe's own ~216 s measured cost, roughly the same headroom-over-cost ratio the
+old 180/90 s cap had) since the table above was measured, but **the 2026-07-19 figures above
+have not been re-run against the new timeout** — it is not yet known whether raising the
+timeout resolved the feedback loop or only made it rarer. `tests/load/locustfile.py` is a
+Locust harness for exactly this re-measurement (three scenarios: `/ws/quotes`, `/api/universe`
+polling, and copilot questions kept under the per-user LLM budget so as not to trip a different,
+already-covered limit); run it manually (`locust -f tests/load/locustfile.py`, not part of CI —
+see the file's own header) and record the result as a new §10 table here, in this same shape,
+before deciding whether `_loop`'s retry-into-throttle behaviour still needs a backoff fix. Do
+not add backoff speculatively — if the timeout fix already resolved the feedback loop, backoff
+logic would be defending against a problem that no longer reproduces.
 
 ### 4.2 Copilot returns `COPILOT ERROR`
 
@@ -529,6 +581,26 @@ LLM key returns in-band `COPILOT OFFLINE`.
 user_version`, `server/db.py`), at migration 3 as of the auth-hardening plan. Leaving the
 stale claim here would have sent someone to rebuild a thing that already exists — the exact
 mistake CLAUDE.md's audit discipline exists to catch.
+
+**O4/B4 fixed 2026-08-01: a 429 from the SEC CIK-map fetch no longer aborts startup.**
+`lifespan` used to await `sec_client.load_cik_map()` unwrapped; `load_cik_map` degrades
+gracefully on its own (empty map, a warning) but the underlying `_get` *raises*
+`SECRateLimitError` on an HTTP 429, which propagated straight out of `lifespan` and aborted the
+whole process — dangerous under any auto-restart policy, since the restart itself re-triggers
+the same rate limit. Now wrapped in `try`/`except` like the FERC/EIA/PUC/RAG inits beside it.
+
+**O3/PLAT8 fixed 2026-08-01: the RAG doc-embedding background task no longer escapes shutdown.**
+Its return value used to be discarded rather than tracked in the `tasks` list shutdown
+cancels/awaits, so it ran undetected past process shutdown. It's tracked separately now (not
+cancelled — `asyncio.to_thread` can't be interrupted mid-thread — but awaited with a
+`ZLCG_RAG_SHUTDOWN_GRACE_SEC` grace period, default 10 s, before being abandoned). Separately,
+in-flight `/ws/quotes` and `/ws/messages` sockets are now sent a close frame on shutdown instead
+of silently dropped from their registries, so a client fails over immediately rather than
+waiting up to `HEARTBEAT_TIMEOUT_SEC` (40 s) for the TCP connection to notice.
+
+**O1 (multi-instance/Redis-backed shared state) is still open.** `--workers 1` below remains
+load-bearing; see `docs/plans/RELIABILITY-OPS-PLAN.md` §O1 for the design (a `KVBackend` seam
+behind `cache.py`/`modeling/store.py`, Redis pub/sub fan-out for the two WebSocket registries).
 
 **On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
