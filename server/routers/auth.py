@@ -64,9 +64,21 @@ def register(creds: Credentials, request: Request, response: Response):
                             headers={"Retry-After": str(decision.retry_after_sec)})
 
     now = datetime.now(timezone.utc).isoformat()
+    # Hashed BEFORE the transaction opens, deliberately: bcrypt is 100-300ms, and the
+    # virgin-database check below must hold the write lock for as short a window as
+    # possible.
+    password_hash = hash_password(creds.password)
     bootstrap = False
     try:
         with get_db() as db:
+            # BEGIN IMMEDIATE takes SQLite's write lock right away, rather than the default
+            # deferred behaviour (no lock until the first write statement). Without this, two
+            # concurrent registrations on an empty database can both read is_empty=True --
+            # SELECT takes no lock -- before either has written anything, and both commit as
+            # admin. A second caller now blocks here (up to busy_timeout, 5000ms) until this
+            # transaction commits or rolls back, so the emptiness check and the insert that
+            # acts on it are atomic.
+            db.execute("BEGIN IMMEDIATE")
             is_empty = db.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0
 
             if is_empty:
@@ -95,7 +107,7 @@ def register(creds: Credentials, request: Request, response: Response):
             cur = db.execute(
                 "INSERT INTO users (username, password_hash, created_at, app_role) "
                 "VALUES (?, ?, ?, ?)",
-                (creds.username, hash_password(creds.password), now, app_role),
+                (creds.username, password_hash, now, app_role),
             )
             user_id = cur.lastrowid
     except sqlite3.IntegrityError:
@@ -106,8 +118,12 @@ def register(creds: Credentials, request: Request, response: Response):
     else:
         audit.record("register", user_id=user_id, username=creds.username, ip=ip)
         if config.REGISTRATION_MODE == "invite":
-            audit.record("invite_used", user_id=user_id, username=creds.username, ip=ip,
-                         detail=creds.inviteCode)
+            # Never the code itself -- server/db.py's migration comment and audit.py's
+            # docstring both say auth_events.detail must never carry a credential-shaped
+            # secret, and a still-valid, multi-use, unexpired invite code is exactly that.
+            # user_id/username already identify who registered; that is what this event is
+            # for. GET /api/admin/invites already exists to see which codes are active.
+            audit.record("invite_used", user_id=user_id, username=creds.username, ip=ip)
 
     token = create_session(user_id, ip=ip, user_agent=request.headers.get("user-agent"))
     _set_session_cookie(response, token)
