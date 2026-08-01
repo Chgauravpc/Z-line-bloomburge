@@ -175,7 +175,7 @@ def login(creds: Credentials, request: Request, response: Response,
     # Session rotation (A9): a re-login on the same device/browser must not leave a second
     # live token behind for the same account.
     existing = user_for_token(zlcg_session)
-    if existing is not None and existing["id"] == row["id"]:
+    if zlcg_session is not None and existing is not None and existing["id"] == row["id"]:
         delete_session(zlcg_session)
 
     token = create_session(row["id"], ip=ip, user_agent=request.headers.get("user-agent"))

@@ -46,7 +46,9 @@ export function ContactList({
         )}
         {!short && users && users.length === 0 && (
           <div className="px-3 py-2 text-[10.5px] text-muted-foreground">
-            {searching ? "No matching users." : "No conversations yet -- search above to start one."}
+            {searching
+              ? "No matching users."
+              : "No conversations yet -- search above to start one."}
           </div>
         )}
         {!short &&

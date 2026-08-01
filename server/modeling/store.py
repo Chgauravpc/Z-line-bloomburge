@@ -12,6 +12,11 @@ was never guessable (`secrets.token_urlsafe(16)`, 128 bits) -- what owner-bindin
 *shared* URL, a far more likely leak than a brute force. `owner` is required on both `put`
 and `get`, never defaulted: a defaulted `owner=None` that matched everything would be a hole
 that looks like a guard.
+
+`owner` may itself be `None` -- that is a real value (an anonymous caller, e.g. `chat()`'s
+optional dependency under a bare-router mount), not a way to opt out of the check. `put`
+still requires the keyword to be passed explicitly; `None` binds the entry to "nobody", and
+only a caller who is also `None` -- never an authenticated one -- can read it back.
 """
 
 import secrets
@@ -25,7 +30,7 @@ class TTLStore:
     def __init__(self, ttl: float, max_entries: int):
         self.ttl = ttl
         self.max_entries = max_entries
-        self._data: dict[str, tuple[float, int, object]] = {}
+        self._data: dict[str, tuple[float, int | None, object]] = {}
         self._lock = threading.Lock()
 
     def _reap(self, now: float) -> None:
@@ -36,7 +41,7 @@ class TTLStore:
             oldest = min(self._data, key=lambda k: self._data[k][0])
             self._data.pop(oldest, None)
 
-    def put(self, value, *, owner: int) -> str:
+    def put(self, value, *, owner: int | None) -> str:
         token = secrets.token_urlsafe(16)
         now = time.time()
         with self._lock:
@@ -44,7 +49,7 @@ class TTLStore:
             self._reap(now)
         return token
 
-    def get(self, token: str, *, owner: int):
+    def get(self, token: str, *, owner: int | None):
         """None when the token is missing, expired, OR owned by someone else. A token owned
         by another user must be indistinguishable from an expired one -- a caller that could
         tell the difference would have an oracle for which tokens exist."""
