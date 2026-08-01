@@ -4,22 +4,26 @@ Scope: the nine Reliability & Operations findings in
 [`../INDUSTRY-READINESS.md`](../INDUSTRY-READINESS.md) ("Reliability and operations" section,
 O1–O9). That document is frozen at `619b5f2` (2026-07-29).
 
-**This is the second revision, and the correction is the point.** The first pass was written
-against `main` @ `143c7c6` and treated seven of the nine findings as open. Before that pass
-could be reviewed, three more plans landed on `main` (`docs/plans/AUTH-HARDENING-PLAN.md`,
-implemented in real code by PR #86; `docs/plans/DEPLOYABILITY.md` and
-`docs/plans/DEPLOYMENT-READINESS-SHEET.md`, both design documents with "nothing implemented" /
-"Status: Not started" stated explicitly in their own text) and `main` moved to `c3d6f7d` — 19
-commits past what the first pass checked. Re-verifying against that HEAD rather than trusting
-either the frozen audit or the first pass of this plan: **five of the nine findings are already
-resolved in real, running code**, and two more already have a better, more detailed plan sitting
-on `main` than this document's first draft wrote. Re-planning any of those seven here would be
-exactly the "stale gap analysis" mistake `CLAUDE.md` warns against — sending someone to build a
-thing that exists, or a worse version of a plan that already exists.
+**This is the third revision.** The first pass was written against `main` @ `143c7c6` and
+treated seven of the nine findings as open. Before it could be reviewed, three more plans landed
+on `main` (`docs/plans/AUTH-HARDENING-PLAN.md`, implemented in real code by PR #86;
+`docs/plans/DEPLOYABILITY.md` and `docs/plans/DEPLOYMENT-READINESS-SHEET.md`, both design
+documents with "nothing implemented" / "Status: Not started" stated explicitly in their own
+text) and `main` moved to `c3d6f7d` — 19 commits past what the first pass checked. The second
+revision re-verified against that HEAD and found **five of the nine findings already resolved in
+real, running code**, but for the remaining two open findings that already had a design
+elsewhere (O3, O4) it only pointed at those other documents instead of writing the plan out —
+which meant this document wasn't actually a single, self-contained O1–O9 plan. This revision
+fixes that: **O3 and O4 are now designed in full below**, synthesized from
+`docs/plans/DEPLOYABILITY.md` and `docs/plans/DEPLOYMENT-READINESS-SHEET.md` (credited
+throughout, and re-verified against the code rather than copied) rather than left as a pointer.
 
-**What this document actually delivers now: O1 and O9.** Those are the two findings that are
-neither shipped in code nor already designed elsewhere in comparable depth. Everything else below
-is either evidence that a finding is closed, or a pointer to where it's already planned.
+**So: this single document now covers all nine.** Five are closed in code, with the evidence
+below. Four — O1, O3, O4, O9 — are still open, and all four get a full design in this document:
+file-level steps, code sketches, tests, effort, and a definition of done. Nothing here
+contradicts `DEPLOYABILITY.md`/`DEPLOYMENT-READINESS-SHEET.md`'s own O3/O4 rows — where this
+document's O3/O4 sections differ from a straight copy of those rows, it's because re-reading the
+current code surfaced something to adjust, and that's called out inline.
 
 ## Already resolved in code — do not redo
 
@@ -39,16 +43,10 @@ elsewhere in the docs tree:** the per-user, restart-persistent LLM budget
 also shipped in this same run of work. See
 [`OPENROUTER-KEY-STRATEGY.md`](OPENROUTER-KEY-STRATEGY.md) for what that does and doesn't close.
 
-## Already planned, in more depth than this document would add — point here instead
-
-| # | Finding | Where it's actually planned |
-|---|---|---|
-| O3 | No observability | `docs/plans/DEPLOYMENT-READINESS-SHEET.md`'s `OBS1`–`OBS9` rows: structured JSON logging (`OBS1`), a request-ID middleware (`OBS2`), replacing the dead `window.__lovableEvents` frontend hook (`OBS3`), a metrics endpoint (`OBS4`), backend error tracking (`OBS5`), uptime alerting against `/api/healthz`/`/api/readyz` (`OBS6`), data-staleness alerting via the existing `X-As-Of` header pattern rather than the readiness probe (`OBS7`), and a log-retention/no-ciphertext-in-logs rule (`OBS8`). `docs/plans/DEPLOYABILITY.md` §4 and §5 cover the same ground in prose with the reasoning behind each. The liveness/readiness split this plan's first draft designed from scratch is `PLAT5`–`PLAT7` in the same sheet, with a sharper trap identified than the first draft caught: `spa.py`'s catch-all answers *every* unreserved path with the SPA shell at HTTP 200 (pinned by `test_spa.py:66-71`), so a probe misconfigured at `/healthz` instead of `/api/healthz` reports healthy with the API dead — the fix is probe *configuration*, not changing the SPA. |
-| O4 | No deployment automation | `docs/plans/DEPLOYABILITY.md` §2 (`B1`–`B7`) and §3, and the corresponding `IMG1`–`IMG5`, `PLAT1`–`PLAT4`, `CI2`, `REL1` rows in `DEPLOYMENT-READINESS-SHEET.md`: a two-stage Dockerfile pinned by digest, `--workers 1` enforcement plus pinning replicas to exactly one (the same O1-adjacent reasoning this plan's O1 section below depends on), a deploy workflow behind a GitHub Environment approval gate, and release tagging. Notably sharper than what this plan's first draft sketched: `main.py:336`'s pre-`yield` SEC CIK-map fetch raises `SECRateLimitError` uncaught on a 429, so a rate-limited cold start aborts boot entirely — and a container restart policy *manufactures* the exact throttle condition that causes it (`DEPLOYABILITY.md` §2 `B4`, `DEPLOYMENT-READINESS-SHEET.md` `PLAT10`). Fix that before wiring any auto-restart policy, not after. |
-
-Both of those documents state plainly that nothing in them is implemented yet, so O3 and O4 are
-genuinely still open — they're just not open *gaps in planning*. If you're picking up either one,
-start from those two documents, not from re-deriving the design here.
+Both `DEPLOYABILITY.md` and `DEPLOYMENT-READINESS-SHEET.md` state plainly that nothing in them
+is implemented yet, so O3 and O4 below are genuinely open findings, not open *gaps in planning* —
+the design work already happened once; this section carries it into a single O1–O9 document and
+re-verifies it against the code rather than re-deriving it from nothing.
 
 ---
 
@@ -163,6 +161,246 @@ revisited as an explicit decision, not silently.
 
 ---
 
+## O3 — Observability
+
+**Still open.** Re-verified directly against the code (not taken on the sheet's word): the only
+logging configuration is still `logging.basicConfig(level=logging.INFO)` (`server/main.py:23`) —
+no format string, no timestamps, no request IDs. `add_middleware` has zero occurrences anywhere
+in `server/`, so there is no access log and nothing to correlate a user's bug report with a log
+line. There is no `/api/healthz` or `/api/readyz` (`grep -rn "healthz\|readyz" server/` returns
+nothing). `zentinel-ai/src/lib/lovable-error-reporting.ts:23` still calls
+`window.__lovableEvents?.captureException?.()`, and nothing in the repo ever assigns
+`__lovableEvents`, so every optional-chain call is a silent no-op — every production React
+root-level crash (its one caller is the TanStack root error boundary, `__root.tsx:44`) is
+reported to nothing. This section synthesizes `DEPLOYMENT-READINESS-SHEET.md`'s `OBS1`–`OBS9`
+and `PLAT5`–`PLAT8` rows and `DEPLOYABILITY.md` §4 into one build order, re-checked against
+current line numbers.
+
+**Build order, because several items are prerequisites for the next rather than independent:**
+
+1. **Structured JSON logging (`OBS1`) — 1 d.** The named-logger hierarchy already exists and is
+   used consistently (`zlcg.main`, `zlcg.db`, `zlcg.sec`, `zlcg.stream`, `zlcg.stream.ws`,
+   `zlcg.messages`, `zlcg.llm.budget`, `zlcg.puc`, `zlcg.ferc.form1`, and more added since —
+   nothing consumes any of them today). Replace the one `basicConfig` call with
+   `logging.config.dictConfig`, a JSON formatter, and per-logger levels settable from the
+   environment via the `_env_str` helper `config.py` already has. This is the prerequisite for
+   everything below that reads a log line.
+2. **A request-ID middleware (`OBS2`) — 0.5 d.** This would be the app's *first* middleware. Give
+   every request a UUID, put it in a `contextvars.ContextVar` so the JSON formatter can attach it
+   to every log line inside that request, and echo it back as a response header. `D7`'s
+   request-body-size-limit finding needs its own middleware too (out of this document's scope —
+   it's a Data-protection finding) — introduce the middleware pattern once here rather than twice.
+3. **Liveness and readiness — `PLAT5`/`PLAT6`/`PLAT7` — 1.5 d combined.**
+   - `GET /api/healthz`: process up, event loop responsive, **touches no database and no
+     upstream**. Deliberately trivial — a liveness probe that fails when Yahoo is down converts a
+     data outage into a restart loop, which is a worse failure than the outage.
+   - `GET /api/readyz`: database reachable (a plain `SELECT 1` through `get_db()`), schema at the
+     expected `PRAGMA user_version`, SPA shell present. **Explicitly not data freshness** — a cold
+     1,513-ticker sweep measures ~216 s (`config.py:1637` region) and `RUNBOOK.md` §4 already says
+     a cold terminal looks broken for several minutes; gating readiness on quote coverage means
+     the container never becomes ready before an orchestrator kills it for taking too long to
+     start.
+   - **The trap that makes this worth stating explicitly, verified in the code:**
+     `server/spa.py`'s catch-all answers *every* unreserved path with the SPA shell at HTTP 200
+     (pinned by its own test), and `RESERVED` is matched on the first path segment only. Put both
+     new routes **under `/api/`** so the existing reservation covers them automatically — a probe
+     misconfigured against bare `/healthz` instead of `/api/healthz` would report the instance
+     healthy with the API completely broken, and that's a probe *configuration* mistake to guard
+     against in the deploy docs, not something `spa.py` should be changed to prevent.
+   - Startup probe window: set above the *measured* 216 s cold-sweep cost, not a guess — this is
+     the same rule (`CLAUDE.md` §3.4) this repo has already violated twice historically.
+4. **Metrics endpoint (`OBS4`) — 1 d.** `stream_client.stats()` is already the right shape to
+   extend. Add cache coverage, sweep duration, and expose `llm_budget`'s account/per-user
+   remaining counts (already computed, just not surfaced). Gate it — this is operational data,
+   not something to hand an anonymous caller. Given the admin router (`server/routers/admin.py`)
+   already exists behind `require_admin` for exactly this class of question, put it there rather
+   than inventing a second auth mechanism.
+5. **Replace the dead frontend error hook (`OBS3`) — 0.5 d**, and **provision real backend + frontend
+   error tracking (`OBS5`/`OBS9`) — 1 d combined.** Point `lovable-error-reporting.ts` at a real
+   sink instead of the no-op, and add the same for backend exceptions (currently logged to stderr
+   and lost). Choosing the error-tracking provider is a decision for whoever owns budget/vendor
+   approval, not this document — the design requirement is a release identifier wired through
+   once `O4`'s image tagging exists (§4.4 below), so a crash can be attributed to a build.
+6. **Uptime monitoring (`OBS6`) — 0.5 d.** Alert against `/api/healthz`/`/api/readyz` once they
+   exist. Nobody currently learns the service is down except a user reporting it.
+7. **Data-staleness alerting (`OBS7`) — 0.5 d.** Via the `X-As-Of` response header pattern
+   already present on `feed`, `news` and `universe` — **not** via the readiness probe, which item
+   3 above deliberately keeps narrow. `_loop` (`server/main.py`) swallows per-cycle exceptions, so
+   almost nothing today surfaces an upstream failure as a status; the app boots and serves an
+   empty grid forever with no signal that anything is wrong. This is the alerting half of O9's
+   yfinance-throttle measurement below — O9 measures the failure, this alerts on it in production.
+8. **Log retention and a no-secrets-in-logs rule (`OBS8`) — 0.5 d.** Ciphertext, usernames and
+   message metadata must never enter a log line — write it as a rule, not just a habit, given D2
+   and D4 exist specifically to protect that data. The OpenRouter key-strategy doc's own §0.5
+   already commits to this same discipline for its new usage-logging line; state it once here so
+   it's a repo-wide rule rather than a one-off promise in a sibling document.
+9. **Fix the graceful-shutdown gap (`PLAT8`) — 1 d**, found while re-reading `main.py`'s lifespan
+   for this section and confirmed still present: the RAG-corpus build task
+   (`asyncio.create_task(asyncio.to_thread(rag_index.build_docs))`) is created but its return
+   value is **discarded**, so it's never added to the `tasks` list the shutdown path cancels and
+   gathers — it escapes cancellation entirely and is subject to garbage collection mid-run.
+   Cancelling it wouldn't even help (`asyncio.to_thread` can't interrupt its worker thread), so
+   the honest fix is to track the task and await it with a timeout on shutdown rather than orphan
+   it. Separately, in-flight WebSockets are never closed on shutdown — the registries are only
+   discarded from — so a client learns about a deploy when its TCP connection drops, up to
+   `HEARTBEAT_TIMEOUT_SEC` (40 s) later. Send a close frame to every open socket during shutdown.
+
+**Files touched.** `server/main.py`, new `server/logging_config.py`, new
+`server/routers/health.py` (or added to an existing router), `server/routers/admin.py`,
+`zentinel-ai/src/lib/lovable-error-reporting.ts`, `requirements.txt` (whatever the chosen
+error-tracking SDK needs), `docs/RUNBOOK.md`.
+
+**Tests.** `/healthz` always 200 regardless of upstream state (mock a dead cache/DB and assert
+this explicitly — that's the property item 3 exists to guarantee). `/readyz` 503 before the
+database is reachable, 200 after. A deliberately raised exception inside a request produces one
+JSON log line carrying the request ID. A deliberate frontend crash (Playwright, triggering a
+thrown error in a component) reaches the new error sink instead of vanishing.
+
+**Effort.** ~6.5 days total across the nine items above, matching the sum of the individual
+`DEPLOYMENT-READINESS-SHEET.md` row estimates (`OBS1`–`OBS9` + `PLAT5`–`PLAT8`).
+
+**Definition of done.** Every log line is one JSON object carrying a request ID; `/api/healthz`
+and `/api/readyz` answer different questions and a load balancer's liveness/readiness probes can
+point at them respectively without hitting the SPA catch-all; a metrics endpoint exists behind
+admin auth; a deliberately thrown frontend error and a deliberately raised backend exception both
+reach a real sink; an uptime check pages someone on an induced outage; stale data alerts without
+failing a readiness probe; no log line anywhere contains ciphertext, a password, or an API key;
+and shutdown drains in-flight sockets and the RAG build task cleanly rather than orphaning either.
+
+---
+
+## O4 — Deployment automation
+
+**Still open.** Confirmed absent from the entire tree by glob: `Dockerfile`, `.dockerignore`,
+`docker-compose*`, `Procfile`, and every other IaC/deploy-config filename `DEPLOYABILITY.md`
+checked for. The documented procedure is still prose (`RUNBOOK.md` §9): a manual `git pull`,
+`pip install`, `npm ci && npm run build`, source `.env`, run uvicorn by hand, with no rollback
+step. This section synthesizes `DEPLOYABILITY.md` §2 (`B1`–`B7`) and §3, and
+`DEPLOYMENT-READINESS-SHEET.md`'s `IMG*`, `PLAT1`–`PLAT4`, `CI2`, `REL1`, `DB15` rows, re-checked
+against the current code — three of those checks turned up something worth flagging before
+anyone starts building.
+
+**Re-verified, and worth knowing before starting:** `DEPLOYABILITY.md` was written 2026-07-31,
+before PR #86's env-config sweep. Re-checking its `B1` item (`config.py` reads no environment at
+all) against current `server/config.py`: **that's no longer true in general**, though it's still
+true for two of the specific settings `B1` names.
+
+| `B1` named | Current state |
+| --- | --- |
+| `SESSION_COOKIE_SECURE` | **Done.** `_env_bool("ZLCG_SESSION_COOKIE_SECURE", False)` — `B1`'s sharpest example (a test pinning the default while `RUNBOOK.md` told an operator to edit the constant) is resolved. |
+| `SEC_USER_AGENT` | **Still a literal.** `config.py` — `SEC_USER_AGENT = "ZLCG Terminal zlinecapital@gmail.com"`. SEC mandates a real monitored contact and 403s without one (`sec_client.py`); still needs to move to `_env_str`. |
+| `ZLCG_ENV`, `ZLCG_DATA_DIR`, `SPA_CLIENT_DIR` | **Still absent/literal.** No `ZLCG_ENV` or `ZLCG_DATA_DIR` anywhere; `SPA_CLIENT_DIR = "zentinel-ai/dist/client"` is still a bare literal. |
+
+So `B1` is **partially done** — the LLM block and `SESSION_COOKIE_SECURE` moved as part of the
+auth-hardening sweep, but the deployment-specific settings (`ZLCG_ENV`, `ZLCG_DATA_DIR`,
+`SPA_CLIENT_DIR`, `SEC_USER_AGENT`, the nine feature-flag booleans) did not, because that sweep
+was scoped to auth and LLM budgeting, not deployability. Anyone picking this item up should
+finish `B1` rather than assume it's done because part of it is.
+
+**Build order:**
+
+1. **Finish `B1` — the remaining env-driven config — 1 d.** `ZLCG_ENV` (`development` default,
+   selects production behaviour: turns off `/docs`/`/redoc`/`/openapi.json`, which is finding
+   `A11`), `ZLCG_DATA_DIR` (§2 below), `SEC_USER_AGENT`, `SPA_CLIENT_DIR`, and the nine feature
+   flags (`STREAM_ENABLED`, `SEC_ENABLED`, `FERC_ENABLED`, `EIA_ENABLED`, `PUC_ENABLED`,
+   `LLM_ENABLED`, `EMBEDDINGS_ENABLED`, `ANALYSIS_ENABLED`, `MODELING_ENABLED`) so a staging
+   environment can turn off the LLM and not spend money on every smoke test. Use the same
+   `_env_bool`/`_env_str` helpers already established — don't invent a second convention.
+2. **`B2` — database paths — 1 d.** All five SQLite paths are still
+   `Path(__file__).resolve().parent.parent / "*.db"` — hardcoded into the source tree. A
+   read-only or ephemeral container filesystem breaks all five. Fix the live inconsistency found
+   while reading this: `init_db(db_path=...)` accepts an override but `get_db()` ignores it and
+   always opens the module constant `DB_PATH` (confirmed still true — `server/db.py`). Note this
+   genuinely depends on the Supabase migration tracked in `DATA-PROTECTION-SUPABASE.md` for
+   `zlcg.db` specifically — that's the one file too important to leave on an ephemeral disk; the
+   other four (`ferc.db`, `eia.db`, `puc.db`, `rag.db`) are rebuildable and just need
+   `ZLCG_DATA_DIR` pointed at a persistent volume.
+3. **`B3` — host, port, proxy headers — 0.5 d.** No `uvicorn.run()` call exists anywhere (correct
+   — the invocation should stay a CLI flag), but every *documented* invocation binds `127.0.0.1`.
+   A container needs `--host 0.0.0.0 --port $PORT`. `RUNBOOK.md` documents
+   `--forwarded-allow-ips='127.0.0.1'`, which assumes the proxy shares the host — behind a cloud
+   load balancer that has to become the balancer's actual address or `'*'` with the balancer
+   locking ingress, and the choice has a real security consequence (`X-Forwarded-For` becomes
+   attacker-controlled unless ingress is provably balancer-only) that must be written down, not
+   just flipped.
+4. **`B4` — fix the boot-abort-on-429 bug before any auto-restart policy — 0.5 d.** Re-confirmed
+   still present: `sec_client.load_cik_map()` is awaited synchronously before `yield`
+   (`server/main.py`, the `if config.SEC_ENABLED:` block), and while the code clearly intends to
+   degrade gracefully on a bad response (`load_cik_map` returns `0` and logs a warning, and the
+   lifespan takes an `else` branch), `_get` **raises** `SECRateLimitError` on an HTTP 429, which
+   `load_cik_map` does not catch and which the lifespan call is not wrapped to catch either. So a
+   429 propagates out of `lifespan` and **aborts startup entirely** — one status code defeats an
+   otherwise-correct degradation path. Under a container restart policy this is actively
+   dangerous: startup aborts → the container exits → the platform restarts it → it fetches SEC
+   again → the rate limit gets deeper. **The restart policy manufactures the exact condition that
+   causes the failure.** Fix: wrap the call the same way the FERC/EIA/PUC/RAG inits already are
+   (`try`/`except Exception: log.exception(...)`), or move the first fetch into the SEC refresh
+   loop's own first iteration so a cold CIK map degrades the SEC overlay instead of blocking boot.
+5. **`B6`/`IMG1`–`IMG5` — the container image — 2 d.** Two-stage `Dockerfile`: `node:22` (pinned
+   by digest) builds `zentinel-ai` to `dist/client`; `python:3.13-slim` (pinned by digest) runs
+   it. Five specifics `DEPLOYABILITY.md` already caught that are easy to rediscover the hard way:
+   `static/vendor/` is mounted **unguarded** by `main.py` (unlike the SPA mount, which checks and
+   degrades) so a missing directory raises at import and the app never starts — it must ship in
+   the image; `docs/` must ship too or the copilot's retrieval corpus is empty; `.dockerignore`
+   must exclude `.venv`, `node_modules`, `*.db`, `.env`, `dist` and `.git` — a stray `.env` or a
+   copied `zlcg.db` (53 KB, easy to miss in a layer diff) baked into an image is a credential leak
+   into every registry that image reaches; two frontend lockfiles coexist
+   (`zentinel-ai/bun.lock` and `package-lock.json`) while CI and `run-dev.sh` both require npm —
+   delete `bun.lock` or the image build is one careless `bun install` away from a different
+   dependency tree; and `CMD` binds `--host 0.0.0.0 --port $PORT --workers 1 --proxy-headers` with
+   the `--forwarded-allow-ips` value item 3 decided — `--workers 1` is not a placeholder (O1).
+6. **`PLAT1`–`PLAT4` — platform decisions, mostly non-engineering — 1.5 d combined.** Choose a
+   platform with the ability to pin to **exactly one replica** as a hard requirement (most
+   platforms default to an autoscaler or a two-instance minimum for zero-downtime rollouts, and
+   either one reproduces O1's download-token and cache-disagreement failures — see `PLAT2`'s note
+   under O1 above). Attach a persistent volume for `ZLCG_DATA_DIR`. Terminate TLS in front of the
+   app and add HSTS — `SESSION_COOKIE_SECURE` is meaningless without it, now that it's a flag
+   someone can actually set (item 1). **Do not expose a `WORKERS` environment variable** — an env
+   var that must never be changed is an invitation.
+7. **`CI2` — a deploy workflow with an approval gate — 1 d.** A GitHub Environment with a
+   required reviewer (there are zero environment keys in `.github/` today), triggered on a tag or
+   manual dispatch, building and pushing the image, then deploying. Rollback = redeploy the
+   previous tag.
+8. **`REL1` — image tag as version — 0.5 d.** No version exists anywhere today (`package.json`'s
+   `name` is still the scaffold default; no `__version__`; no `pyproject.toml`). Tag every image
+   with the commit SHA, bake `GIT_SHA`/`APP_VERSION` in as build args, and surface them from
+   `/api/healthz` (O3, item 3) — "what is running?" becomes one HTTP request instead of a guess.
+   **Migrations do not roll back** (`CLAUDE.md` §3.6, append-only) — the deployment consequence is
+   that every migration must stay backward-compatible with the *previous* release, because rolling
+   code back onto a newer schema has to keep working. Expand-then-contract across two releases,
+   never a rename in one.
+
+**Files touched.** `server/config.py`, `server/db.py`, `server/main.py`, `server/sec_client.py`
+(or wherever `load_cik_map`'s call site lives), new `Dockerfile`, `.dockerignore`,
+`docker-compose.yml` (for local/staging parity — Redis deliberately left out of it per O1's own
+note above, since O4 doesn't need it), `.github/workflows/deploy.yml`, `docs/RUNBOOK.md` §9.
+
+**Tests.** A CI job that runs `docker build .` on every PR touching `Dockerfile`,
+`requirements.txt`, or `zentinel-ai/package*.json` — the same reasoning `CLAUDE.md` §2 already
+applies to the frontend build ("a frontend that does not build is a deployment that does not
+work"). `B4`'s fix gets a unit test: simulate `load_cik_map` raising `SECRateLimitError` and
+assert the lifespan logs and continues rather than propagating. The rest is verified by the
+container actually running end-to-end, not by pytest: `docker build` from a clean checkout with
+no `.venv`/`node_modules`/`dist`; the container starting with no `.env` present, taking every
+setting from the environment; killing SEC egress and confirming the container still reaches
+`/api/readyz`; scaling to two replicas in a scratch environment and observing the intermittent
+404 O1 predicts, then pinning back to one.
+
+**Effort.** ~8 days total (item 1: 1 d, item 2: 1 d, item 3: 0.5 d, item 4: 0.5 d, item 5: 2 d,
+item 6: 1.5 d, item 7: 1 d, item 8: 0.5 d), consistent with `DEPLOYABILITY.md`'s own "about a week
+of application changes plus half a week of image and pipeline" estimate for its Tier 1.
+
+**Definition of done.** `docker build .` succeeds from a clean checkout; the container starts
+with no `.env` and takes every setting from the environment; `GET /api/readyz` returns 200 while
+`GET /api/universe` is still empty (the specific behaviour O3's readiness design exists to
+produce); killing SEC egress and restarting still reaches ready (`B4`'s regression test); a
+tagged deploy can be rolled back by redeploying the previous tag without a human editing anything
+on the host by hand; and replicas are confirmed pinned to exactly one, with the two-replica
+failure mode demonstrated once in a scratch environment so the constraint is a measured fact in
+this repo rather than inherited prose.
+
+---
+
 ## O9 — Load and soak testing
 
 **Still open.** `DEPLOYMENT-READINESS-SHEET.md`'s `QA4` row covers the same finding in one line
@@ -248,18 +486,24 @@ original audit's prose alone.
 
 ## Summary
 
-| # | Item | State | Where |
-|---|---|---|---|
-| O1 | Redis-backed shared state (cache, modeling stores, WS pub/sub) | **Open — designed above** | This document |
-| O9 | Load/soak harness, re-measure the throttle feedback loop, conditional backoff fix | **Open — designed above** | This document |
-| O3 | Observability | Open, planned in more depth elsewhere | `DEPLOYABILITY.md` §4–5, `DEPLOYMENT-READINESS-SHEET.md` `OBS1`–`OBS9`, `PLAT5`–`PLAT7` |
-| O4 | Deployment automation | Open, planned in more depth elsewhere | `DEPLOYABILITY.md` §2–3, `DEPLOYMENT-READINESS-SHEET.md` `IMG1`–`IMG5`, `PLAT1`–`PLAT4`, `CI2`, `REL1` |
-| O2 | `/ws/quotes` auth + cap | **Done** | `server/routers/stream.py` |
-| O5 | `zlcg.db` migrations | **Done** | `server/db.py` |
-| O6 | WAL + busy timeout | **Done** | `server/db.py` |
-| O7 | CI security scanning | **Done** | `.github/workflows/tests.yml` |
-| O8 | Router-auth test matrix | **Done** | `tests/test_auth_authorization.py` |
+All nine, in one place, with a full inline design for every item still open:
 
-Total new engineering effort this document actually asks for: **~2.5 weeks** (O1 ~1.5 w, O9 ~1 w),
-down from the ~4 weeks the first draft estimated across all nine items — the difference is real
-work that turned out to already exist, not scope quietly dropped.
+| # | Item | State | Effort if open |
+|---|---|---|---|
+| O1 | Redis-backed shared state (cache, modeling stores, WS pub/sub) | **Open — designed above** | ~1.5 w |
+| O2 | `/ws/quotes` auth + cap | **Done** — `server/routers/stream.py` | — |
+| O3 | Observability (logging, healthz/readyz, metrics, error tracking, staleness alerts, shutdown) | **Open — designed above** | ~6.5 d |
+| O4 | Deployment automation (env config, container image, deploy pipeline, versioning) | **Open — designed above** | ~8 d |
+| O5 | `zlcg.db` migrations | **Done** — `server/db.py` | — |
+| O6 | WAL + busy timeout | **Done** — `server/db.py` | — |
+| O7 | CI security scanning | **Done** — `.github/workflows/tests.yml` | — |
+| O8 | Router-auth test matrix | **Done** — `tests/test_auth_authorization.py` | — |
+| O9 | Load/soak harness, re-measure the throttle feedback loop, conditional backoff fix | **Open — designed above** | ~1 w |
+
+Total new engineering effort this document asks for: **~5.5 weeks** across O1/O3/O4/O9 (1.5 w +
+1.3 w + 1.6 w + 1 w), down from the ~4 weeks the first draft's rougher estimate implied across
+all nine before O3/O4 had a full design and before the "already done" five were subtracted out —
+the earlier number wasn't wrong so much as measuring a different, less complete plan. This is not
+a small project: O4 (deployment) and O1 (scaling) are the two largest single items, and O4 has a
+hard sequencing dependency on the Supabase migration tracked in `DATA-PROTECTION-SUPABASE.md` for
+moving `zlcg.db` off an ephemeral disk before treating any container filesystem as disposable.
