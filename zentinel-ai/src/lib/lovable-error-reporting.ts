@@ -24,7 +24,11 @@ declare global {
 // is a real sink: it logs the crash through the backend's structured JSON logger. Both are
 // fired -- __lovableEvents stays in case a Lovable-hosted deployment of this app does assign
 // it, and the backend POST is the sink that's actually wired up today.
-function postToBackend(error: unknown, context: Record<string, unknown>, options: LovableErrorOptions) {
+function postToBackend(
+  error: unknown,
+  context: Record<string, unknown>,
+  options: LovableErrorOptions,
+) {
   const message = error instanceof Error ? error.message : String(error);
   const stack = error instanceof Error ? error.stack : undefined;
   const body = JSON.stringify({
