@@ -22,3 +22,11 @@ httpx2==2.9.1
 # being a thing only CI can do. Passing no --cov flag costs nothing, so the pytest matrix is
 # unaffected.
 pytest-cov==7.1.0
+
+# O9. tests/load/locustfile.py -- a manually-invoked load/soak harness, never imported by
+# server/ or run as part of `pytest -q`. locust has no built-in plain-WebSocket user (its
+# locust.contrib.socketio is the Socket.IO protocol, not raw WebSocket -- /ws/quotes speaks
+# neither), so the harness opens /ws/quotes with websocket-client directly and fires
+# locust's own request events by hand; see tests/load/locustfile.py's QuoteStreamUser.
+locust==2.46.3
+websocket-client==1.9.0
