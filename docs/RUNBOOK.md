@@ -602,6 +602,24 @@ waiting up to `HEARTBEAT_TIMEOUT_SEC` (40 s) for the TCP connection to notice.
 load-bearing; see `docs/plans/RELIABILITY-OPS-PLAN.md` §O1 for the design (a `KVBackend` seam
 behind `cache.py`/`modeling/store.py`, Redis pub/sub fan-out for the two WebSocket registries).
 
+**O4/B1 finished 2026-08-01: the remaining deployment settings are env-driven.** `ZLCG_ENV`
+(`development` default), `ZLCG_DATA_DIR` (below), `ZLCG_SEC_USER_AGENT`, `ZLCG_SPA_CLIENT_DIR`,
+and all nine feature flags (`ZLCG_STREAM_ENABLED`, `ZLCG_SEC_ENABLED`, `ZLCG_FERC_ENABLED`,
+`ZLCG_EIA_ENABLED`, `ZLCG_PUC_ENABLED`, `ZLCG_LLM_ENABLED`, `ZLCG_EMBEDDINGS_ENABLED`,
+`ZLCG_ANALYSIS_ENABLED`, `ZLCG_MODELING_ENABLED`) can now be set without a code change — a
+staging environment can turn LLM off, for instance, and not spend money on every smoke test.
+`SESSION_COOKIE_SECURE` moved earlier, as part of the auth-hardening sweep; this closes the
+rest of the same finding.
+
+**O4/B2 finished 2026-08-01: `ZLCG_DATA_DIR` relocates all five SQLite files off the source
+tree**, and the live inconsistency this uncovered is fixed: `db.get_db()` used to be the one
+store connection helper that ignored an explicit `db_path` override (every other store's
+`get_*_db()` already took one). Unset (the default), every store resolves its path exactly as
+before — this changes nothing until an operator sets it. `zlcg.db` specifically still depends
+on the Supabase migration (`docs/plans/DATA-PROTECTION-SUPABASE.md`) before treating a
+container's filesystem as disposable for it — the other four (`ferc.db`, `eia.db`, `puc.db`,
+`rag.db`) are rebuildable caches and only need `ZLCG_DATA_DIR` pointed at a persistent volume.
+
 **On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
 contract and no stability guarantee, and reintroduces PDF storage (15–30 GB/year), OCR,
@@ -640,6 +658,34 @@ Then a TLS-terminating reverse proxy in front on 443, forwarding **everything** 
 `127.0.0.1:8000` — one origin, no path carve-outs. It must pass the `Upgrade`/`Connection`
 headers through, or `/ws/quotes` fails and the grid stops ticking while the rest of the app
 looks fine.
+
+### O4/B6: the container image, if self-hosting on a container platform instead
+
+`Dockerfile` (repo root) is a two-stage build — a `node:22-slim` stage builds
+`zentinel-ai/dist/client`, a `python:3.13-slim` stage runs uvicorn against it — both base
+images pinned by digest. It bakes in `ZLCG_ENV=production` and expects everything else
+(`OPENROUTER_API_KEY`, `FERC_API_KEY`, `EIA_API_KEY`, `ZLCG_DATA_DIR` pointed at a mounted
+volume, `ZLCG_SESSION_COOKIE_SECURE=true` behind TLS, ...) from the environment, per the table
+below. It ships `static/vendor/` and `docs/` (both required at import/runtime — see the
+Dockerfile's own comments for exactly why) and excludes everything `.dockerignore` lists,
+most importantly `.env` and any stray `*.db` — baking either into an image layer is a
+credential leak into every registry that image reaches.
+
+```bash
+docker build -t zlcg-terminal --build-arg GIT_SHA="$(git rev-parse --short HEAD)" .
+docker run -p 8000:8000 --env-file .env -e ZLCG_ENV=production zlcg-terminal
+```
+
+`docker-compose.yml` is the same image plus a named volume for `ZLCG_DATA_DIR` and a
+healthcheck against `/api/healthz` — local/staging parity, **not** a production recipe on its
+own (no TLS termination, no replica pinning — those stay platform decisions, see the table in
+`docs/plans/RELIABILITY-OPS-PLAN.md`'s O4 §6). Deliberately no Redis service in it: O1 is still
+open, and adding Redis here before anything reads it would be exactly the kind of speculative
+dependency this repo's conventions argue against.
+
+**`--workers 1` in the image's `CMD` is the same constraint as the bare recipe above** — see
+the next section — and is not something to raise from an env var (`DEPLOYMENT-READINESS-SHEET.md`'s
+`PLAT1`–`PLAT4`: an env var that must never be changed is an invitation).
 
 ### `--workers 1` is not a placeholder
 

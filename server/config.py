@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 # The only environment reads in this file. Everything else here is a constant, and that is
 # deliberate: a value that can differ between two deployments is a value that can differ
@@ -1942,6 +1943,14 @@ ZLCG_ENV = _env_str("ZLCG_ENV", "development")
 # the Supabase migration tracked in docs/plans/DATA-PROTECTION-SUPABASE.md; the other four are
 # rebuildable caches and only need a persistent volume, not a different backing store.
 ZLCG_DATA_DIR = _env_str("ZLCG_DATA_DIR", "")
+
+
+def data_dir(default: Path) -> Path:
+    """O4/B2. Where a store module's SQLite file should live: `ZLCG_DATA_DIR` if set, else
+    `default` (each store's own repo-root-relative path, so behaviour is byte-identical to
+    before this existed when the env var is unset). One function so all five stores resolve
+    it the same way rather than five copies that can drift."""
+    return Path(ZLCG_DATA_DIR) if ZLCG_DATA_DIR else default
 
 # --- Observability (O3) -----------------------------------------------------------------
 LOG_LEVEL = _env_str("ZLCG_LOG_LEVEL", "INFO")

@@ -281,6 +281,60 @@ jobs:
         run: npm audit --audit-level=high
         continue-on-error: true
 
+  # O4/B6. "A frontend that does not build is a deployment that does not work" (§2 above)
+  # applies just as much to the container image: `server/spa.py` and `main.py`'s unguarded
+  # static/vendor/ mount both raise at import if their directory is missing from whatever
+  # actually gets shipped, and `docker build .` is the one check that proves the Dockerfile
+  # still produces a working image rather than trusting it stayed in sync with the app by hand.
+  # Path-filtered so an unrelated PR doesn't pay a multi-minute image build for nothing.
+  docker-build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether anything image-relevant changed
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            base="${{ github.event.before }}"
+          else
+            base="${{ github.event.pull_request.base.sha }}"
+          fi
+          if git diff --name-only "$base" HEAD -- Dockerfile .dockerignore requirements.txt \
+              zentinel-ai/package.json zentinel-ai/package-lock.json | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the image
+        if: steps.filter.outputs.changed == 'true'
+        run: docker build --build-arg GIT_SHA="${{ github.sha }}" -t zlcg-terminal:ci .
+
+      # Proves the two things CLAUDE.md's own conventions would otherwise only find in
+      # production: the unguarded static/vendor/ mount and the SPA shell both have to exist
+      # in the built image, or the container starts broken in a way `docker build` alone
+      # (which only proves the LAYERS built, not that the app boots) would miss.
+      - name: Smoke-test the built image actually starts and serves /api/healthz
+        if: steps.filter.outputs.changed == 'true'
+        run: |
+          docker run -d --name zlcg-smoke -p 18000:8000 \
+            -e ZLCG_SEC_ENABLED=false -e ZLCG_FERC_ENABLED=false -e ZLCG_EIA_ENABLED=false \
+            -e ZLCG_PUC_ENABLED=false -e ZLCG_EMBEDDINGS_ENABLED=false \
+            zlcg-terminal:ci
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18000/api/healthz && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:18000/api/healthz
+          docker logs zlcg-smoke
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f zlcg-smoke 2>/dev/null || true
+
   # Coverage measurement (S6). MEASUREMENT, not a gate -- there is deliberately no --cov-fail-under.
   #
   # Measured baseline on main before this job existed: 74% of 7,810 statements, 2,043 uncovered.

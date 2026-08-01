@@ -16,9 +16,11 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from server import config
+
 log = logging.getLogger("zlcg.db")
 
-DB_PATH = Path(__file__).resolve().parent.parent / "zlcg.db"
+DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "zlcg.db"
 
 # Migration 1 is the schema as it stood before there was a ladder, kept verbatim and still
 # written with IF NOT EXISTS. That is what lets an EXISTING database adopt the ladder: every
@@ -225,8 +227,12 @@ def init_db(db_path: Path | str | None = None) -> int:
 
 
 @contextlib.contextmanager
-def get_db():
-    conn = sqlite3.connect(DB_PATH)
+def get_db(db_path: Path | str | None = None):
+    """O4/B2. `db_path` mirrors `init_db`'s own override param and the analogous
+    `get_ferc_db`/`get_eia_db`/`get_puc_db`/`get_rag_db` -- this function used to be the one
+    outlier that always opened the module constant `DB_PATH` regardless of any override, which
+    every caller here still gets by omitting the argument."""
+    conn = sqlite3.connect(Path(db_path) if db_path else DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     # Per-connection, so it must be set here rather than only in init_db: without it, a

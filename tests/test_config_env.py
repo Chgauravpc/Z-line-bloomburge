@@ -35,6 +35,69 @@ def test_defaults_match_todays_hardcoded_values():
     assert config.TRUST_PROXY_IP is False
 
 
+# --- O4/B1: the remaining deployment settings -------------------------------------------
+
+def test_o4_deployment_defaults_match_todays_hardcoded_values():
+    assert config.ZLCG_ENV == "development"
+    assert config.ZLCG_DATA_DIR == ""
+    assert config.SEC_USER_AGENT == "ZLCG Terminal zlinecapital@gmail.com"
+    assert config.SPA_CLIENT_DIR == "zentinel-ai/dist/client"
+    assert config.LOG_LEVEL == "INFO"
+    assert config.STATE_BACKEND == "memory"
+    assert config.REDIS_URL == ""
+    assert config.GIT_SHA == "dev"
+    for flag in ("STREAM_ENABLED", "SEC_ENABLED", "FERC_ENABLED", "EIA_ENABLED", "PUC_ENABLED",
+                 "LLM_ENABLED", "EMBEDDINGS_ENABLED", "ANALYSIS_ENABLED", "MODELING_ENABLED"):
+        assert getattr(config, flag) is True, flag
+
+
+@pytest.mark.parametrize("env_name,attr,value,expected", [
+    ("ZLCG_ENV", "ZLCG_ENV", "production", "production"),
+    ("ZLCG_DATA_DIR", "ZLCG_DATA_DIR", "/var/lib/zlcg", "/var/lib/zlcg"),
+    ("ZLCG_SEC_USER_AGENT", "SEC_USER_AGENT", "Someone Else someone@example.com",
+     "Someone Else someone@example.com"),
+    ("ZLCG_SPA_CLIENT_DIR", "SPA_CLIENT_DIR", "dist/client", "dist/client"),
+    ("ZLCG_LOG_LEVEL", "LOG_LEVEL", "DEBUG", "DEBUG"),
+    ("ZLCG_STATE_BACKEND", "STATE_BACKEND", "redis", "redis"),
+    ("ZLCG_REDIS_URL", "REDIS_URL", "redis://localhost:6379/0", "redis://localhost:6379/0"),
+    ("ZLCG_GIT_SHA", "GIT_SHA", "abc1234", "abc1234"),
+])
+def test_o4_env_var_takes_effect(monkeypatch, env_name, attr, value, expected):
+    monkeypatch.setenv(env_name, value)
+    importlib.reload(config)
+    assert getattr(config, attr) == expected
+
+
+@pytest.mark.parametrize("env_name,attr", [
+    ("ZLCG_STREAM_ENABLED", "STREAM_ENABLED"),
+    ("ZLCG_SEC_ENABLED", "SEC_ENABLED"),
+    ("ZLCG_FERC_ENABLED", "FERC_ENABLED"),
+    ("ZLCG_EIA_ENABLED", "EIA_ENABLED"),
+    ("ZLCG_PUC_ENABLED", "PUC_ENABLED"),
+    ("ZLCG_LLM_ENABLED", "LLM_ENABLED"),
+    ("ZLCG_EMBEDDINGS_ENABLED", "EMBEDDINGS_ENABLED"),
+    ("ZLCG_ANALYSIS_ENABLED", "ANALYSIS_ENABLED"),
+    ("ZLCG_MODELING_ENABLED", "MODELING_ENABLED"),
+])
+def test_o4_feature_flag_can_be_turned_off(monkeypatch, env_name, attr):
+    monkeypatch.setenv(env_name, "false")
+    importlib.reload(config)
+    assert getattr(config, attr) is False
+
+
+def test_data_dir_defaults_to_the_given_path_when_unset():
+    from pathlib import Path
+    default = Path("/repo/server").parent
+    assert config.data_dir(default) == default
+
+
+def test_data_dir_prefers_zlcg_data_dir_when_set(monkeypatch):
+    from pathlib import Path
+    monkeypatch.setenv("ZLCG_DATA_DIR", "/var/lib/zlcg")
+    importlib.reload(config)
+    assert config.data_dir(Path("/repo")) == Path("/var/lib/zlcg")
+
+
 def test_llm_model_env_var_takes_effect(monkeypatch):
     monkeypatch.setenv("ZLCG_LLM_MODEL", "some/other-model")
     importlib.reload(config)

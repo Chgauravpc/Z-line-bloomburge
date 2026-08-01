@@ -3,9 +3,11 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from server import config
+
 log = logging.getLogger("zlcg.rag.store")
 
-RAG_DB_PATH = Path(__file__).resolve().parent.parent / "rag.db"
+RAG_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "rag.db"
 
 
 MIGRATIONS = [

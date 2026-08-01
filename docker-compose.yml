@@ -1,0 +1,40 @@
+# O4/B6. Local/staging parity with the Dockerfile image -- NOT a production deployment
+# recipe (there's no TLS termination, no reverse proxy, no replica pinning here; those are
+# platform decisions, docs/RUNBOOK.md §9 and docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6).
+#
+# Deliberately no Redis service: O1 (Redis-backed shared state) is still open, and this file
+# has no reason to add a dependency the running code doesn't use yet -- see the plan's own
+# note that O1 is a sequencing dependency for adding Redis to whatever this file becomes, not
+# something to speculatively wire in now.
+services:
+  zlcg:
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    ports:
+      - "8000:8000"
+    environment:
+      ZLCG_ENV: production
+      ZLCG_DATA_DIR: /data
+      # Everything else (OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY, SEC_USER_AGENT, ...)
+      # comes from the shell's own environment / a real .env this file does not commit --
+      # nothing loads .env for you (server/config.py's own module docstring), so an operator
+      # sources it before `docker compose up`, same as the bare-uvicorn recipe in RUNBOOK.md §9.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      FERC_API_KEY: ${FERC_API_KEY:-}
+      EIA_API_KEY: ${EIA_API_KEY:-}
+    volumes:
+      # The five SQLite files (zlcg.db is the one that isn't disposable -- see server/db.py's
+      # module docstring) live on a named volume rather than the container's own writable
+      # layer, so `docker compose down` (without `-v`) does not silently drop them.
+      - zlcg-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  zlcg-data:
