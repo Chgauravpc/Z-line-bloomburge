@@ -1,9 +1,10 @@
 import asyncio
 import logging
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from server import config, stream_client
+from server.auth import SESSION_COOKIE, get_current_user, user_for_token
 
 log = logging.getLogger("zlcg.stream.ws")
 
@@ -21,7 +22,7 @@ def _snapshot() -> dict[str, list]:
 
 
 @router.get("/api/stream/health")
-def stream_health():
+def stream_health(user=Depends(get_current_user)):
     return {**stream_client.stats(), "clients": len(CLIENTS)}
 
 
@@ -30,6 +31,19 @@ HEARTBEAT_TIMEOUT_SEC = 40.0
 
 @router.websocket("/ws/quotes")
 async def ws_quotes(websocket: WebSocket):
+    # O2. A WebSocket route can't use a router-level HTTP dependency (a raised HTTPException
+    # is not a clean way to refuse a handshake), so the cookie check is manual, copied from
+    # messages.ws_messages, and done before accept().
+    if user_for_token(websocket.cookies.get(SESSION_COOKIE)) is None:
+        await websocket.close(code=4401)
+        return
+
+    # The other half of O2: broadcast_loop fans out to every member of CLIENTS on every tick,
+    # so an uncapped set is an amplifier. Capped before accept() and before joining CLIENTS.
+    if len(CLIENTS) >= config.STREAM_MAX_CLIENTS:
+        await websocket.close(code=4429)
+        return
+
     await websocket.accept()
     CLIENTS.add(websocket)
     try:

@@ -94,9 +94,101 @@ CREATE TABLE user_profiles (
 );
 """
 
+# Append only. Migration N moves the schema from user_version N-1 to N.
+_AUTH_HARDENING = """
+-- Authorization, session forensics, an audit trail, registration control and counters.
+--
+-- Plain ALTER/CREATE, following _PROFILES rather than _BASELINE: _BASELINE uses
+-- IF NOT EXISTS because it had to absorb databases that already had the tables. None of
+-- what follows has ever existed anywhere, so if it is somehow already present something is
+-- wrong and erroring is the honest response.
+
+-- `app_role`, deliberately NOT `role`. `user_profiles.role` already exists and means a
+-- personalisation persona ("analyst", "trader") that selects prompt text -- it is not and
+-- must never become an authorization decision. Two columns named `role` in one database,
+-- one load-bearing for security and one not, is a confusion waiting to be exploited.
+-- Values: 'user' | 'admin'. Everyone existing becomes 'user' via the DEFAULT, which means
+-- no admin exists after this migration -- see server/admin_cli.py.
+ALTER TABLE users ADD COLUMN app_role TEXT NOT NULL DEFAULT 'user';
+
+-- Deactivation without deletion (A8's half that needs no email). Enforced in
+-- auth.user_for_token and auth router login(), so flipping this to 0 both refuses new
+-- logins and kills live sessions on their next request.
+ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;
+
+-- Session forensics (A9). Nullable: rows created before this migration have no IP or
+-- user-agent and inventing one would be worse than an honest NULL.
+ALTER TABLE sessions ADD COLUMN ip TEXT;
+ALTER TABLE sessions ADD COLUMN user_agent TEXT;
+ALTER TABLE sessions ADD COLUMN last_seen_at TEXT;
+
+-- Carry existing rows over: a session that has never been touched is treated as last seen
+-- when it was created, which is the only defensible reading and keeps the idle-timeout
+-- check from firing on every pre-migration session at once.
+UPDATE sessions SET last_seen_at = created_at WHERE last_seen_at IS NULL;
+
+-- delete_sessions_for_user and sweep_expired_sessions both scan on these.
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+-- The audit trail (A10). Append-only in practice; pruned by age, never updated.
+--
+-- `username` is stored alongside `user_id` on purpose: a failed login against a username
+-- that does not exist has no user_id, and that is exactly the event worth counting. It is
+-- also what survives if the user row is ever deleted.
+--
+-- What must NEVER be written here: passwords, password hashes, session tokens, invite
+-- codes, and message ciphertext. A message event records sender, recipient and message id
+-- and stops there -- the server cannot read the ciphertext and an audit log is not the
+-- place to start keeping a copy of it.
+CREATE TABLE auth_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    at         TEXT NOT NULL,
+    event      TEXT NOT NULL,
+    user_id    INTEGER REFERENCES users(id),
+    username   TEXT,
+    ip         TEXT,
+    user_agent TEXT,
+    detail     TEXT
+);
+CREATE INDEX idx_auth_events_at ON auth_events(at);
+CREATE INDEX idx_auth_events_user_at ON auth_events(user_id, at);
+CREATE INDEX idx_auth_events_username_at ON auth_events(username, at);
+
+-- Closed registration (A5). A code is a row: it can expire, it can be multi-use, and it
+-- carries a note so the person who minted it remembers who it was for.
+CREATE TABLE invite_codes (
+    code       TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id),
+    expires_at TEXT,
+    max_uses   INTEGER NOT NULL DEFAULT 1,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    note       TEXT
+);
+
+-- One table for two jobs: rate-limit windows (A6) and the per-user daily LLM budget (A2).
+-- Both are "count events against a key inside a window", so they get one implementation
+-- (server/ratelimit.py) rather than two that can drift.
+--
+-- SQLite rather than a process dict, for the reason cache.py's TTLCache warns about: the
+-- key set here is user- and IP-derived, so an in-process dict is unbounded by construction.
+-- It is also why a restart must not clear a lockout. Bounded by ratelimit.prune(), which
+-- the housekeeping loop calls -- a table that only grows is the same bug one layer down.
+CREATE TABLE usage_counters (
+    bucket        TEXT PRIMARY KEY,
+    window_start  TEXT NOT NULL,
+    count         INTEGER NOT NULL,
+    blocked_until TEXT,
+    updated_at    TEXT NOT NULL
+);
+CREATE INDEX idx_usage_counters_updated ON usage_counters(updated_at);
+"""
+
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
+    _AUTH_HARDENING,
 ]
 
 
@@ -123,6 +215,12 @@ def init_db(db_path: Path | str | None = None) -> int:
             conn.commit()
             log.info("zlcg.db migrated to user_version %d", i)
 
+        # WAL is persistent in the database file, so setting it once here is enough --
+        # every later connection (get_db) inherits it. After A1, every request reads
+        # `sessions`, and the housekeeping loop plus session touches plus rate-limit/audit
+        # writes now contend with those reads. Without WAL a writer blocks every reader.
+        conn.execute("PRAGMA journal_mode = WAL")
+
         return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
@@ -131,6 +229,10 @@ def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # Per-connection, so it must be set here rather than only in init_db: without it, a
+    # contended write raises "database is locked" instead of waiting a bounded time for the
+    # writer holding the lock (see the WAL comment above for why contention now exists).
+    conn.execute("PRAGMA busy_timeout = 5000")
     try:
         yield conn
         conn.commit()

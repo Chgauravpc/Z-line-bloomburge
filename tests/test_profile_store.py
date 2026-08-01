@@ -15,7 +15,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import db
+from server import config, db
 from server.routers import auth as auth_router
 from server.routers import profile as profile_router
 
@@ -24,6 +24,9 @@ from server.routers import profile as profile_router
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "profiles.db")
     db.init_db()
+    # A5: test_one_users_profile_is_not_another_users registers a SECOND user ("ada" is the
+    # bootstrap admin here); this file is about profile isolation, not registration control.
+    monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
     app = FastAPI()
     app.include_router(auth_router.router)
     app.include_router(profile_router.router)
@@ -37,9 +40,11 @@ def authed(client):
 
 
 def test_the_ladder_carries_the_second_migration(tmp_path):
-    """P1-a existed so that this moment would be ordinary. It is the first append."""
+    """P1-a existed so that this moment would be ordinary. It is the first append -- later
+    appends (auth hardening) are covered by their own tests in test_db_migrations.py, so this
+    one only pins that migration 2 specifically still lands `user_profiles`."""
     path = tmp_path / "ladder.db"
-    assert db.init_db(path) == len(db.MIGRATIONS) == 2
+    assert db.init_db(path) == len(db.MIGRATIONS)
     with sqlite3.connect(path) as conn:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -57,7 +62,7 @@ def test_an_existing_v1_database_gains_the_table_without_losing_accounts(tmp_pat
                      ("ada", b"hash", "2026-01-01T00:00:00Z"))
         conn.commit()
 
-    assert db.init_db(path) == 2
+    assert db.init_db(path) == len(db.MIGRATIONS)
 
     with sqlite3.connect(path) as conn:
         assert conn.execute("SELECT username FROM users").fetchall() == [("ada",)]

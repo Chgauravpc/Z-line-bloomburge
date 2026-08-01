@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
@@ -691,7 +691,7 @@ if _FILINGS_TOOL_ENABLED:
 
 
 @router.post("/api/copilot")
-def ask(body: AskBody, user=Depends(get_current_user_optional)):
+def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)):
     """One question, one answer.
 
     `user` selects the profile context appended to the system prompt (§6.4). Resolving to
@@ -707,10 +707,10 @@ def ask(body: AskBody, user=Depends(get_current_user_optional)):
         return {"answer": "COPILOT OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
 
-    if llm_budget.soft_limit_reached():
-        return {"answer": "COPILOT BUSY: near today's request quota "
-                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
-                          "Resets at midnight UTC, or add OpenRouter credit to raise it."}
+    subject = llm_budget.subject_for(user, request)
+    decline = llm_budget.decline_reason(subject)
+    if decline:
+        return {"answer": f"COPILOT BUSY: {decline}"}
 
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
@@ -723,7 +723,7 @@ def ask(body: AskBody, user=Depends(get_current_user_optional)):
     ]
 
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS)
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject)
     except llm.LLMRateLimitError:
         return {"answer": "COPILOT BUSY: rate limited upstream. Try again shortly."}
 

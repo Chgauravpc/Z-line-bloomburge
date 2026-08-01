@@ -5,6 +5,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from server import audit, config, ratelimit
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
 from server.db import get_db
 
@@ -31,16 +32,45 @@ class MessageOut(BaseModel):
 
 
 @router.get("/api/users", response_model=List[str])
-def list_users(user=Depends(get_current_user)):
+def list_users(q: str | None = None, user=Depends(get_current_user)):
+    """D5. Used to return every username in the deployment to any authenticated caller --
+    a full user-enumeration surface. Now: no `q` returns only people this caller has actually
+    exchanged messages with (the contact list the MSG tab wants), and `q` searches by
+    username prefix, capped and gated behind a minimum query length so it cannot be used to
+    enumerate the directory a page at a time."""
     with get_db() as db:
-        rows = db.execute(
-            "SELECT username FROM users WHERE id != ? ORDER BY username", (user["id"],)
-        ).fetchall()
+        if q is None:
+            rows = db.execute(
+                """SELECT DISTINCT u.username FROM messages m
+                   JOIN users u ON u.id = (
+                       CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END)
+                   WHERE m.sender_id = ? OR m.recipient_id = ?
+                   ORDER BY u.username""",
+                (user["id"], user["id"], user["id"]),
+            ).fetchall()
+        else:
+            if len(q) < config.USER_DIRECTORY_MIN_QUERY:
+                raise HTTPException(
+                    400, f"q must be at least {config.USER_DIRECTORY_MIN_QUERY} characters")
+            rows = db.execute(
+                """SELECT username FROM users WHERE id != ? AND username LIKE ? ESCAPE '\\'
+                   ORDER BY username LIMIT ?""",
+                (user["id"], q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+                 config.USER_DIRECTORY_MAX_RESULTS),
+            ).fetchall()
     return [r["username"] for r in rows]
 
 
 @router.post("/api/messages/send", response_model=MessageOut)
 async def send_message(body: SendRequest, user=Depends(get_current_user)):
+    limit, window = config.RL_MESSAGE_SEND_PER_USER
+    decision = ratelimit.take(f"message_send:user:{user['id']}", limit=limit, window_sec=window)
+    if not decision.allowed:
+        audit.record("rate_limited", user_id=user["id"], username=user["username"],
+                     detail="message_send")
+        raise HTTPException(429, "too many messages sent -- slow down",
+                            headers={"Retry-After": str(decision.retry_after_sec)})
+
     with get_db() as db:
         recipient = db.execute(
             "SELECT id FROM users WHERE username = ?", (body.recipientUsername,)
@@ -54,6 +84,11 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
             (user["id"], recipient["id"], body.msgType, body.ciphertext, now),
         )
         msg_id = cur.lastrowid
+
+    # Sender, recipient and message id -- NEVER the ciphertext. The server cannot read it,
+    # and an audit log is not the place to start keeping a copy.
+    audit.record("message_sent", user_id=user["id"], username=user["username"],
+                 detail=f"to={recipient['id']} id={msg_id}")
 
     out = MessageOut(
         id=msg_id, senderUsername=user["username"], recipientUsername=body.recipientUsername,

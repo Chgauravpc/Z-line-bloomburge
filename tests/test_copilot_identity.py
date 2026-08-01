@@ -108,12 +108,17 @@ def test_an_invalid_session_cookie_is_anonymous_rather_than_an_error(app_client)
     assert r.json().get("answer")
 
 
-def test_neither_endpoint_uses_the_strict_dependency():
+def test_neither_ask_endpoint_uses_the_strict_dependency():
     """Pinned by name, because this is the one substitution that looks harmless in review and
-    logs every anonymous user out of the AI console."""
+    logs every anonymous user out of the AI console.
+
+    Scoped to the two ask/chat handlers specifically, not the whole module: A3 gave
+    model_copilot's upload/download endpoints their OWN, correct use of the strict
+    dependency (an artifact belongs to somebody), which is a different property from "can an
+    anonymous user still ask a question" and must not make this test fail."""
     import inspect
-    for module in (copilot, model_copilot):
-        src = inspect.getsource(module)
+    for fn in (copilot.ask, model_copilot.chat):
+        src = inspect.getsource(fn)
         assert "Depends(get_current_user_optional)" in src
         assert "Depends(get_current_user)" not in src, (
-            f"{module.__name__} uses the strict dependency -- anonymous users would get a 401")
+            f"{fn.__qualname__} uses the strict dependency -- anonymous users would get a 401")
