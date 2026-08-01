@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
-from fastapi import Cookie, HTTPException
+from fastapi import Cookie, Depends, HTTPException
 
+from server import audit, config
 from server.db import get_db
 
 SESSION_COOKIE = "zlcg_session"
@@ -28,14 +29,17 @@ def verify_password(password: str, password_hash: bytes) -> bool:
         return False
 
 
-def create_session(user_id: int) -> str:
+def create_session(user_id: int, *, ip: Optional[str] = None,
+                    user_agent: Optional[str] = None) -> str:
     token = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(days=SESSION_TTL_DAYS)
     with get_db() as db:
         db.execute(
-            "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-            (token, user_id, now.isoformat(), expires.isoformat()),
+            """INSERT INTO sessions (token, user_id, created_at, expires_at, ip, user_agent,
+                                      last_seen_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (token, user_id, now.isoformat(), expires.isoformat(), ip, user_agent, now.isoformat()),
         )
     return token
 
@@ -45,16 +49,61 @@ def delete_session(token: str) -> None:
         db.execute("DELETE FROM sessions WHERE token = ?", (token,))
 
 
+def delete_sessions_for_user(user_id: int, *, except_token: Optional[str] = None) -> int:
+    """Sign out everywhere. A9's missing DELETE ... WHERE user_id = ?."""
+    with get_db() as db:
+        if except_token:
+            cur = db.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND token != ?", (user_id, except_token))
+        else:
+            cur = db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        return cur.rowcount
+
+
+def sweep_expired_sessions() -> int:
+    """DELETE FROM sessions WHERE expires_at <= now. Called by the housekeeping loop."""
+    with get_db() as db:
+        cur = db.execute(
+            "DELETE FROM sessions WHERE expires_at <= ?", (datetime.now(timezone.utc).isoformat(),))
+        return cur.rowcount
+
+
 def user_for_token(token: Optional[str]):
     if not token:
         return None
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    expired = False
     with get_db() as db:
         row = db.execute(
-            """SELECT users.id, users.username FROM sessions
+            """SELECT users.id, users.username, users.app_role, sessions.last_seen_at
+               FROM sessions
                JOIN users ON users.id = sessions.user_id
-               WHERE sessions.token = ? AND sessions.expires_at > ?""",
-            (token, datetime.now(timezone.utc).isoformat()),
+               WHERE sessions.token = ? AND sessions.expires_at > ? AND users.is_active = 1""",
+            (token, now_iso),
         ).fetchone()
+        if row is None:
+            return None
+
+        last_seen = row["last_seen_at"]
+        if last_seen:
+            idle_for = now - datetime.fromisoformat(last_seen)
+            if idle_for > timedelta(days=config.SESSION_IDLE_TIMEOUT_DAYS):
+                db.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                expired = True
+            elif idle_for > timedelta(seconds=config.SESSION_TOUCH_INTERVAL_SEC):
+                db.execute(
+                    "UPDATE sessions SET last_seen_at = ? WHERE token = ?", (now_iso, token))
+
+    # audit.record opens its OWN connection and commits it. Called only after the block above
+    # has exited (and committed) -- calling it from inside a still-open get_db() transaction
+    # on the same thread would have this connection's write wait on busy_timeout for a lock
+    # this same thread is holding, via the outer transaction it cannot commit until this call
+    # returns.
+    if expired:
+        audit.record("session_idle_expired", user_id=row["id"], username=row["username"])
+        return None
+
     return row
 
 
@@ -66,4 +115,12 @@ def get_current_user(zlcg_session: Optional[str] = Cookie(default=None)):
     user = user_for_token(zlcg_session)
     if user is None:
         raise HTTPException(401, "not authenticated")
+    return user
+
+
+def require_admin(user=Depends(get_current_user)):
+    """403 for a signed-in non-admin, 401 for nobody. Reads users.app_role -- NOT
+    user_profiles.role, which is a personalisation persona and carries no authority."""
+    if user["app_role"] != "admin":
+        raise HTTPException(403, "admin access required")
     return user

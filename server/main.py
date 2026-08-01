@@ -4,19 +4,21 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
-from server import (config, eia_client, embeddings, ferc_client, ferc_project, ferc_store,
-                    fred_client, news_client, puc_client, rag_index, rag_store, sec_client,
-                    spa, stream_client, yf_client)
+from server import (audit, auth, config, eia_client, embeddings, ferc_client, ferc_project,
+                    ferc_store, fred_client, news_client, puc_client, ratelimit, rag_index,
+                    rag_store, sec_client, spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
+from server.middleware import SecurityHeadersMiddleware
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
-from server.routers import (analysis, auth, copilot, econ, eia, feed, ferc, history, keys,
+from server.routers import auth as auth_router
+from server.routers import (admin, analysis, copilot, econ, eia, feed, ferc, history, keys,
                             messages, model_copilot, news, options, profile, puc, sec, stream,
                             universe, world)
 
@@ -236,6 +238,17 @@ async def refresh_wire_news():
     cache.set("news:wire", items)
 
 
+async def refresh_housekeeping():
+    """Bounds three tables that would otherwise only grow: expired sessions, rate-limit /
+    LLM-budget counters, and the audit trail. Also run once at startup (see lifespan),
+    so a restart cleans up rather than waiting a full HOUSEKEEPING_REFRESH_SEC."""
+    swept = await asyncio.to_thread(auth.sweep_expired_sessions)
+    counters = await asyncio.to_thread(ratelimit.prune, config.USAGE_COUNTER_RETENTION_SEC)
+    events = await asyncio.to_thread(audit.prune, config.AUTH_EVENT_RETENTION_DAYS)
+    log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
+             swept, counters, events)
+
+
 BACKGROUND_TASKS = [
     ("quotes", config.QUOTES_REFRESH_SEC, refresh_quotes),
     ("fundamentals", config.FUNDAMENTALS_REFRESH_SEC, refresh_fundamentals),
@@ -245,6 +258,7 @@ BACKGROUND_TASKS = [
     ("econ", config.ECON_REFRESH_SEC, refresh_econ),
     ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
     ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
+    ("housekeeping", config.HOUSEKEEPING_REFRESH_SEC, refresh_housekeeping),
 ]
 
 SEC_TASKS = [
@@ -291,6 +305,7 @@ async def _earnings_loop():
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    await refresh_housekeeping()
     if config.FERC_ENABLED:
         try:
             version = await asyncio.to_thread(init_ferc_db)
@@ -369,27 +384,70 @@ async def lifespan(app: FastAPI):
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan)
+app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
 
-app.include_router(universe.router)
-app.include_router(feed.router)
-app.include_router(history.router)
-app.include_router(world.router)
-app.include_router(econ.router)
-app.include_router(news.router)
-app.include_router(auth.router)
-app.include_router(profile.router)
-app.include_router(keys.router)
+# A11. Off by default -- FastAPI's defaults were publicly reachable, and a flag that
+# defaults on leaves production insecure until somebody remembers. When on, the schema and
+# the Swagger UI sit behind require_admin: the schema is a map of the attack surface and a
+# signed-in non-admin has no reason to hold one. Registered before spa.mount(), since the
+# SPA catch-all claims whatever is left -- spa.RESERVED still lists docs/redoc/openapi.json
+# so a disabled docs surface is a clean 404 rather than the HTML shell with a 200.
+if config.DOCS_ENABLED:
+    from fastapi.openapi.docs import get_swagger_ui_html
+
+    from server.auth import require_admin
+
+    @app.get("/openapi.json", include_in_schema=False)
+    def openapi_json(user=Depends(require_admin)):
+        return app.openapi()
+
+    @app.get("/docs", include_in_schema=False)
+    def swagger_ui(user=Depends(require_admin)):
+        return get_swagger_ui_html(openapi_url="/openapi.json", title="ZLCG Terminal API")
+
+# A1. Applied at the router rather than per-endpoint, because a per-endpoint decorator is a
+# thing somebody forgets on the next endpoint they add. The frontend has always gated the
+# whole terminal behind login (zentinel-ai/src/routes/__root.tsx wraps the shell in
+# <LoginGate>), so this changes nothing for a real user -- it stops a direct API caller from
+# reading the terminal without an account, which was possible on every router below.
+#
+# Three routers are deliberately EXCLUDED, and a future reader adding one back in without
+# re-reading this comment will break the login page:
+#   - auth_router  -- register/login/logout must be reachable anonymously or nobody can ever
+#                     log in; /api/auth/me already uses the strict dependency itself.
+#   - stream       -- contains a WebSocket. A router-level HTTP dependency that raises
+#                     HTTPException during a WS handshake is not a clean 401; handled per-route
+#                     inside server/routers/stream.py instead.
+#   - messages     -- same reason (/ws/messages); its three HTTP routes already use
+#                     Depends(get_current_user) individually.
+AUTHENTICATED = [Depends(auth.get_current_user)]
+
+app.include_router(universe.router, dependencies=AUTHENTICATED)
+app.include_router(feed.router, dependencies=AUTHENTICATED)
+app.include_router(history.router, dependencies=AUTHENTICATED)
+app.include_router(world.router, dependencies=AUTHENTICATED)
+app.include_router(econ.router, dependencies=AUTHENTICATED)
+app.include_router(news.router, dependencies=AUTHENTICATED)
+app.include_router(auth_router.router)
+# profile and keys already enforce per-endpoint; the router-level dependency is added anyway
+# so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
+app.include_router(profile.router, dependencies=AUTHENTICATED)
+app.include_router(keys.router, dependencies=AUTHENTICATED)
 app.include_router(messages.router)
 app.include_router(stream.router)
-app.include_router(sec.router)
-app.include_router(copilot.router)
-app.include_router(model_copilot.router)
-app.include_router(analysis.router)
-app.include_router(ferc.router)
-app.include_router(eia.router)
-app.include_router(puc.router)
-app.include_router(options.router)
+app.include_router(sec.router, dependencies=AUTHENTICATED)
+app.include_router(copilot.router, dependencies=AUTHENTICATED)
+app.include_router(model_copilot.router, dependencies=AUTHENTICATED)
+app.include_router(analysis.router, dependencies=AUTHENTICATED)
+app.include_router(ferc.router, dependencies=AUTHENTICATED)
+app.include_router(eia.router, dependencies=AUTHENTICATED)
+app.include_router(puc.router, dependencies=AUTHENTICATED)
+app.include_router(options.router, dependencies=AUTHENTICATED)
+# require_admin (inside admin.py) is what actually restricts this to admins; the router
+# dependency here is only for the enforcement matrix's benefit, same as profile/keys above.
+app.include_router(admin.router, dependencies=AUTHENTICATED)
 
 app.mount("/vendor", StaticFiles(directory=BASE_DIR / "static" / "vendor"), name="vendor")
 

@@ -25,8 +25,9 @@ cp1252 and will raise `UnicodeDecodeError` on legitimate content.
 
 ### Environment
 
-Both keys are read from the environment **at call time**, never written to disk. `.env`
-and `.env.*` are gitignored.
+The three keys below are read from the environment **at call time**, never written to disk.
+Everything in the second table (the auth-hardening variables) is read **at import** instead —
+a real difference, covered just below. `.env` and `.env.*` are gitignored.
 
 | Variable | Required for | Notes |
 |---|---|---|
@@ -42,6 +43,38 @@ a file three lines away:
 ```bash
 set -a && source .env && set +a          # bash
 .venv/Scripts/python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+```
+
+**Auth & authorization variables (docs/plans/AUTH-HARDENING-PLAN.md).** These are read by
+`server/config.py` at **import**, not at call time — editing `.env` and re-`source`-ing it
+does nothing until uvicorn actually restarts. All default to today's behaviour.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `ZLCG_REGISTRATION_MODE` | `invite` | `invite` \| `closed` \| `open`. The first-ever registration on an empty database is exempt and becomes admin regardless. |
+| `ZLCG_SESSION_COOKIE_SECURE` | `false` | Set `true` behind TLS only — a Secure cookie from plain HTTP never comes back. |
+| `ZLCG_HSTS_ENABLED` | `false` | Own flag, not tied to the one above: an HSTS header from `http://localhost` pins every other project on that host. |
+| `ZLCG_CSP_MODE` | `report` | `off` \| `report` \| `enforce`. Ship `report`, check the console (MSG tab + a chart panel), then flip. |
+| `ZLCG_DOCS_ENABLED` | `false` | `/docs`/`/openapi.json` exist again, behind an admin session, when true. |
+| `ZLCG_TRUST_PROXY_IP` | `false` | Only with a reverse proxy you control — an unconditionally trusted XFF defeats every per-IP rate limit. |
+| `ZLCG_LLM_DAILY_REQUEST_BUDGET` | `50` | Account-wide OpenRouter ceiling. |
+| `ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER` | `12` | Per signed-in user (or per IP). See section 9 for the paid-tier numbers. |
+| `ZLCG_LLM_MODEL` / `ZLCG_LLM_MODEL_FALLBACK` / `ZLCG_LLM_MAX_TOKENS` | today's values | The free-to-paid cutover, section 9. |
+| `ZLCG_RL_LOGIN_PER_IP` / `ZLCG_RL_LOGIN_FAILS_PER_USERNAME` / `ZLCG_RL_LOGIN_LOCKOUT_SEC` / `ZLCG_RL_REGISTER_PER_IP` | `.env.example` | Rate limits; the defaults are sane for a small deployment. |
+| `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
+| `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
+| `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
+
+**Bootstrapping the first admin.** The very first registration on an empty `zlcg.db` becomes
+an admin automatically, regardless of `ZLCG_REGISTRATION_MODE` — that is what lets a fresh
+clone become usable without a chicken-and-egg problem. On an existing deployment (`users` is
+not empty), use `server/admin_cli.py` instead:
+
+```bash
+.venv/Scripts/python.exe -m server.admin_cli grant-admin <username>
+.venv/Scripts/python.exe -m server.admin_cli mint-invite --uses 5 --days 30 --note "for the team"
+.venv/Scripts/python.exe -m server.admin_cli reset-password <username>   # prompts, never argv
+.venv/Scripts/python.exe -m server.admin_cli deactivate <username>
 ```
 
 ### Serving the frontend
@@ -218,23 +251,32 @@ Three distinct causes:
 `COPILOT OFFLINE` is different — it means no API key is configured. That is a normal,
 expected state, reported in-band with HTTP 200 by design.
 
-### 4.2a Copilot returns `COPILOT BUSY: near today's request quota`
+### 4.2a Copilot returns `COPILOT BUSY: …` (a request-quota message)
 
-Not an error. `server/llm_budget.py` declines a new question once fewer than
-`LLM_DAILY_SOFT_STOP_HEADROOM` (= `LLM_MAX_TOOL_ROUNDS`, 6) requests remain of
-`LLM_DAILY_REQUEST_BUDGET`. It refuses *with* budget remaining on purpose: one question can
-spend up to 6 requests, so starting a loop that cannot finish would spend them and return
-nothing.
+Not an error. Two ceilings now, both enforced by `server/llm_budget.py` on top of
+`server/ratelimit.py` (a SQLite counter, not a process dict — see the note below). The message
+names which one was hit:
+
+- **"near today's ACCOUNT-WIDE request quota"** — the deployment's shared daily ceiling
+  (`ZLCG_LLM_DAILY_REQUEST_BUDGET`, 50 on the free tier) is nearly spent. It refuses *with*
+  budget remaining on purpose: one question can spend up to `LLM_MAX_TOOL_ROUNDS` (6)
+  requests, so starting a loop that cannot finish would spend them and return nothing.
+- **"you have used your share of today's requests"** — this SIGNED-IN USER's own ceiling
+  (`ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER`, 12 on the free tier — two full tool loops) is
+  spent, even though the account overall still has room. This is what stops one caller
+  spending the whole account's day alone.
 
 | Situation | Action |
 |---|---|
-| Testing, hit the wall | Wait for UTC midnight, or set `LLM_DAILY_REQUEST_BUDGET = 1000` after the one-time $10 OpenRouter purchase. |
-| Message appears immediately after a restart | Should be impossible — the counter is process-local and resets on restart. If it happens, the budget constant is misconfigured. |
-| Real 429s but no `COPILOT BUSY` | Expected. The counter is our own estimate, not OpenRouter's; it under-counts after a restart. `LLMRateLimitError` is the real backstop. |
+| Testing, hit the wall | Wait for UTC midnight, or raise `ZLCG_LLM_DAILY_REQUEST_BUDGET` / `ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER` after the one-time $10 OpenRouter purchase (restart required — these are read at import). |
+| Message appears immediately after a restart | Expected now, and correct: the counter is a row in `zlcg.db`, not a process-local dict, so it survives a restart on purpose. |
+| Real 429s but no `COPILOT BUSY` | Still possible near the boundary — `LLMRateLimitError` is the backstop for whatever this counter did not catch. |
 
-**The count is per process, not per key.** Two servers sharing one `OPENROUTER_API_KEY`
-each count only their own traffic and will together overshoot. Each tester having their own
-key is what makes this workable.
+**The count is per deployment, not per process.** Multiple uvicorn workers sharing one
+`zlcg.db` would share the same counters (see RUNBOOK section 9 on `--workers 1` not being a
+placeholder — this is one more reason it holds). Two servers sharing one
+`OPENROUTER_API_KEY` but different databases still count separately and can together
+overshoot; each tester having their own key is what makes that workable.
 
 ### 4.2b Copilot answers `query rejected: …`
 
@@ -340,6 +382,21 @@ company shows 404 links and no such line appears, the mismatch detection missed 
 whether the mapped CIK does appear as a self-filed accession prefix (a partial self-filer would
 defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the correct folder.
 
+### 4.8 Auth & authorization — new response codes to recognise
+
+All added by docs/plans/AUTH-HARDENING-PLAN.md. None of these are bugs; each is documented
+here because it will otherwise be reported as one.
+
+| Response | Cause | Action |
+|---|---|---|
+| `429 Too Many Requests` on `/api/auth/login` | Per-IP login rate limit (`ZLCG_RL_LOGIN_PER_IP`, default 10/15min). Carries `Retry-After`. | Wait. Raise the limit only for a deployment that genuinely needs it — it exists to slow credential stuffing. |
+| `401 invalid username or password` that does not clear even with the RIGHT password | Per-username lockout (`ZLCG_RL_LOGIN_FAILS_PER_USERNAME`, default 5/15min) — deliberately returns 401, not 429, so a lockout cannot be used to tell which usernames exist. Persists across a restart; it is a row in `zlcg.db`, not a process dict. | Wait out `ZLCG_RL_LOGIN_LOCKOUT_SEC` (default 15 min), or clear it directly: it is the `usage_counters` row with `bucket = 'login:user:<lowercased username>'`. |
+| `403 registration is closed on this deployment` | `ZLCG_REGISTRATION_MODE=closed`. Working as configured. | Mint an invite and set the mode to `invite`, or use `server/admin_cli.py` to create the account directly. |
+| `400 an invite code is required to register` | `ZLCG_REGISTRATION_MODE=invite` (the default) and no code was supplied. | `python -m server.admin_cli mint-invite`, give the code to the person registering. |
+| `401 not authenticated` after being logged in for what felt like a normal amount of time | The idle timeout (`ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7 days of NO requests, not 7 days since login). The session row is deleted, not merely refused — log in again. | Not a bug. Raise the timeout if 7 days is too aggressive for how this deployment is used. |
+| `429` on `/api/keys/publish`, `/api/keys/claim/{username}` or `/api/messages/send` | Per-user rate limits (A6). | Wait for the window (`Retry-After` header). `keys/publish` can also 400 for a per-call or cumulative-unclaimed-keys cap (D8) — that is a different, non-transient refusal. |
+| `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
+
 ---
 
 ## 5. Recovery
@@ -353,37 +410,68 @@ defeat the heuristic) and fall back to `_edgar_cik_by_ticker(ticker)` for the co
 | Bad migration shipped | **Append a new migration.** Never edit a shipped one. | — |
 | `zlcg.db` lost | **Unrecoverable.** Users, sessions and E2EE key material are gone. | **Total** |
 
-**`zlcg.db` is the only file in this system that cannot be regenerated. Back it up.**
+**`zlcg.db` is the only file in this system that cannot be regenerated. Back it up** —
+especially **before running migration 3** (the auth-hardening ladder step), which touches
+every existing account row. `cp zlcg.db zlcg-backup.db` is no longer sufficient once WAL is
+enabled (Phase 0 of the auth-hardening plan): use `sqlite3 zlcg.db ".backup
+zlcg-$(date +%Y%m%d).db"` (or `sqlite3.Connection.backup()`), which is safe under concurrent
+writes.
+
+**Rolling back the code after migration 3 has run is not supported.** The migration ladder
+refuses to start against a `user_version` newer than the running build understands, by
+design (`db.py`) — there is no re-fetch for this database, so a rollback silently writing
+through a schema it does not know is the failure mode that guard exists to prevent.
+Migration 3 is additive-only (new columns with defaults, new tables), so an older build
+would in fact still function against it, but the safer path if you need to roll back is
+restoring the pre-migration backup, not fighting the guard.
 
 ---
 
 ## 6. Routes
 
+**A1 (docs/plans/AUTH-HARDENING-PLAN.md): every data route below now requires a session.**
+This table used to show most of the left column blank (unauthenticated); that stopped being
+true once the router-level `AUTHENTICATED` dependency landed in `server/main.py`. The
+frontend already gated the whole terminal behind login before this — see
+`zentinel-ai/src/routes/__root.tsx`'s `<LoginGate>` — so this closed a direct-API hole rather
+than changing what a real user experiences. `tests/test_auth_authorization.py` is the
+executable version of this table: it walks the OpenAPI schema and fails by name if a route
+is ever added without a dependency.
+
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
-| `/api/universe` | GET | | 1,513 tickers + all overlays. `X-As-Of` header. |
-| `/api/feed` | GET | | Feed panel (F2) |
-| `/api/alerts` | GET | | Movers |
-| `/api/news` | GET | | Wire + ticker news (F10) |
-| `/api/econ` | GET | | Yields, macro (F6) |
-| `/api/world` | GET | | Indices, FX, commodities, crypto (F8) |
-| `/api/history/{ticker}` | GET | | Chart series |
-| `/api/sec/{ticker}` | GET | | Filings + company facts |
-| `/api/ferc/{ticker}` | GET | | Entities, affiliates, fleet, Form 1 |
-| `/api/stream/health` | GET | | Shard/tick diagnostics |
-| `/api/copilot` | POST | | LLM. **Always 200**; failures in-band. |
-| `/api/auth/register` | POST | | 409 on duplicate |
-| `/api/auth/login` | POST | | 401 for bad password *and* unknown user |
-| `/api/auth/logout` | POST | ✓ | Destroys the session row |
+| `/api/universe` | GET | ✓ | 1,513 tickers + all overlays. `X-As-Of` header. |
+| `/api/feed` | GET | ✓ | Feed panel (F2) |
+| `/api/alerts` | GET | ✓ | Movers |
+| `/api/news` | GET | ✓ | Wire + ticker news (F10) |
+| `/api/econ` | GET | ✓ | Yields, macro (F6) |
+| `/api/world` | GET | ✓ | Indices, FX, commodities, crypto (F8) |
+| `/api/history/{ticker}` | GET | ✓ | Chart series |
+| `/api/sec/{ticker}` | GET | ✓ | Filings + company facts |
+| `/api/ferc/{ticker}` | GET | ✓ | Entities, affiliates, fleet, Form 1 |
+| `/api/eia/state/{state}` / `/api/puc/*` / `/api/options/*` | GET/POST | ✓ | EIA, state PUC dockets, options calculator |
+| `/api/profile`, `/api/profile/suggestions` | GET/PUT/POST | ✓ | The adaptive-terminal profile (CLAUDE.md §6) |
+| `/api/analysis/{ticker}`, `/api/analysis/{ticker}/ask` | GET/POST | ✓ | Stock Analyser report + follow-up |
+| `/api/model/chat`, `/api/model/upload`, `/api/model/download/{token}` | POST/GET | ✓ | Modeling copilot. Upload/download are additionally owner-bound (A3) — a token from a different account 404s identically to an expired one. |
+| `/api/stream/health` | GET | ✓ | Shard/tick diagnostics |
+| `/api/copilot` | POST | ✓ | LLM. **Always 200**; failures in-band, now including the per-user budget message (A2). |
+| `/api/auth/register` | POST | | 409 on duplicate. Gated by `ZLCG_REGISTRATION_MODE` (A5) unless the database is empty. |
+| `/api/auth/login` | POST | | 401 for bad password *and* unknown user *and* a locked username (A6) — all identical, on purpose |
+| `/api/auth/logout` | POST | | Reachable anonymously (a no-op then); destroys the session row when one exists |
 | `/api/auth/me` | GET | ✓ | 401 when unauthenticated |
-| `/api/keys/publish` | POST | ✓ | camelCase: `identityCurve25519`, `oneTimeKeys[]` |
+| `/api/auth/password` | POST | ✓ | Changes the password; signs out every OTHER session (A9) |
+| `/api/auth/logout-all` | POST | ✓ | Signs out every session for this account |
+| `/api/auth/sessions` | GET | ✓ | The caller's own sessions — created/last-seen/IP/user-agent, **never** the token |
+| `/api/keys/publish` | POST | ✓ | camelCase: `identityCurve25519`, `oneTimeKeys[]`. Rate-limited; capped per call and cumulatively (D8). |
 | `/api/keys/count` | GET | ✓ | Unclaimed OTK count |
-| `/api/keys/claim/{user}` | GET | ✓ | Consumes one OTK; `null` when exhausted |
-| `/api/users` | GET | ✓ | Excludes self |
-| `/api/messages/send` | POST | ✓ | `recipientUsername`, `msgType`, `ciphertext` |
+| `/api/keys/claim/{user}` | GET | ✓ | Consumes one OTK; `null` when exhausted. Rate-limited and audited. |
+| `/api/users` | GET | ✓ | **D5**: no `?q=` returns prior contacts only, not every username; `?q=` (2+ chars) searches by prefix, capped |
+| `/api/messages/send` | POST | ✓ | `recipientUsername`, `msgType`, `ciphertext`. Rate-limited; the ciphertext is never audited. |
 | `/api/messages/history/{user}` | GET | ✓ | Scoped to session user |
-| `/ws/messages` | WS | ✓ | Live push; closes 4401 unauthenticated |
+| `/ws/messages`, `/ws/quotes` | WS | ✓ | Live push; closes 4401 unauthenticated (checked before `accept()`, not via the router-level dependency — a WebSocket handshake has no clean way to raise one). `/ws/quotes` also caps concurrent connections at `ZLCG_STREAM_MAX_CLIENTS`, closing 4429 past it. |
+| `/api/admin/invites`, `/api/admin/audit`, `/api/admin/users/{username}/role` | POST/GET/PUT | ✓ admin | 403 for a signed-in non-admin, 401 for nobody |
+| `/docs`, `/openapi.json` | GET | ✓ admin | 404 unless `ZLCG_DOCS_ENABLED=true` (A11); admin-only even then |
 
 **Schemas are camelCase.** Guessing snake_case yields 422 — this cost one full audit cycle.
 
@@ -435,8 +523,12 @@ LLM key returns in-band `COPILOT OFFLINE`.
 | Form 1 verified on 5 PUDL tables, not a full `pudl.sqlite` | Inference, not tested | Medium |
 | 29 of 34 FERC datasets not ingested | Missing PPAs, vertical assets, Form 556 | ~half day mechanical, days semantic |
 | OpenRouter on 50 req/day free tier | Copilot exhausts quickly | $10 |
-| `zlcg.db` has no migration system | Schema changes need manual intervention | Medium |
 | Phase 7 (eLibrary documents) not started | No rate cases, settlements, orders | Large — deferred deliberately |
+
+**`zlcg.db`'s migration system row was removed 2026-07-31** — it now has one (`PRAGMA
+user_version`, `server/db.py`), at migration 3 as of the auth-hardening plan. Leaving the
+stale claim here would have sent someone to rebuild a thing that already exists — the exact
+mistake CLAUDE.md's audit discipline exists to catch.
 
 **On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
@@ -495,14 +587,48 @@ something shared first.
 
 | Do this | Why |
 |---|---|
-| Set `SESSION_COOKIE_SECURE = True` in `config.py` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Pinned by `tests/test_auth_session.py`. |
-| Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. |
+| Set `ZLCG_SESSION_COOKIE_SECURE=true` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Read at import (section 1) — needs a restart, not just an edited `.env`. Pinned by `tests/test_auth_session.py`. |
+| Set `ZLCG_HSTS_ENABLED=true` | Own flag, not tied to the cookie setting — an HSTS header from a dev box would pin every other project on that host to HTTPS. |
+| Enforce the CSP **only after checking it in a browser** | `ZLCG_CSP_MODE` defaults to `report`. The policy (`server/middleware.py`) was derived by reading the built shell, not by loading it — flip to `enforce` only after opening the terminal with the report-only header active, checking the MSG tab (Olm needs `'wasm-unsafe-eval'`) and a chart panel (Recharts needs `style-src 'unsafe-inline'`), and seeing a clean console. Record here once done: **not yet verified in a browser as of this writing.** |
+| Set `ZLCG_TRUST_PROXY_IP=true` **only** if the reverse proxy in front sets `X-Forwarded-For` itself | An unconditionally trusted XFF defeats every per-IP rate limit (login, register) with one request header. Off by default for exactly that reason. |
+| Decide `ZLCG_REGISTRATION_MODE` | `invite` (default) needs `admin_cli.py mint-invite` per person; `closed` once everyone is in; `open` only for a deployment that genuinely wants self-serve signup (see the Supabase-adoption trigger table below). |
+| Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. **Back it up again before the first run that includes migration 3** (the auth-hardening ladder step). |
+| Bootstrap the first admin | The very first registration on an empty database becomes one automatically. On an EXISTING database, `python -m server.admin_cli grant-admin <username>` instead. |
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
+| Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
+
+### The OpenRouter free-to-paid cutover
+
+No code change — four environment variables, then a restart (all read at import):
+
+```bash
+export OPENROUTER_API_KEY=sk-or-v1-...            # the paid key
+export ZLCG_LLM_MODEL=openai/gpt-4o-mini          # or whatever is chosen; drop the :free suffix
+export ZLCG_LLM_MODEL_FALLBACK=openai/gpt-oss-20b
+export ZLCG_LLM_DAILY_REQUEST_BUDGET=1000         # OpenRouter's paid daily allowance
+export ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER=100
+```
+
+Three things worth being explicit about:
+
+- **There is no "unlimited" sentinel.** A `0`-means-unlimited convention is one typo away
+  from removing a spend ceiling on a metered API. To lift a ceiling, set a large number.
+- **Dropping the `:free` suffix changes model behaviour.** `config.py`'s comment above
+  `LLM_MODEL` records why the current free-tier model order was chosen (it actually emits
+  tool calls; the alternative tried did not). After changing the model, re-run the live
+  smoke test that comment describes — drive the modeling copilot's `build_comps` prompt over
+  HTTP and open the resulting workbook. CLAUDE.md §3.8 and the "free model fabricates
+  fields" lesson both apply: a paid model is *likely* better at tool calls, but "likely" is
+  not this repo's bar.
+- **`server/llm.py` and `server/llm_budget.py` need no further changes for this.** The only
+  files the cutover touches are `.env` (or the deployment's env-var mechanism) and, if the
+  numbers above ever change, this file.
 
 ### Known runtime dependency on the public internet
 
 `src/routes/__root.tsx` loads Inter and JetBrains Mono from `fonts.googleapis.com`. On a
 firewalled host the app still works — text falls back to system fonts and the layout holds —
 but the request is attempted on every cold load. Self-host the two families if that matters;
-it is cosmetic, not functional.
+it is cosmetic, not functional. The CSP (`server/middleware.py`) allows this host by name for
+exactly this reason.

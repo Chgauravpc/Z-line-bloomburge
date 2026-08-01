@@ -561,32 +561,81 @@ show a depth-ladder-shaped panel without one.
 | Concern | Handling |
 |---|---|
 | Passwords | bcrypt, `auth.py` |
-| Sessions | Opaque token in an HttpOnly cookie, row in `sessions`; destroyed on logout |
-| Username enumeration | Login returns 401 for both bad password and unknown user |
+| Sessions | Opaque token in an HttpOnly cookie, row in `sessions`; destroyed on logout. Idle sessions (no request in `ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7) are deleted rather than merely refused; a live session is touched at most every `SESSION_TOUCH_INTERVAL_SEC` (300s) so a grid poll is not a write on every request |
+| Username enumeration | Login returns 401 for both bad password and unknown user, **and** for a locked-out username (A6) — a 429 that only ever appeared for real accounts would hand the property back |
 | Message content | E2EE via Olm; the server stores ciphertext only and cannot read it |
-| One-time keys | Consumed exactly once, then claims return `null` |
-| Cross-user reads | Message history is scoped to the session user; a third party gets `[]` |
-| SQL injection | Parameterised everywhere; an injection string in a ticker path returns 200 with an empty result |
-| API keys | Environment only, read at call time, never written to disk. `.env*` gitignored |
+| One-time keys | Consumed exactly once, then claims return `null`. Publishing is capped per call and cumulatively per account (D8); claiming is rate-limited and audited — exhausting a victim's keys cannot be prevented (claiming one is the protocol) but is now slowed and visible |
+| Cross-user reads | Message history is scoped to the session user; a third party gets `[]`. `GET /api/users` with no query returns only prior contacts, not every registered username (D5) |
+| Route authorization (A1) | Every data router requires a session, applied once at `include_router()` in `server/main.py` via a shared `AUTHENTICATED` dependency list — not per endpoint, so a new route cannot forget it. Three routers are excluded by design: `auth` (register/login/logout must be reachable anonymously), and `stream`/`messages` (each carries a WebSocket, where a router-level HTTP dependency cannot cleanly refuse a handshake — both check the cookie manually before `accept()` instead). `tests/test_auth_authorization.py` walks the OpenAPI schema and fails by name if a route is ever added without a dependency |
+| Live quote socket (O2) | `/ws/quotes` refuses an unauthenticated handshake (close code 4401) and caps concurrent connections at `ZLCG_STREAM_MAX_CLIENTS` (close code 4429) — `broadcast_loop` fans out to every connected client on every tick, so an uncapped set is an amplifier |
+| Security response headers (A7) | `server/middleware.py`, a plain ASGI middleware (not `BaseHTTPMiddleware`, which buffers responses — wrong shape for a WebSocket or a `FileResponse`). Adds `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Permissions-Policy`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`, and `Cache-Control: no-store` on `/api/*` (via `setdefault`, so it never overrides `spa.py`'s asset-immutable or shell-no-cache headers). A Content-Security-Policy is built from the ACTUAL built shell (its one inline script is hashed, not `'unsafe-inline'`'d) and ships as `Content-Security-Policy-Report-Only` by default — see RUNBOOK §9 for the enforce-only-after-a-browser-check rule |
+| Rate limiting (A6) | `server/ratelimit.py`: SQLite-backed window counters (`usage_counters` in `zlcg.db`), not a process dict — the keys are IP/user-derived, so a dict would be the unbounded-key-set leak `cache.py`'s `TTLCache` warns against, and a lockout backed by a dict would not survive a restart. Bounds login (per-IP window + per-username lockout), registration (per-IP), key publish/claim, and message send. The four LLM-spending routes are NOT additionally rate-limited here — the per-user daily budget below already bounds them, and two mechanisms guarding one resource is two places for the limits to drift |
+| Audit trail (A10) | `server/audit.py` writes to `auth_events` — login/logout, lockouts, registrations, invite use, role changes, rate-limit refusals, key claims, message sends (sender/recipient/id, **never ciphertext**), model builds/downloads. `record()` never raises (same doctrine as `profile.profile_for`): an audit log that can 500 the thing it audits is a denial-of-service on yourself. Read via `GET /api/admin/audit`, admin-only |
+| Per-user LLM budget (A2) | `server/llm_budget.py`, rewritten on `ratelimit.py`. Two ceilings: the account-wide daily budget (what OpenRouter actually meters) and a per-USER daily budget (`ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER`, 12 on the free tier — two full tool loops), so one signed-in caller cannot spend the whole account's day alone. The decline message names which ceiling was hit. Survives a restart (a row in `zlcg.db`, not a process dict) — the old process-local counter's under-counting was documented as safe only because the 429 backstop caught the overshoot, reasoning that does not survive a ceiling sized at exactly two tool loops |
+| Owner-bound modeling artefacts (A3) | `server/modeling/store.py`'s `TTLStore` binds every upload/workbook to the `users.id` that created it; `get()` returns `None` for a token owned by someone else, identical to an expired token, so a caller cannot use the response to learn which tokens exist. The token itself was already unguessable (128 bits) — this closes the *shared-URL* leak, which is far more likely |
+| Interactive API docs (A11) | `/docs` and `/openapi.json` are disabled at the FastAPI constructor and only re-added, behind `require_admin`, when `ZLCG_DOCS_ENABLED=true` (default false) — the schema is a map of the attack surface and a signed-in non-admin has no reason to hold one |
+| SQL injection | Parameterised everywhere; an injection string in a ticker path returns 200 with an empty result. The one user-controlled `LIKE` pattern (`/api/users?q=`) escapes `%`/`_` before it reaches SQL, so a literal percent sign in a search term cannot become a wildcard |
+| API keys | Environment only, read at call time, never written to disk. `.env*` gitignored. (The auth-hardening variables above are a deliberate exception — read at *import* — see RUNBOOK §1) |
 | XSS in LLM output | `components/markdown.tsx`: `react-markdown` with no `rehype-raw`, so raw HTML in a model's answer renders as inert text, never `innerHTML`. Links are re-rendered through `SafeLink`, which drops anything but `http(s)://` to plain text. (This row described the pre-React `index.html` terminal, which used `textContent`; the React rewrite's equivalent guarantee is above.) |
 | Model-generated SQL | `ferc_sql.py`: SQLite authorizer (default-deny, **`ATTACH` denied**), object allowlist, `SELECT`-only, 50-row cap, 3s watchdog, audit log. `tests/test_ferc_sql.py` proves the attack works without the authorizer and fails with it |
 | Copilot ↔ `zlcg.db` | No copilot code path imports `server.db`. Backstopped by the `ATTACH` denial above — **the file split alone was not sufficient**, see §6 |
 | Copilot ↔ filesystem | No file-read tool exists. The copilot reaches cache keys, `ferc.db`'s curated objects, and `sec_client`'s public fetches — nothing else |
 
-All verified 2026-07-19, except the SQL gateway rows (2026-07-20) and the XSS row (updated
-2026-07-24). The XSS guarantee was checked in a real browser: an `<img onerror=…>` in a
+All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
+2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).
+The XSS guarantee was checked in a real browser: an `<img onerror=…>` in a
 model answer rendered as inert text (no element created) and a `javascript:` link was
 dropped to plain text, while an `https://` link survived. See [RUNBOOK.md](RUNBOOK.md)
-§Audit.
+§Audit. The CSP row has **not** been checked in a real browser yet — that is why it ships
+report-only; see RUNBOOK §9.
 
-**Not yet addressed:** the LLM key is server-side and shared, so the OpenRouter rate limit
-is per-account, not per-user (`llm_budget.py` makes exhaustion legible but does not fix
-it). Free-tier models may route through providers that log prompts. Since 2026-07-20 the
-copilot also sends *tool results* — SEC filings, FERC entity and affiliate data, news,
-query results. All of it is public-domain or public-wire content, so the confidentiality
-delta is ~zero; the exposure that matters is the model asserting something the data warns
-against, which the prompt caveats mitigate but cannot guarantee. Still needs a privacy
-disclosure or a no-training tier before any public launch.
+**Addressed by the per-user LLM budget above, replacing the prior gap:** the LLM key is
+still server-side and shared, so the OpenRouter rate limit is still per-account at its
+outer bound, but a single caller can no longer exhaust it alone — `llm_budget.py` now
+enforces a per-user ceiling, not merely logs the account-wide one.
+
+**Still not addressed:** free-tier models may route through providers that log prompts.
+Since 2026-07-20 the copilot also sends *tool results* — SEC filings, FERC entity and
+affiliate data, news, query results. All of it is public-domain or public-wire content, so
+the confidentiality delta is ~zero; the exposure that matters is the model asserting
+something the data warns against, which the prompt caveats mitigate but cannot guarantee.
+Still needs a privacy disclosure or a no-training tier before any public launch.
+
+### Identity provider (Supabase/Auth0/etc.) — decided against, for now
+
+Considered and rejected during the auth-hardening plan. Walk findings A1–A11: A1 is router
+dependencies, A2 is a per-user counter, A3 is an owner check on a `TTLStore`, A4 is one
+column and a dependency, A6 is a limiter on five routes, A10 is an append table — **every
+one of those is local enforcement code an identity provider would leave exactly as it is.**
+The subset such a provider genuinely gives for free — email verification, password reset,
+MFA, SSO — is precisely the subset this deployment does not need yet (A5 is answered with
+invite codes instead, which need no email pipeline at all).
+
+Against adoption: moving `users` to a different database means either a cross-database join
+`identity_keys`/`one_time_keys`/`messages` cannot do, or rewriting that join across four
+tables in the one file this document already calls unrebuildable; `auth.user_for_token` runs
+on every request after A1, so a network round trip there replaces an in-process read with
+one, in a codebase whose rule is that timeouts sit above *measured* cost; and `--workers 1`
+plus one event loop (RUNBOOK §9) is a stated invariant, so the horizontal-scale problem a
+shared session store solves does not exist here yet.
+
+Revisit when any ONE of these becomes true:
+
+| Trigger | Why it changes the answer |
+|---|---|
+| Self-serve registration by external customers | Invite codes stop scaling; email verification becomes mandatory, and hand-rolled verification is the classic place to reintroduce what this hardening pass exists to catch |
+| MFA required by a customer or contract | TOTP enrolment, recovery codes and rate-limited verification are a genuinely large surface to build well |
+| SSO/SAML/SCIM asked for by a buyer | Not worth building at any team size |
+| More than one uvicorn worker or more than one host | Sessions, rate-limit counters and the LLM budget all become cross-process problems |
+| Password reset by email becomes a support burden | Today it is `python -m server.admin_cli reset-password <user>` for a handful of known people |
+
+If that day comes, what moves is **`users` + `sessions` only**: add `users.external_id TEXT
+UNIQUE` (a new ladder entry), keep `users.id` as the local integer PK so every other table is
+untouched, and reduce `user_for_token` to "verify the provider's JWT, look up the local row
+by `external_id`." What never moves: FERC/EIA/PUC/RAG (caches with an upstream), the quote
+cache, Olm ciphertext and key material (moving E2EE ciphertext to a third party is a
+downgrade in the one place this product has a real confidentiality story), and the modeling
+stores (deliberately unpersisted, `server/modeling/store.py`).
 
 ## 10. Design decisions worth preserving
 

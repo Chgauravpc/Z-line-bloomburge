@@ -246,13 +246,13 @@ def test_the_tool_assembles_from_a_ticker_alone(seeded):
     assert out["status"].startswith("ratio sheet built")
     assert out["asOf"] == "2025-12-31"
     assert session.download["filename"].endswith(".xlsx")
-    assert store.workbooks.get(session.download["token"])["data"][:2] == b"PK"
+    assert store.workbooks.get(session.download["token"], owner=session.owner_id)["data"][:2] == b"PK"
 
 
 def test_the_tool_converts_to_millions_so_a_ratio_is_not_scaled_by_a_million(seeded):
     session = mc.Session(None)
     mc._build_ratios(session, "NGC")
-    data = store.workbooks.get(session.download["token"])["data"]
+    data = store.workbooks.get(session.download["token"], owner=session.owner_id)["data"]
     # Revenue of 1.0e9 absolute becomes 1,000 in millions; the margin is unit-free either way,
     # but net working capital is not, and would read as 100,000,000 rather than 100.
     assert evaluator(data).at("Net working capital") == pytest.approx(100.0)
