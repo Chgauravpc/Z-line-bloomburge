@@ -196,3 +196,63 @@ def test_bus_factory_selects_redis_when_configured(monkeypatch):
         assert isinstance(pubsub.bus(), pubsub._RedisBus)
     finally:
         pubsub.reset_bus_for_tests()
+
+
+# --- shutdown(): the bug found by review, not by a test -- the listen task was created but
+# never cancelled anywhere, so a STATE_BACKEND=redis process leaked it (and its open Redis
+# connections) forever on every teardown. ------------------------------------------------
+
+def test_memory_bus_shutdown_is_a_harmless_noop(make_bus):
+    async def run():
+        b = make_bus()
+        await b.subscribe("ch", lambda payload: asyncio.sleep(0))
+        await b.shutdown()
+        # Still usable afterwards -- shutdown() on the memory bus has nothing to tear down.
+        await b.publish("ch", {"x": 1})
+
+    asyncio.run(run())
+
+
+def test_redis_bus_shutdown_cancels_the_listen_task():
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        pytest.skip("REDIS_URL not set")
+
+    async def run():
+        b = pubsub._RedisBus(url)
+        handler, _wait = await _collect(1)
+        await b.subscribe("ch", handler)
+        assert b._listen_task is not None
+        assert not b._listen_task.done()
+
+        await b.shutdown()
+
+        assert b._listen_task is None
+
+    asyncio.run(run())
+
+
+def test_redis_bus_shutdown_is_safe_to_call_when_never_subscribed():
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        pytest.skip("REDIS_URL not set")
+
+    async def run():
+        b = pubsub._RedisBus(url)
+        await b.shutdown()  # no subscribe() call was ever made -- _listen_task is still None
+
+    asyncio.run(run())
+
+
+def test_redis_bus_shutdown_is_safe_to_call_twice():
+    url = os.environ.get("REDIS_URL")
+    if not url:
+        pytest.skip("REDIS_URL not set")
+
+    async def run():
+        b = pubsub._RedisBus(url)
+        await b.subscribe("ch", lambda payload: asyncio.sleep(0))
+        await b.shutdown()
+        await b.shutdown()  # must not raise the second time
+
+    asyncio.run(run())

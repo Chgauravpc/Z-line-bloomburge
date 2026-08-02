@@ -28,6 +28,7 @@ thread-pool-offloaded blocking call.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from typing import Any, Awaitable, Callable, Protocol
@@ -43,6 +44,12 @@ class Bus(Protocol):
     async def subscribe(self, channel: str, handler: Handler) -> None: ...
     async def unsubscribe(self, channel: str, handler: Handler) -> None: ...
     async def publish(self, channel: str, message: dict) -> None: ...
+    async def shutdown(self) -> None:
+        """Called once, at process shutdown (server/main.py's lifespan). _MemoryBus has
+        nothing to clean up -- no background task, no network connection -- but every Bus
+        implementation gets this method so main.py can call it unconditionally rather than
+        branching on which backend is active."""
+        ...
 
 
 class _MemoryBus:
@@ -62,6 +69,9 @@ class _MemoryBus:
     async def publish(self, channel: str, message: dict) -> None:
         for handler in list(self._subscribers.get(channel, [])):
             await handler(message)
+
+    async def shutdown(self) -> None:
+        pass
 
 
 class _RedisBus:
@@ -126,6 +136,25 @@ class _RedisBus:
 
     async def publish(self, channel: str, message: dict) -> None:
         await self._client.publish(channel, json.dumps(message))
+
+    async def shutdown(self) -> None:
+        """Cancels the background listen task and closes both the pubsub subscription and
+        the underlying client connection. Found missing by direct review, not by a test --
+        the task was created (in _ensure_listening) but nothing anywhere ever cancelled it, so
+        a `STATE_BACKEND=redis` process leaked one running task (and its open connections)
+        every time this bus was torn down, e.g. between test runs reusing the same event loop,
+        or on a real process restart racing a still-in-flight get_message() call."""
+        if self._listen_task is not None:
+            self._listen_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._listen_task
+            self._listen_task = None
+        # aclose(), not the deprecated close() (redis-py 5.0.1+) -- close() still works today
+        # but warns, and this is new code with no reason to start already-deprecated.
+        with contextlib.suppress(Exception):
+            await self._pubsub.aclose()
+        with contextlib.suppress(Exception):
+            await self._client.aclose()
 
 
 _bus: Any = None

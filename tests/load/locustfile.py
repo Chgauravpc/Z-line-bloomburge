@@ -29,9 +29,12 @@ Three scenarios, matching the plan's own design:
   actually exercises STREAM_MAX_CLIENTS and the shared CLIENTS registry under concurrency
   (the state O1 is about moving out of a single process).
 - CopilotUser: exercises /api/copilot's request latency under load, deliberately staying under
-  the per-user daily LLM budget (config.LLM_DAILY_REQUEST_BUDGET_PER_USER) -- this measures
-  server load and latency, not the budget system, which already has its own test coverage
-  (tests/test_llm_budget*.py). Running it hard enough to trip that limit would be re-testing
+  BOTH the per-user daily LLM budget (config.LLM_DAILY_REQUEST_BUDGET_PER_USER) AND a run-wide
+  cap on the account-wide budget (config.LLM_DAILY_REQUEST_BUDGET) -- the per-user cap alone
+  multiplies with concurrent user count and can exhaust the much smaller account-wide ceiling
+  at the very concurrency levels this harness is meant to run at. This measures server load and
+  latency, not the budget system, which already has its own test coverage
+  (tests/test_llm_budget*.py). Running it hard enough to trip either limit would be re-testing
   something already covered, not measuring something new.
 
 Every route below requires a session (O2/A1), so `on_start` registers (or logs in, on a
@@ -67,9 +70,26 @@ _HEARTBEAT_INTERVAL_SEC = 20
 # How long a single QuoteStreamUser holds one socket open before cycling to a fresh connection
 # (so a long soak run exercises reconnect/accept churn too, not just one socket's whole life).
 _WS_HOLD_SEC = int(os.environ.get("LOCUST_WS_HOLD_SEC", "300"))
-# CopilotUser's self-imposed cap, well under LLM_DAILY_REQUEST_BUDGET_PER_USER (12 by default) --
-# see the module docstring for why this must not be "as many as possible".
+# CopilotUser's self-imposed PER-USER cap, well under LLM_DAILY_REQUEST_BUDGET_PER_USER (12 by
+# default) -- see the module docstring for why this must not be "as many as possible".
 _MAX_COPILOT_REQUESTS = min(4, max(1, config.LLM_DAILY_REQUEST_BUDGET_PER_USER // 3))
+
+# Found on review, not in the first pass: a per-user cap alone MULTIPLIES with concurrent user
+# count, and this harness is explicitly meant to run at 10/100/1000 users (docs/RUNBOOK.md
+# §10). At 100 users x 4 requests each, that's 400 requests against the much smaller
+# ACCOUNT-WIDE ceiling (LLM_DAILY_REQUEST_BUDGET, 50/day by default) -- enough to exhaust the
+# whole account's daily copilot budget for every real user, not just this load test. This
+# run-wide counter bounds total copilot spend regardless of how many simulated users are
+# running, leaving the rest of the account's daily budget for real traffic.
+#
+# itertools.count() rather than a plain `int += 1`: next() reads-and-increments in one atomic
+# call, safe across Locust's cooperatively-scheduled greenlets within ONE process. This only
+# coordinates within a single Locust process -- distributed Locust (`--processes`) would need
+# a cross-process counter (the same Redis this app already supports for STATE_BACKEND=redis
+# would be the natural choice) if this harness is ever run that way; not built here since
+# nothing in this repo's own CI job runs Locust distributed.
+_ACCOUNT_WIDE_COPILOT_BUDGET = max(1, config.LLM_DAILY_REQUEST_BUDGET // 2)
+_copilot_requests_sent = itertools.count()
 
 
 def _credentials() -> tuple[str, str]:
@@ -177,6 +197,8 @@ class CopilotUser(_AuthedHttpUser):
     def ask_a_question(self):
         if self._questions_sent >= _MAX_COPILOT_REQUESTS:
             return  # stay under the per-user daily ceiling for the rest of this run
+        if next(_copilot_requests_sent) >= _ACCOUNT_WIDE_COPILOT_BUDGET:
+            return  # stay under the account-wide ceiling regardless of concurrent user count
         self._questions_sent += 1
         self.client.post("/api/copilot", json={"question": "what is AAPL trading at"},
                           name="/api/copilot")

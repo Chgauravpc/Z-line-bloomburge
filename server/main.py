@@ -1,8 +1,10 @@
 import asyncio
+import concurrent.futures
 import contextlib
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
@@ -10,8 +12,8 @@ from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
 from server import (audit, auth, config, eia_client, embeddings, ferc_client, ferc_project,
-                    ferc_store, fred_client, metrics, news_client, puc_client, ratelimit,
-                    rag_index, rag_store, sec_client, spa, stream_client, yf_client)
+                    ferc_store, fred_client, metrics, news_client, puc_client, pubsub,
+                    ratelimit, rag_index, rag_store, sec_client, spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
 from server.logging_config import RequestIDMiddleware, configure_logging
@@ -342,8 +344,60 @@ async def _earnings_loop():
     await _loop("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings)
 
 
+class _DaemonThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """Same as ThreadPoolExecutor, except every worker thread is a daemon. See lifespan()'s
+    own comment for why this exists -- there is no public daemon= kwarg on the stdlib class.
+
+    `Thread.daemon` can only be set BEFORE `.start()` -- setting it after raises
+    `RuntimeError: cannot set daemon status of active thread` (found the hard way: the first
+    version of this override called super()._adjust_thread_count() first and flipped the flag
+    afterward, which crashed the very first asyncio.to_thread() call at container startup,
+    since CPython's own _adjust_thread_count() already calls `.start()` before returning).
+    Fixed by temporarily making every `threading.Thread(...)` constructed during that one call
+    default to `daemon=True`, so the flag is set at construction time like it has to be.
+
+    The `Any`-typed indirection below is deliberate, not a workaround for a real mypy finding:
+    reassigning `threading.Thread` itself is exactly what this needs to do, and there is no
+    type that honestly describes "the stdlib Thread class, temporarily", so this opts out of
+    static checking for that one dynamic operation rather than silencing a real error with
+    `# type: ignore` (none of which exist elsewhere in server/)."""
+
+    def _adjust_thread_count(self) -> None:
+        import threading
+
+        threading_module: Any = threading
+        real_thread = threading_module.Thread
+
+        def _daemon_thread(*args, **kwargs):
+            kwargs.setdefault("daemon", True)
+            return real_thread(*args, **kwargs)
+
+        threading_module.Thread = _daemon_thread
+        try:
+            super()._adjust_thread_count()
+        finally:
+            threading_module.Thread = real_thread
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Found by actually running the built container and sending it a real SIGTERM (`docker
+    # stop`), not by inspection: every background loop below uses asyncio.to_thread() for its
+    # blocking yfinance/SEC/FERC/EIA/PUC calls, which dispatches to the event loop's DEFAULT
+    # executor. That executor's worker threads are non-daemon by design, so Python's own
+    # interpreter-exit sequence (concurrent.futures.thread's atexit hook) blocks full process
+    # exit until every in-flight blocking call finishes -- observed taking 15s+ after uvicorn's
+    # own "Finished server process" log line, for a sweep that can legitimately run up to
+    # QUOTES_TIMEOUT_SEC=420s. Every orchestrator's SIGTERM grace period (Docker's default is
+    # 10s; this repo's own HEALTHCHECK-adjacent stop timeout would need to be much larger
+    # otherwise) is nowhere near that, so the container was being SIGKILLed instead of exiting
+    # cleanly on every real restart. A daemon thread is killed outright at process exit rather
+    # than joined -- the right trade-off here, since every one of these calls already degrades
+    # gracefully on its own next cycle (_loop's own try/except+retry) if interrupted; losing one
+    # in-flight fetch to a restart is not a correctness problem the way it would be for a
+    # database write (those go through server.db.get_db's commit/rollback, not this executor).
+    asyncio.get_running_loop().set_default_executor(_DaemonThreadPoolExecutor())
+
     init_db()
     await refresh_housekeeping()
     if config.FERC_ENABLED:
@@ -471,6 +525,12 @@ async def lifespan(app: FastAPI):
     for ws in list(messages.CONNECTIONS.values()):
         with contextlib.suppress(Exception):
             await ws.close(code=1012)
+
+    # O1. Under STATE_BACKEND=redis, stream.broadcast_loop and every ws_messages connection
+    # subscribed through pubsub.bus(), which (for _RedisBus) means a background listen task
+    # and open Redis connections -- nothing above touches those. Under the default memory
+    # bus this is a no-op (_MemoryBus.shutdown() does nothing, by design).
+    await pubsub.bus().shutdown()
 
 
 app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,

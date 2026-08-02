@@ -226,6 +226,14 @@ server can prevent for you.
 sweep key, the last measured sweep duration, stream/message WebSocket registry sizes, and the
 account-wide (and, given `?username=`, per-user) LLM request budget usage.
 
+**Uptime monitoring (OBS6) is NOT wired up, and `/api/healthz` existing does not close this on
+its own.** Nobody currently learns the service is down except a user reporting it — this needs
+an external service actually polling the endpoint and paging someone, which is a vendor/budget
+decision (an UptimeRobot/Better Uptime/Pingdom account, or whatever your platform's own health
+check already provides) the same way OBS5's error-tracking provider was left open rather than
+guessed. Point whichever service you pick at `GET /api/healthz` (not `/api/readyz` — see above
+for why) on an interval matched to how fast you want to know, and alert on anything but 200.
+
 **Logs are one JSON object per line now** (`server/logging_config.py`), each carrying a
 `request_id` that's also echoed back as the `X-Request-ID` response header — matching a user's
 bug report to a log line no longer requires guessing from a timestamp. The existing `grep`
@@ -679,23 +687,39 @@ looks fine.
 `zentinel-ai/dist/client`, a `python:3.13-slim` stage runs uvicorn against it — both base
 images pinned by digest. It bakes in `ZLCG_ENV=production` and expects everything else
 (`OPENROUTER_API_KEY`, `FERC_API_KEY`, `EIA_API_KEY`, `ZLCG_DATA_DIR` pointed at a mounted
-volume, `ZLCG_SESSION_COOKIE_SECURE=true` behind TLS, ...) from the environment, per the table
-below. It ships `static/vendor/` and `docs/` (both required at import/runtime — see the
-Dockerfile's own comments for exactly why) and excludes everything `.dockerignore` lists,
-most importantly `.env` and any stray `*.db` — baking either into an image layer is a
-credential leak into every registry that image reaches.
+volume, `ZLCG_SESSION_COOKIE_SECURE=true` behind TLS, `ZLCG_FORWARDED_ALLOW_IPS` set to the
+REAL reverse-proxy address once one exists, ...) from the environment, per the table below. It
+runs as a non-root user (`zlcg`, created and given ownership of `/app` in the same build stage)
+and ships `static/vendor/` and `docs/` (both required at import/runtime — see the Dockerfile's
+own comments for exactly why) and excludes everything `.dockerignore` lists, most importantly
+`.env` and any stray `*.db` — baking either into an image layer is a credential leak into every
+registry that image reaches.
 
 ```bash
 docker build -t zlcg-terminal --build-arg GIT_SHA="$(git rev-parse --short HEAD)" .
 docker run -p 8000:8000 --env-file .env -e ZLCG_ENV=production zlcg-terminal
 ```
 
+**Graceful shutdown can legitimately take a few minutes, not seconds — set your stop timeout
+accordingly.** Measured, not guessed: `docker stop` a running container and it can take up to
+~180s (a sweep loop's own retry/backoff, `FETCH_MAX_RETRIES` × `RATE_LIMIT_COOLDOWN_SEC`,
+`server/config.py`) before the process exits on its own, even though uvicorn's own async
+shutdown (cancelling background loops, draining WebSockets) completes within a second or two.
+`server/main.py`'s `_DaemonThreadPoolExecutor` makes this *bounded* rather than an indefinite
+hang, but it is not instant — see the Dockerfile's own "GRACEFUL SHUTDOWN TIMING" comment for
+the full reasoning. `docker-compose.yml` sets `stop_grace_period: 240s` accordingly; the
+equivalent Kubernetes setting is `terminationGracePeriodSeconds`. A shorter grace period isn't
+a correctness bug (nothing here is a multi-step transaction a SIGKILL would corrupt), just a
+lost clean exit on every restart.
+
 `docker-compose.yml` is the same image plus a named volume for `ZLCG_DATA_DIR` and a
 healthcheck against `/api/healthz` — local/staging parity, **not** a production recipe on its
 own (no TLS termination, no replica pinning — those stay platform decisions, see the table in
-`docs/plans/RELIABILITY-OPS-PLAN.md`'s O4 §6). Deliberately no Redis service in it: O1 is still
-open, and adding Redis here before anything reads it would be exactly the kind of speculative
-dependency this repo's conventions argue against.
+`docs/plans/RELIABILITY-OPS-PLAN.md`'s O4 §6). Deliberately no Redis service in it by default:
+O1's code is done (`STATE_BACKEND=redis` is real and tested), but adding a Redis service to
+THIS file only matters once running more than one replica is an actual platform decision
+someone has made, not something to wire in speculatively just because the code supports it —
+see the file's own comment for how to try the redis path locally.
 
 **`--workers 1` in the image's `CMD` is the same constraint as the bare recipe above** — see
 the next section — and is not something to raise from an env var (`DEPLOYMENT-READINESS-SHEET.md`'s
