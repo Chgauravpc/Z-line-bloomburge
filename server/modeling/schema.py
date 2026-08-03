@@ -572,10 +572,51 @@ VARIANCE = ModelType(
           "page."),
 )
 
+# A single income-producing property, priced off its own operations rather than a market comp.
+# NOI rolls up exactly like an income statement's EBIT -- caller rows, engine subtotals -- and
+# the sector-specific piece is what sits below it: a cap-rate valuation, and debt service
+# coverage for a level-payment mortgage, which the tranched cash-sweep schedule elsewhere in
+# this engine is the wrong shape for (a real estate loan amortises on a fixed schedule; there is
+# no sweep and nothing to interact with a second facility).
+REAL_ESTATE = ModelType(
+    key="real_estate",
+    title="Real Estate Pro Forma",
+    sheet="Real Estate",
+    sections=(
+        Section("gross_potential_rent", "Gross potential rent", "Total gross potential rent",
+                required=True, growth="rent_growth"),
+        Section("vacancy_credit_loss", "Vacancy and credit loss",
+                "Total vacancy and credit loss", growth="rent_growth", deduction=True),
+        Section("other_income", "Other income", "Total other income", growth="rent_growth"),
+        Section("operating_expenses", "Operating expenses", "Total operating expenses",
+                required=True, growth="expense_growth", deduction=True),
+    ),
+    derived=(
+        Derived("egi", "Effective gross income",
+                ((1, "gross_potential_rent"), (-1, "vacancy_credit_loss"), (1, "other_income"))),
+        Derived("noi", "Net operating income", ((1, "egi"), (-1, "operating_expenses")),
+                emphasis=True),
+    ),
+    assumptions=(
+        Assumption("cap_rate", "Capitalisation rate", "pct"),
+        # All three or none -- see the all-or-nothing check in validate(). A loan amount with no
+        # rate is not a partial mortgage, it is a debt-service row the reader cannot check.
+        Assumption("loan_amount", "Loan amount", "money", optional=True),
+        Assumption("interest_rate", "Loan interest rate", "pct", optional=True),
+        Assumption("amortization_years", "Loan amortisation, years", "num", optional=True),
+    ),
+    note=("NOI rolls up from the rent roll the caller supplies; property value is STRUCK off it "
+          "at the capitalisation rate, never typed directly, so a value and the NOI it implies "
+          "can never disagree. Debt service coverage and cash-on-cash appear only when a loan "
+          "amount, rate and amortisation are all given -- a fixed-rate, level-payment mortgage, "
+          "not the tranched cash-sweep facility the debt schedule and LBO use, because a single "
+          "real-estate loan amortises on its own schedule with nothing to sweep into."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
                        DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
-                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE)
+                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE)
 }
 
 MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
@@ -1386,6 +1427,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         elif len(forecast) < 2:
             problems.append("at least two holding periods -- an IRR over a single year is just "
                             "the one-year return, and a sweep needs somewhere to deleverage into")
+
+    if model.key == "real_estate":
+        # All or nothing, same reasoning as the DCF's WACC_COMPONENTS: a loan amount with no
+        # rate is not a partial debt-service row, it is one the reader cannot check.
+        loan_keys = ("loan_amount", "interest_rate", "amortization_years")
+        supplied = [k for k in loan_keys if isinstance(assumptions.get(k), (int, float))
+                    and not isinstance(assumptions.get(k), bool)]
+        if supplied and len(supplied) < len(loan_keys):
+            missing = [k for k in loan_keys if k not in supplied]
+            problems.append("the rest of the loan terms for debt service coverage -- "
+                            f"{', '.join(missing)} (or omit all three and leave debt service "
+                            "coverage off the sheet entirely)")
 
     if len(forecast) > config.MODELING_MAX_FORECAST_PERIODS:
         problems.append(f"at most {config.MODELING_MAX_FORECAST_PERIODS} forecast periods "

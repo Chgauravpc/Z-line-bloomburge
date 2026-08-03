@@ -93,4 +93,13 @@ SPECS = {
         {"label":"Revenue","actual":1050,"budget":1000},
         {"label":"Payroll","actual":520,"budget":500,"is_cost":True},
         {"label":"Marketing","actual":80,"budget":100,"is_cost":True}]),
+ # Loan terms included (not just cap_rate) so the audit actually BUILDS the debt-service
+ # block -- same reasoning as three_statement's capex driver above.
+ "real_estate": dict(periods=P, sections={
+        "gross_potential_rent":[{"label":"Rent","values":[1200]}],
+        "vacancy_credit_loss":[{"label":"Vacancy","values":[60]}],
+        "other_income":[{"label":"Parking","values":[30]}],
+        "operating_expenses":[{"label":"Opex","values":[450]}]},
+        assumptions={"cap_rate":0.06,"loan_amount":8000,"interest_rate":0.055,
+                     "amortization_years":25}),
 }

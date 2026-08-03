@@ -155,7 +155,7 @@ function ModelPage() {
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             Statements · Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios ·
-            Credit capacity · 13-week cash · Variance
+            Credit capacity · 13-week cash · Variance · Real Estate
           </p>
         </div>
 
@@ -163,7 +163,7 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Fifteen auditable outputs: the{" "}
+              Sixteen auditable outputs: the{" "}
               <span className="text-foreground">three statements</span> (linked, with a balance
               check that must read zero), an <span className="text-foreground">IB comps table</span>
               , a <span className="text-foreground">DCF</span>, a{" "}
@@ -174,8 +174,9 @@ function ModelPage() {
               <span className="text-foreground">merger model</span>, a{" "}
               <span className="text-foreground">sum-of-the-parts</span>,{" "}
               <span className="text-foreground">debt capacity</span> against your covenants, a{" "}
-              <span className="text-foreground">13-week cash flow</span>, and a{" "}
-              <span className="text-foreground">budget variance</span>. Every derived cell — EV,
+              <span className="text-foreground">13-week cash flow</span>, a{" "}
+              <span className="text-foreground">budget variance</span>, and a{" "}
+              <span className="text-foreground">real estate pro forma</span>. Every derived cell — EV,
               EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
               formula over sourced figures, and each driver traces to its SEC filing on a Sources
               sheet. The copilot never writes a computed number and never invents one; a figure a

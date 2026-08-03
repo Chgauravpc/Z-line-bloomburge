@@ -146,6 +146,14 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
             if role not in tagged:
                 miss(f"capex schedule link to role='{role}'", f"role='{role}' on {where}", cost)
 
+    if model.key == "real_estate":
+        loan_keys = ("loan_amount", "interest_rate", "amortization_years")
+        if not any(_num(assumptions.get(k)) for k in loan_keys):
+            miss("debt service coverage and cash-on-cash",
+                 "assumptions.loan_amount, interest_rate and amortization_years",
+                 "the sheet shows NOI and the cap-rate valuation only -- no way to tell whether "
+                 "the property services its debt or what the levered return looks like")
+
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []
         rows += (spec.get("sections") or {}).get("cost_of_revenue") or []

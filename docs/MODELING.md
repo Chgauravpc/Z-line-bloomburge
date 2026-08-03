@@ -3,13 +3,13 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds fifteen things:** an income statement, a balance sheet, a cash-flow statement, a
+**The agent builds sixteen things:** an income statement, a balance sheet, a cash-flow statement, a
 linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
-covenant-headroom analysis, a 13-week cash flow, and a budget variance. General market/finance
-questions are out of scope here and are redirected to the terminal AI console (⌘/Ctrl-J), which
-has the live-data tools.
+covenant-headroom analysis, a 13-week cash flow, a budget variance, and a real estate pro forma.
+General market/finance questions are out of scope here and are redirected to the terminal AI
+console (⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -812,10 +812,46 @@ Three things are deliberate:
 their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
 accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
 failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
-walks all fifteen types and requires each to either emit a `CHOOSE` or refuse the spec.
+walks all sixteen types and requires each to either emit a `CHOOSE` or refuse the spec.
 
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
+
+### 3n. Real estate pro forma
+
+`build_model` with `model_type: "real_estate"` rolls a rent roll up to net operating income
+(NOI), the way an income statement rolls revenue up to EBIT: sections are the caller's own rows
+(`gross_potential_rent`, an optional `vacancy_credit_loss` and `other_income`, and
+`operating_expenses`), and the engine writes only the subtotals and the two relationships —
+`EGI = gross potential rent − vacancy/credit loss + other income` and `NOI = EGI − operating
+expenses`.
+
+**Property value is struck off NOI, never supplied.** `Property value = NOI / cap_rate` is a
+formula, not an input field — the schema has no place to put a typed value, so a value and the
+NOI beside it can never disagree. This is the same discipline the DCF applies to enterprise
+value and comps applies to the implied share price: a valuation this engine can compute, it
+computes, and never accepts as a literal.
+
+**Debt service coverage and cash-on-cash are all-or-nothing.** They appear only when the caller
+gives `loan_amount`, `interest_rate` and `amortization_years` together; a partial set is refused
+in `validate()` with the same reasoning the DCF's `WACC_COMPONENTS` check uses — a loan amount
+with no rate is not a partial mortgage, it is a debt-service row the reader cannot check.
+Omitting all three builds happily (a cap-rate valuation needs no debt at all) and
+`omitted_blocks()` reports the block as skipped, the same way a three-statement spec with no
+capex driver reports its own missing schedule.
+
+**The mortgage is a level payment, computed with `PMT`, deliberately NOT the tranched
+cash-sweep debt schedule the LBO and `debt_schedule` model types share.** A single real-estate
+loan amortises on its own fixed schedule with a constant annual payment; there is no second
+facility to prioritise against and nothing for a sweep to do, so `=-PMT(rate, years, loan)` is
+the whole debt block. DSCR and cash-on-cash are guarded the same way every ratio in this engine
+is (`_guarded`): an all-cash purchase (`loan_amount: 0`) is a real input, debt service is
+genuinely zero, and the sheet reads `n/m` rather than `#DIV/0!`.
+
+Forecasting works exactly like every other section-based model: `gross_potential_rent`,
+`vacancy_credit_loss` and `other_income` grow on `rent_growth`, `operating_expenses` on
+`expense_growth`, and NOI, valuation, DSCR and cash-on-cash all project into the forecast
+columns for free, because `write_statement` already drives any section carrying a `growth=` key.
 
 ## 4. Conventions — what basis every figure is on
 

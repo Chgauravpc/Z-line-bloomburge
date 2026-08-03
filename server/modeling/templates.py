@@ -2890,6 +2890,61 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- real estate --------------------------------------------------------------------------
+
+def build_real_estate(model: schema.ModelType, spec: dict) -> Workbook:
+    """NOI from the rent roll, a cap-rate valuation struck off it, and -- only when the loan
+    terms are complete -- debt service coverage and cash-on-cash off a level-payment mortgage.
+
+    The mortgage is deliberately NOT the tranched cash-sweep debt schedule the LBO and
+    debt_schedule model types share. A single fixed-rate real-estate loan amortises on its own
+    schedule with a constant payment; there is no second facility to prioritise against and
+    nothing for a sweep to do, so PMT() over the loan terms is the whole debt block.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    write_statement(sheet, model, spec)
+    a = sheet.assumption
+    noi_row = sheet.rows["noi"]
+    b = col(FIRST_DATA_COL)
+
+    sheet.blank()
+    sheet.ws.cell(sheet.cursor, LABEL_COL, "VALUATION").font = SECTION_FONT
+    sheet.cursor += 1
+    r_value = sheet.label_row("Property value (NOI / cap rate)", TOTAL_FONT)
+    for c in sheet.data_cols():
+        _put(sheet, r_value, c, f"={col(c)}{noi_row}/{a('cap_rate')}")
+        sheet.ws.cell(r_value, c).font = TOTAL_FONT
+
+    loan, rate, years = a("loan_amount"), a("interest_rate"), a("amortization_years")
+    if loan and rate and years:
+        sheet.blank()
+        sheet.ws.cell(sheet.cursor, LABEL_COL, "DEBT SERVICE").font = SECTION_FONT
+        sheet.cursor += 1
+        # PMT returns a negative number for a positive loan balance (Excel's outflow
+        # convention), so the leading minus turns it into the positive amount actually paid.
+        r_service = _kv(sheet, "Annual debt service (level payment)",
+                        f"=-PMT({rate},{years},{loan})", bold=True)
+        r_dscr = sheet.label_row("Debt service coverage ratio (NOI / debt service)")
+        r_cf = sheet.label_row("Cash flow after debt service")
+        for c in sheet.data_cols():
+            cl = col(c)
+            _put(sheet, r_dscr, c,
+                _guarded(f"{cl}{noi_row}/{b}{r_service}", f"{b}{r_service}"), fmt=FMT["x"])
+            _put(sheet, r_cf, c, f"={cl}{noi_row}-{b}{r_service}")
+
+        r_equity = _kv(sheet, "Equity invested (entry value less loan)",
+                       f"={b}{r_value}-{loan}", bold=True)
+        r_coc = sheet.label_row("Cash-on-cash return (cash flow after debt service / equity)")
+        for c in sheet.data_cols():
+            _put(sheet, r_coc, c,
+                _guarded(f"{col(c)}{r_cf}/{b}{r_equity}", f"{b}{r_equity}"), fmt=FMT["pct"])
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -2906,4 +2961,5 @@ BUILDERS = {
     "credit_capacity": build_credit_capacity,
     "cash_13week": build_cash_13week,
     "variance": build_variance,
+    "real_estate": build_real_estate,
 }
