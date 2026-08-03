@@ -191,6 +191,8 @@ whether values change.
 ## 3. Health checks
 
 ```bash
+curl -s localhost:8000/api/healthz                # liveness -- process up, no DB/upstream touched
+curl -s localhost:8000/api/readyz                 # readiness -- DB reachable + migrated; 503 otherwise
 curl -s localhost:8000/api/stream/health          # shards, ticks, reconnects
 curl -sI localhost:8000/api/universe | grep -i as-of
 grep -c "refreshed quotes"          server.log    # successes
@@ -204,6 +206,51 @@ Full feature audit — 61 checks across every route, both WebSockets, and fronte
 ```bash
 .venv/Scripts/python.exe -m pytest -q             # 70 unit tests, offline
 ```
+
+### O3 additions: `/api/healthz`, `/api/readyz`, `/api/admin/metrics`, structured logs
+
+`/api/healthz` and `/api/readyz` (`server/routers/health.py`) answer different questions and a
+load balancer's liveness/readiness probes must point at them **respectively**, not
+interchangeably: `/api/healthz` touches nothing and is meant to always answer 200 while the
+process is alive, even during a cold sweep or an upstream outage — pointing a liveness probe at
+`/api/readyz` instead turns a slow-but-recovering data source into a restart loop. `/api/readyz`
+checks the database is reachable and migrated to the current schema version; it deliberately
+does **not** check quote coverage (a cold 1,513-ticker sweep takes ~216 s -- see §2 -- and would
+never look "ready" in time for most orchestrators' startup-probe windows). Both are registered
+under `/api/`, which `spa.py`'s `RESERVED` already claims, so a probe misconfigured against the
+bare path (`/healthz` instead of `/api/healthz`) gets a clean 404 rather than the SPA shell with
+a false-healthy 200 — a probe configuration mistake to catch at review time, not something the
+server can prevent for you.
+
+`GET /api/admin/metrics` (admin-only, alongside `/api/admin/audit`) reports cache coverage per
+sweep key, the last measured sweep duration, stream/message WebSocket registry sizes, and the
+account-wide (and, given `?username=`, per-user) LLM request budget usage.
+
+**Uptime monitoring (OBS6) is NOT wired up, and `/api/healthz` existing does not close this on
+its own.** Nobody currently learns the service is down except a user reporting it — this needs
+an external service actually polling the endpoint and paging someone, which is a vendor/budget
+decision (an UptimeRobot/Better Uptime/Pingdom account, or whatever your platform's own health
+check already provides) the same way OBS5's error-tracking provider was left open rather than
+guessed. Point whichever service you pick at `GET /api/healthz` (not `/api/readyz` — see above
+for why) on an interval matched to how fast you want to know, and alert on anything but 200.
+
+**Logs are one JSON object per line now** (`server/logging_config.py`), each carrying a
+`request_id` that's also echoed back as the `X-Request-ID` response header — matching a user's
+bug report to a log line no longer requires guessing from a timestamp. The existing `grep`
+commands above still work (`message` is a plain string field), and `jq` works better:
+`tail -f server.log | jq -r 'select(.level=="ERROR")'`. Set `ZLCG_LOG_LEVEL` (default `INFO`) to
+change verbosity; nothing loads `.env` for you (§1), so this needs a restart like every other
+setting here.
+
+**No secrets in logs, as a rule, not a habit (OBS8):** ciphertext, password hashes, session
+tokens and API keys must never enter a log line — `D2`/`D4` exist specifically to protect that
+data, and an audit log or a log aggregator is not the place to accidentally keep a second copy.
+`JSONFormatter` redacts common secret-bearing key names (`password`, `token`, `session`,
+`ciphertext`, `api_key`, `cookie`, the E2EE key columns, ...) as a mechanical backstop, but that
+is defence in depth, not the only guard — a log line should never carry a raw request/response
+body in the first place. Retention is whatever your log shipper/aggregator is configured to keep;
+this repo does not manage log rotation itself (stdout only, by design, so a container platform's
+own log collection owns retention).
 
 ---
 
@@ -235,6 +282,19 @@ into the throttle.
 against a 60–70 s healthy sweep, so *every* healthy cycle was cancelled and the quote cache
 never populated at all. **Any timeout must sit above the measured cost of the call it
 guards.**
+
+**Status as of O9 (2026-08-01): `QUOTES_TIMEOUT_SEC` was raised to 420 s** (`config.py`, on the
+1,513-ticker universe's own ~216 s measured cost, roughly the same headroom-over-cost ratio the
+old 180/90 s cap had) since the table above was measured, but **the 2026-07-19 figures above
+have not been re-run against the new timeout** — it is not yet known whether raising the
+timeout resolved the feedback loop or only made it rarer. `tests/load/locustfile.py` is a
+Locust harness for exactly this re-measurement (three scenarios: `/ws/quotes`, `/api/universe`
+polling, and copilot questions kept under the per-user LLM budget so as not to trip a different,
+already-covered limit); run it manually (`locust -f tests/load/locustfile.py`, not part of CI —
+see the file's own header) and record the result as a new §10 table here, in this same shape,
+before deciding whether `_loop`'s retry-into-throttle behaviour still needs a backoff fix. Do
+not add backoff speculatively — if the timeout fix already resolved the feedback loop, backoff
+logic would be defending against a problem that no longer reproduces.
 
 ### 4.2 Copilot returns `COPILOT ERROR`
 
@@ -530,6 +590,58 @@ user_version`, `server/db.py`), at migration 3 as of the auth-hardening plan. Le
 stale claim here would have sent someone to rebuild a thing that already exists — the exact
 mistake CLAUDE.md's audit discipline exists to catch.
 
+**O4/B4 fixed 2026-08-01: a 429 from the SEC CIK-map fetch no longer aborts startup.**
+`lifespan` used to await `sec_client.load_cik_map()` unwrapped; `load_cik_map` degrades
+gracefully on its own (empty map, a warning) but the underlying `_get` *raises*
+`SECRateLimitError` on an HTTP 429, which propagated straight out of `lifespan` and aborted the
+whole process — dangerous under any auto-restart policy, since the restart itself re-triggers
+the same rate limit. Now wrapped in `try`/`except` like the FERC/EIA/PUC/RAG inits beside it.
+
+**O3/PLAT8 fixed 2026-08-01: the RAG doc-embedding background task no longer escapes shutdown.**
+Its return value used to be discarded rather than tracked in the `tasks` list shutdown
+cancels/awaits, so it ran undetected past process shutdown. It's tracked separately now (not
+cancelled — `asyncio.to_thread` can't be interrupted mid-thread — but awaited with a
+`ZLCG_RAG_SHUTDOWN_GRACE_SEC` grace period, default 10 s, before being abandoned). Separately,
+in-flight `/ws/quotes` and `/ws/messages` sockets are now sent a close frame on shutdown instead
+of silently dropped from their registries, so a client fails over immediately rather than
+waiting up to `HEARTBEAT_TIMEOUT_SEC` (40 s) for the TCP connection to notice.
+
+**O1 finished 2026-08-01: Redis-backed shared state, behind a flag that defaults to today's
+behaviour.** `server/state_backend.py` (a `KVBackend` seam behind `cache.py`/
+`modeling/store.py`) and `server/pubsub.py` (Redis pub/sub fan-out for the two WebSocket
+registries, `stream.py`'s `CLIENTS` and `messages.py`'s `CONNECTIONS`) are both implemented
+and tested against a real Redis instance -- not just the default path. Set
+`ZLCG_STATE_BACKEND=redis` and `ZLCG_REDIS_URL=redis://...` to turn it on; unset (the default,
+`memory`), every one of these behaves exactly as it did before either module existed.
+
+**This closes the correctness gap `--workers 1` exists to route around, but does not retire
+the constraint by itself** -- turning `STATE_BACKEND=redis` on is necessary, not sufficient,
+for `--workers N` or N replicas to be safe: `DEPLOYMENT-READINESS-SHEET.md`'s `PLAT2` (replica
+count pinned to exactly one) is a platform decision for whoever runs this, gated on actually
+wanting to scale, not something this code change flips on its own. `STREAM_MAX_CLIENTS`
+(§below) is also a **per-process** cap even under the redis backend -- a deliberate choice,
+recorded in `server/routers/stream.py`'s own comment, over a cluster-wide counter that would
+need its own crash-safe decrement story for a bound whose only job is protecting one worker's
+own broadcast fan-out cost.
+
+**O4/B1 finished 2026-08-01: the remaining deployment settings are env-driven.** `ZLCG_ENV`
+(`development` default), `ZLCG_DATA_DIR` (below), `ZLCG_SEC_USER_AGENT`, `ZLCG_SPA_CLIENT_DIR`,
+and all nine feature flags (`ZLCG_STREAM_ENABLED`, `ZLCG_SEC_ENABLED`, `ZLCG_FERC_ENABLED`,
+`ZLCG_EIA_ENABLED`, `ZLCG_PUC_ENABLED`, `ZLCG_LLM_ENABLED`, `ZLCG_EMBEDDINGS_ENABLED`,
+`ZLCG_ANALYSIS_ENABLED`, `ZLCG_MODELING_ENABLED`) can now be set without a code change — a
+staging environment can turn LLM off, for instance, and not spend money on every smoke test.
+`SESSION_COOKIE_SECURE` moved earlier, as part of the auth-hardening sweep; this closes the
+rest of the same finding.
+
+**O4/B2 finished 2026-08-01: `ZLCG_DATA_DIR` relocates all five SQLite files off the source
+tree**, and the live inconsistency this uncovered is fixed: `db.get_db()` used to be the one
+store connection helper that ignored an explicit `db_path` override (every other store's
+`get_*_db()` already took one). Unset (the default), every store resolves its path exactly as
+before — this changes nothing until an operator sets it. `zlcg.db` specifically still depends
+on the Supabase migration (`docs/plans/DATA-PROTECTION-SUPABASE.md`) before treating a
+container's filesystem as disposable for it — the other four (`ferc.db`, `eia.db`, `puc.db`,
+`rag.db`) are rebuildable caches and only need `ZLCG_DATA_DIR` pointed at a persistent volume.
+
 **On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
 contract and no stability guarantee, and reintroduces PDF storage (15–30 GB/year), OCR,
@@ -569,19 +681,73 @@ Then a TLS-terminating reverse proxy in front on 443, forwarding **everything** 
 headers through, or `/ws/quotes` fails and the grid stops ticking while the rest of the app
 looks fine.
 
+### O4/B6: the container image, if self-hosting on a container platform instead
+
+`Dockerfile` (repo root) is a two-stage build — a `node:22-slim` stage builds
+`zentinel-ai/dist/client`, a `python:3.13-slim` stage runs uvicorn against it — both base
+images pinned by digest. It bakes in `ZLCG_ENV=production` and expects everything else
+(`OPENROUTER_API_KEY`, `FERC_API_KEY`, `EIA_API_KEY`, `ZLCG_DATA_DIR` pointed at a mounted
+volume, `ZLCG_SESSION_COOKIE_SECURE=true` behind TLS, `ZLCG_FORWARDED_ALLOW_IPS` set to the
+REAL reverse-proxy address once one exists, ...) from the environment, per the table below. It
+runs as a non-root user (`zlcg`, created and given ownership of `/app` in the same build stage)
+and ships `static/vendor/` and `docs/` (both required at import/runtime — see the Dockerfile's
+own comments for exactly why) and excludes everything `.dockerignore` lists, most importantly
+`.env` and any stray `*.db` — baking either into an image layer is a credential leak into every
+registry that image reaches.
+
+```bash
+docker build -t zlcg-terminal --build-arg GIT_SHA="$(git rev-parse --short HEAD)" .
+docker run -p 8000:8000 --env-file .env -e ZLCG_ENV=production zlcg-terminal
+```
+
+**Graceful shutdown can legitimately take a few minutes, not seconds — set your stop timeout
+accordingly.** Measured, not guessed: `docker stop` a running container and it can take up to
+~180s (a sweep loop's own retry/backoff, `FETCH_MAX_RETRIES` × `RATE_LIMIT_COOLDOWN_SEC`,
+`server/config.py`) before the process exits on its own, even though uvicorn's own async
+shutdown (cancelling background loops, draining WebSockets) completes within a second or two.
+`server/main.py`'s `_DaemonThreadPoolExecutor` makes this *bounded* rather than an indefinite
+hang, but it is not instant — see the Dockerfile's own "GRACEFUL SHUTDOWN TIMING" comment for
+the full reasoning. `docker-compose.yml` sets `stop_grace_period: 240s` accordingly; the
+equivalent Kubernetes setting is `terminationGracePeriodSeconds`. A shorter grace period isn't
+a correctness bug (nothing here is a multi-step transaction a SIGKILL would corrupt), just a
+lost clean exit on every restart.
+
+`docker-compose.yml` is the same image plus a named volume for `ZLCG_DATA_DIR` and a
+healthcheck against `/api/healthz` — local/staging parity, **not** a production recipe on its
+own (no TLS termination, no replica pinning — those stay platform decisions, see the table in
+`docs/plans/RELIABILITY-OPS-PLAN.md`'s O4 §6). Deliberately no Redis service in it by default:
+O1's code is done (`STATE_BACKEND=redis` is real and tested), but adding a Redis service to
+THIS file only matters once running more than one replica is an actual platform decision
+someone has made, not something to wire in speculatively just because the code supports it —
+see the file's own comment for how to try the redis path locally.
+
+**`--workers 1` in the image's `CMD` is the same constraint as the bare recipe above** — see
+the next section — and is not something to raise from an env var (`DEPLOYMENT-READINESS-SHEET.md`'s
+`PLAT1`–`PLAT4`: an env var that must never be changed is an invitation).
+
 ### `--workers 1` is not a placeholder
 
-The quote cache (`server/cache.py`) is a plain dict in the process, and so are the modeling
-copilot's upload and workbook stores (`server/modeling/store.py`). With two workers you get:
+The quote cache (`server/cache.py`) is a plain dict in the process by default, and so are the
+modeling copilot's upload and workbook stores (`server/modeling/store.py`) -- "by default"
+because as of O1 both now sit behind `server/state_backend.py`'s `KVBackend` seam, which
+CAN be Redis (`ZLCG_STATE_BACKEND=redis`). With the default `memory` backend and two workers
+you get:
 
 - **a download token minted on worker A and redeemed on worker B → 404 "expired"**, at
   random, roughly half the time;
 - two independent sets of background refresh loops hitting yfinance and SEC, doubling the
-  request rate into sources that already rate-limit (see §4.1);
-- two caches disagreeing, so the same reload shows different prices.
+  request rate into sources that already rate-limit (see §4.1) -- **this one is unaffected by
+  the redis backend**, since each worker's own sweep loops keep running independently either
+  way; O1 fixes the shared-state disagreement, not the duplicated upstream polling;
+- two caches disagreeing, so the same reload shows different prices;
+- `/ws/quotes` and `/ws/messages` pushes only reaching whichever worker happens to hold the
+  socket, since each worker's `CLIENTS`/`CONNECTIONS` registry only ever knew about its own
+  sockets -- `server/pubsub.py`'s Redis fan-out is what fixes this specific one.
 
-Scale by making one process bigger, not by adding workers, unless the caches move to
-something shared first.
+Scale by making one process bigger, not by adding workers, **unless** `ZLCG_STATE_BACKEND=redis`
+is set with a real `ZLCG_REDIS_URL`, which closes the state-sharing half of this -- and even
+then, replica count is a platform decision (`DEPLOYMENT-READINESS-SHEET.md`'s `PLAT2`) to make
+deliberately, not something to flip because the code now supports it.
 
 ### Before the first TLS deploy
 

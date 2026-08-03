@@ -1,0 +1,87 @@
+name: load-test
+
+# O9. workflow_dispatch ONLY -- this is a multi-minute (often hour-long, to reproduce
+# RUNBOOK.md §4.1's original measurement window) run against a real running instance, and
+# does not belong anywhere near tests.yml's per-push/per-PR fast feedback loop. Trigger it by
+# hand from the Actions tab, or `gh workflow run load-test.yml -f duration=1h -f users=200`.
+#
+# Runs against a throwaway instance of THIS repo's own server on the runner, with
+# ZLCG_REGISTRATION_MODE=open and every non-essential upstream feature disabled (SEC/FERC/EIA/
+# PUC/embeddings) -- this measures the quote-sweep/WebSocket path §4.1 is actually about, not
+# whether an unrelated upstream is reachable from a GitHub-hosted runner.
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "Locust run duration, e.g. 5m, 1h (RUNBOOK.md's original measurement used ~1h)"
+        required: false
+        default: "5m"
+      users:
+        description: "Peak concurrent simulated users (RUNBOOK.md §10 wants 10 / 100 / 1000)"
+        required: false
+        default: "10"
+
+permissions:
+  contents: read
+
+jobs:
+  locust:
+    runs-on: ubuntu-latest
+    # Generous headroom over the requested duration for setup/teardown/report upload -- a hard
+    # cap so a stuck run doesn't burn CI minutes indefinitely, not a measurement of anything.
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Start the server against a throwaway database
+        env:
+          ZLCG_REGISTRATION_MODE: open
+          ZLCG_SEC_ENABLED: "false"
+          ZLCG_FERC_ENABLED: "false"
+          ZLCG_EIA_ENABLED: "false"
+          ZLCG_PUC_ENABLED: "false"
+          ZLCG_EMBEDDINGS_ENABLED: "false"
+        run: |
+          python -m uvicorn server.main:app --host 127.0.0.1 --port 8000 \
+            > server.log 2>&1 &
+          echo $! > server.pid
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/api/healthz > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/api/healthz
+
+      - name: Run locust headless
+        run: |
+          locust -f tests/load/locustfile.py --host http://127.0.0.1:8000 \
+            --headless --users "${{ inputs.users }}" --spawn-rate 5 \
+            --run-time "${{ inputs.duration }}" \
+            --csv=locust_report --html=locust_report.html
+
+      - name: Server-side sweep/reconnect counters (RUNBOOK.md §4.1's own measurement)
+        if: always()
+        run: |
+          echo "sweep failures: $(grep -c 'refresh loop quotes failed' server.log || true)"
+          curl -sf http://127.0.0.1:8000/api/stream/health || true
+
+      - name: Stop the server
+        if: always()
+        run: kill "$(cat server.pid)" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: locust-report
+          path: |
+            locust_report*
+            server.log
+          retention-days: 14

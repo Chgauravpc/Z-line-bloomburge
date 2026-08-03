@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 # The only environment reads in this file. Everything else here is a constant, and that is
 # deliberate: a value that can differ between two deployments is a value that can differ
@@ -1676,25 +1677,28 @@ ECON_REFRESH_SEC = 60 * 60
 
 HISTORY_CACHE_TTL_SEC = 60
 
-STREAM_ENABLED = True
+STREAM_ENABLED = _env_bool("ZLCG_STREAM_ENABLED", True)
 STREAM_SHARD_SIZE = 90
 STREAM_RECONNECT_MAX_SEC = 60
 
 STREAM_PUSH_MS = 250
 
-SEC_ENABLED = True
-SEC_USER_AGENT = "ZLCG Terminal zlinecapital@gmail.com"
+SEC_ENABLED = _env_bool("ZLCG_SEC_ENABLED", True)
+# SEC mandates a real, monitored contact in this header and 403s a request without one
+# (sec_client.py) -- env-driven (O4/B1) so a fork or a different deployment can point 403s
+# at whoever actually operates it, rather than editing source to change a contact address.
+SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "ZLCG Terminal zlinecapital@gmail.com")
 SEC_REFRESH_SEC = 24 * 60 * 60
 SEC_INSIDER_MAX = 15
 
-FERC_ENABLED = True
+FERC_ENABLED = _env_bool("ZLCG_FERC_ENABLED", True)
 FERC_API_BASE = "https://api.data.ferc.gov/v1"
 FERC_REFRESH_SEC = 24 * 60 * 60
 FERC_MAX_DATASET_ROWS = 500_000
 FERC_TIMEOUT_SEC = (10, 120)
 FERC_RATE_LIMIT_PER_HOUR = 1000
 
-EIA_ENABLED = True
+EIA_ENABLED = _env_bool("ZLCG_EIA_ENABLED", True)
 EIA_API_BASE = "https://api.eia.gov/v2"
 EIA_REFRESH_SEC = 24 * 60 * 60
 EIA_TIMEOUT_SEC = 20
@@ -1718,12 +1722,12 @@ EIA_ROUTES = [
     },
 ]
 
-PUC_ENABLED = True
+PUC_ENABLED = _env_bool("ZLCG_PUC_ENABLED", True)
 PUC_REFRESH_SEC = 24 * 60 * 60
 PUC_SYNC_LIMIT = 200
 PUC_STATE_SOCRATA_CONFIGS: dict[str, dict] = {}
 
-LLM_ENABLED = True
+LLM_ENABLED = _env_bool("ZLCG_LLM_ENABLED", True)
 # gpt-oss-20b leads because it actually emits tool calls. Nemotron does so for a single
 # trivial tool, but with this codebase's real tool sets it writes an imitation of a call --
 # {"tool": "get_financial_data", ...} as message TEXT, naming a tool that does not exist --
@@ -1769,7 +1773,7 @@ FERC_SQL_TIMEOUT_SEC = 3.0
 DOCS_TOOL_MAX_SECTIONS = 3
 DOCS_TOOL_MAX_CHARS = 1200
 
-EMBEDDINGS_ENABLED = True
+EMBEDDINGS_ENABLED = _env_bool("ZLCG_EMBEDDINGS_ENABLED", True)
 EMBEDDINGS_API_URL = "https://api.voyageai.com/v1/embeddings"
 EMBEDDINGS_MODEL = "voyage-3.5-lite"
 EMBEDDINGS_INPUT_TYPE = True
@@ -1787,7 +1791,7 @@ SEC_RAG_FORMS = ("10-K", "10-Q")
 # Report generation is one metered LLM request (see llm.run_tools with no tools), cached
 # per (ticker, capital, horizon) so switching tabs never re-spends it. Gated the same way
 # SEC/MODELING are -- a Python constant, not an env var, checked at router-registration time.
-ANALYSIS_ENABLED = True
+ANALYSIS_ENABLED = _env_bool("ZLCG_ANALYSIS_ENABLED", True)
 ANALYSIS_HISTORY_PERIOD = "1Y"  # key into PERIOD_MAP; the lookback for vol/VaR/drawdown/scenarios
 ANALYSIS_RISK_FREE_RATE_ANNUAL = 0.04  # Sharpe ratio; not read live off the yield curve yet
 ANALYSIS_CACHE_TTL_SEC = 15 * 60
@@ -1813,7 +1817,7 @@ ANALYSIS_VALUATION_MIN_PEERS = 3
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.
-MODELING_ENABLED = True
+MODELING_ENABLED = _env_bool("ZLCG_MODELING_ENABLED", True)
 MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
 MODELING_UPLOAD_MAX_ROWS = 400
@@ -1838,7 +1842,9 @@ MODELING_HISTORY_MAX_MSGS = COPILOT_HISTORY_MAX_MSGS
 
 # Built React client (server/spa.py). Produced by `npm run build` in zentinel-ai/;
 # absent in a dev checkout, where Vite serves the frontend and proxies the API here instead.
-SPA_CLIENT_DIR = "zentinel-ai/dist/client"
+# Env-driven (O4/B1) only so an unusual deploy layout can relocate it; the default matches
+# what `npm run build` actually produces and should not need changing in the common case.
+SPA_CLIENT_DIR = _env_str("ZLCG_SPA_CLIENT_DIR", "zentinel-ai/dist/client")
 SPA_SHELL_NAME = "_shell.html"
 
 # Marks the session cookie Secure, so the browser withholds it from plain HTTP. Off by
@@ -1918,3 +1924,56 @@ WIRE_FEEDS = [
     ('Investing.com', 'https://www.investing.com/rss/news_25.rss'),
     ('Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml'),
 ]
+
+# --- Deployment (O4/B1) -----------------------------------------------------------------
+# 'development' | 'production'. Nothing in this codebase currently branches on it directly --
+# DOCS_ENABLED, SESSION_COOKIE_SECURE, HSTS_ENABLED and CSP_MODE above are each their own
+# explicit flag, on the belief a single "prod mode" switch that silently toggles five
+# unrelated behaviours is itself an operational hazard (the exact thing a deploy checklist
+# should catch instead). Kept as a plain label: it's what /api/healthz reports (O3) and what
+# a deploy pipeline (O4) or a future per-environment default can key off explicitly.
+ZLCG_ENV = _env_str("ZLCG_ENV", "development")
+
+# Where the five SQLite files (zlcg.db, ferc.db, eia.db, puc.db, rag.db) live. Empty string
+# (the default) preserves today's behaviour exactly -- each store keeps resolving its path
+# relative to the repo root, same as before this existed. Set for a container deploy so the
+# data directory is a mounted volume rather than baked into the image layer. zlcg.db is the
+# one of the five that is NOT safely disposable (see server/db.py's module docstring) --
+# pointing this at ephemeral container storage for that file specifically still depends on
+# the Supabase migration tracked in docs/plans/DATA-PROTECTION-SUPABASE.md; the other four are
+# rebuildable caches and only need a persistent volume, not a different backing store.
+ZLCG_DATA_DIR = _env_str("ZLCG_DATA_DIR", "")
+
+
+def data_dir(default: Path) -> Path:
+    """O4/B2. Where a store module's SQLite file should live: `ZLCG_DATA_DIR` if set, else
+    `default` (each store's own repo-root-relative path, so behaviour is byte-identical to
+    before this existed when the env var is unset). One function so all five stores resolve
+    it the same way rather than five copies that can drift."""
+    return Path(ZLCG_DATA_DIR) if ZLCG_DATA_DIR else default
+
+# --- Observability (O3) -----------------------------------------------------------------
+LOG_LEVEL = _env_str("ZLCG_LOG_LEVEL", "INFO")
+# OBS7. Cheap (six age_seconds() lookups against an in-memory dict), so a short interval costs
+# nothing; short enough that a stalled loop is caught well within its own staleness threshold.
+STALENESS_CHECK_REFRESH_SEC = 5 * 60
+
+# PLAT8. A shutdown grace period for the RAG doc-embedding background task, not a promise --
+# `asyncio.to_thread` cannot be interrupted mid-thread, so this only bounds how long shutdown
+# waits before giving up and abandoning it, never how long the thread itself keeps running.
+RAG_SHUTDOWN_GRACE_SEC = _env_int("ZLCG_RAG_SHUTDOWN_GRACE_SEC", 10)
+
+# --- Shared state backend (O1) ----------------------------------------------------------
+# 'memory' (default, today's behaviour) | 'redis'. See server/state_backend.py. Flipping this
+# is a deliberate, separate decision from everything else in this file -- it only matters once
+# more than one process/replica serves traffic, which nothing here does by default
+# (DEPLOYMENT-READINESS-SHEET.md's PLAT2 pins replicas to exactly one until this is live).
+STATE_BACKEND = _env_str("ZLCG_STATE_BACKEND", "memory")
+REDIS_URL = _env_str("ZLCG_REDIS_URL", "")
+
+# --- Release identity (O4/REL1) ---------------------------------------------------------
+# No version existed anywhere in this repo before this (package.json's `name` is still the
+# scaffold default; no __version__; no pyproject.toml). Baked into the container image as a
+# build arg (see Dockerfile) and surfaced on /api/healthz, so "what is running?" is one HTTP
+# request instead of a guess. "dev" is the honest answer outside a built image.
+GIT_SHA = _env_str("ZLCG_GIT_SHA", "dev")

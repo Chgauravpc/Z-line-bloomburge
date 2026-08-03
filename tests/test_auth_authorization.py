@@ -60,6 +60,9 @@ PUBLIC = [
     ("POST", "/api/auth/register"),
     ("POST", "/api/auth/login"),
     ("POST", "/api/auth/logout"),
+    # A frontend crash can happen before login (e.g. on the login page itself); the sink
+    # must not require a session to reach it.
+    ("POST", "/api/errors/frontend"),
 ]
 
 # (method, template_path, concrete_path, kwargs-for-requests). `template_path` is the form
@@ -108,6 +111,7 @@ PROTECTED = [
     ("POST", "/api/admin/invites", "/api/admin/invites", {"json": {}}),
     ("GET", "/api/admin/invites", "/api/admin/invites", {}),
     ("GET", "/api/admin/audit", "/api/admin/audit", {}),
+    ("GET", "/api/admin/metrics", "/api/admin/metrics", {}),
     ("PUT", "/api/admin/users/{username}/role", "/api/admin/users/someone/role",
      {"json": {"appRole": "user"}}),
     # currentPassword matches authed_client's real registered password (see that fixture) --

@@ -18,3 +18,10 @@ python-multipart==0.0.32
 # lets starlette float. Pinned directly so a fresh install can't pick up a newer starlette
 # whose TestClient drops httpx for httpx2 (already on PyPI) out from under requirements-dev.txt.
 starlette==1.3.1
+
+# O1. server/state_backend.py's _RedisKV -- only reached when STATE_BACKEND=redis (default
+# stays "memory", so this is dormant, not load-bearing, until that's a deliberate decision to
+# flip). Here rather than requirements-dev.txt because it's the same file the runtime image
+# installs from (see Dockerfile), and STATE_BACKEND is an env var a deployment can set without
+# a rebuild.
+redis==8.1.0

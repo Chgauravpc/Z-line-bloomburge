@@ -4,7 +4,9 @@ import contextlib
 import sqlite3
 from pathlib import Path
 
-EIA_DB_PATH = Path(__file__).resolve().parent.parent / "eia.db"
+from server import config
+
+EIA_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "eia.db"
 
 MIGRATIONS = [
     """
