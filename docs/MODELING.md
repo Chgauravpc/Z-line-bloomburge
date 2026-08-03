@@ -353,6 +353,51 @@ Verified live: Apple's cash conversion cycle comes out at **−57 days** (it col
 suppliers), Coca-Cola's gross margin at 62% with 94 days of inventory, and JPMorgan's ROE at 16%
 with every bank-incompatible ratio absent.
 
+### 3c′. Spreading a company's own statements
+
+`build_spread(ticker, statement_type?)` is the same "pass a ticker, nothing else" contract as
+`build_ratios`, but it lays out `sec:facts` as an actual `income_statement` / `balance_sheet` /
+`cash_flow`, linked as one `three_statement` workbook by default (`statement_type` narrows it to
+just one). One historical period — the latest the filer's own tags support — not a multi-year
+spread.
+
+**Deriving a row from two filed figures is not the same as inventing one.** `operating_expenses`
+has no XBRL tag most filers use; the sheet derives it as `grossProfit − operatingIncome` (or
+`revenue − operatingIncome` when there is no cost-of-revenue split), the same arithmetic
+`fetch_company_facts` already uses server-side to compute `ebitda = operatingIncome + da`. Every
+such row is labelled `Other …` or names its derivation, so a reader can tell a filed figure from a
+residual between two filed figures at a glance — the same distinction the font convention (§1.1)
+draws inside a single cell, made explicit in the label when two real numbers, not zero, produced
+the row.
+
+**The balance-sheet and cash-flow breakdowns are granular where the tags support it, and a single
+total where they do not** (a bank's unclassified balance sheet has no current/non-current split —
+same caveat as ratios). Cash, receivables, inventory, PP&E and payables each get their own row when
+tagged; whatever is left over becomes an honestly-labelled `Other current assets` /
+`Other non-current assets, incl. goodwill and intangibles` / `Other current liabilities` row rather
+than a line pretending to a precision the filing does not have.
+
+**Tax is an effective rate, not a typed assumption.** `taxExpense ÷ pretaxIncome`, both filed,
+refused outside 0–65% (a loss year makes the ratio meaningless as a forward rate) — same reasoning
+`get_cost_of_capital` applies to an implied cost of debt.
+
+**The tie-out is two checks independent of anything the tool derived itself:**
+
+| Check | What it compares | Why it can fail without a bug |
+| --- | --- | --- |
+| Balance sheet | `assets − liabilities − equity − NCI − preferred` | A noncontrolling interest or preferred tranche the filer tags separately from `StockholdersEquity` |
+| Cash flow | `cashPrior + cfo + cfi + cff` vs reported ending `cash` | FX translation, or a discontinued operation the three flows do not carry |
+
+Neither check is fabricated to pass: an input missing on either side reports the check as **"not
+checked"**, never a false "ties". A mismatch means the *extraction* — the period, the tag, a
+restatement — is off, not that a number is missing; §3c's ratio tie-out has no equivalent because
+ratios never assert that two independently-sourced totals reconcile.
+
+**What this is not:** a multi-year spread (one column only), a substitute for reading the actual
+10-K, or an input path the way `get_comps_financials` explicitly is not one for comps — the model
+must report the tie-out and any section the filing could not support, not present the workbook as
+a clean completed statement.
+
 ### 3d. Leveraged buyout
 
 `periods` holds the entry year and `forecast_periods` the holding period (at least two — an IRR over

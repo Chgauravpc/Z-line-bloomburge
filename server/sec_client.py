@@ -198,6 +198,16 @@ _PPE_TAGS = ("PropertyPlantAndEquipmentNet",)
 _CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment",
                "PaymentsToAcquireProductiveAssets")
 
+# The three cash-flow sections, for the spreading agent's cash_flow statement. The
+# "ContinuingOperations" variants are the filer's alternate tag when there is a discontinued
+# operation to strip out; either way the number is the section total the 10-K itself reports.
+_CFO_TAGS = ("NetCashProvidedByUsedInOperatingActivities",
+             "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")
+_CFI_TAGS = ("NetCashProvidedByUsedInInvestingActivities",
+             "NetCashProvidedByUsedInInvestingActivitiesContinuingOperations")
+_CFF_TAGS = ("NetCashProvidedByUsedInFinancingActivities",
+             "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations")
+
 # The maturity ladder: how much principal falls due in each of the next five years, and beyond.
 # These are NOT dimensional -- unlike per-tranche debt detail, which lives on a DebtInstrumentAxis
 # and is therefore absent from companyfacts entirely -- so they read through the ordinary _pick
@@ -831,6 +841,9 @@ def fetch_company_facts(ticker: str) -> dict:
     payables, payables_src = _pick(facts, _AP_TAGS, instant=True)
     ppe, ppe_src = _pick(facts, _PPE_TAGS, instant=True)
     capex, capex_src = _pick(facts, _CAPEX_TAGS, instant=False)
+    cfo, cfo_src = _pick(facts, _CFO_TAGS, instant=False)
+    cfi, cfi_src = _pick(facts, _CFI_TAGS, instant=False)
+    cff, cff_src = _pick(facts, _CFF_TAGS, instant=False)
     maturities, maturity_src = {}, {}
     for rung, tags in _MATURITY_TAGS.items():
         val, src = _pick(facts, tags, instant=True)
@@ -897,6 +910,9 @@ def fetch_company_facts(ticker: str) -> dict:
         "payables": payables_src,
         "ppe": ppe_src,
         "capex": capex_src,
+        "cfo": cfo_src,
+        "cfi": cfi_src,
+        "cff": cff_src,
         "ebitda": (_derived_prov(("operatingIncome", "da"), "operating income + D&A")
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
@@ -950,6 +966,9 @@ def fetch_company_facts(ticker: str) -> dict:
         "payables": payables,
         "ppe": ppe,
         "capex": capex,
+        "cfo": cfo,
+        "cfi": cfi,
+        "cff": cff,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
         "sources": sources,

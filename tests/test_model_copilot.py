@@ -486,6 +486,7 @@ _DESCRIPTION_PINS = {
     "build_model":            (["model_type"], ["build a dcf valuation workbook"]),
     "build_comps":            (["only the target"], []),
     "build_ratios":           (["ticker"], []),
+    "build_spread":           (["tie-out", "single historical period"], []),
 }
 
 
