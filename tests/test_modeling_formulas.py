@@ -24,6 +24,7 @@ and `=B5/MEDIAN(C1:C9)` raised `NameError` because the aggregate was not the lea
 
 import datetime  # noqa: F401 -- resolved by the eval() in _expr when a date cell is substituted
 import io
+import math
 import re
 import statistics
 
@@ -166,6 +167,13 @@ def ABS(v):
     variance over a budgeted cost divides by the magnitude, or the sign flips twice and reads
     backwards."""
     return abs(v)
+
+
+def EXP(v):
+    """Excel's EXP. The bond model's hazard-rate survival probability is exp(-hazard * t) --
+    a closed-form reduced-form credit model, not an iterative solve, so it needs no goal-seek
+    and no circularity switch."""
+    return math.exp(v)
 
 
 def CHOOSE(index, *branches):

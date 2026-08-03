@@ -634,11 +634,51 @@ FX_HEDGE = ModelType(
           "that treats money coming in the same as money going out."),
 )
 
+# Bond pricing off a coupon schedule the engine derives from the caller's own terms, plus an
+# optional reduced-form default-probability read on the credit spread. Cross-sectional like
+# fx_hedge/sotp in the sense that it carries no `sections`, but its "rows" are coupon PERIODS
+# generated from years_to_maturity x coupons_per_year rather than caller-supplied line items --
+# there is nothing here for the caller to hand the engine beyond the bond's own terms, so a
+# period axis the caller had to type out themselves would be pure friction.
+BOND_PRICING = ModelType(
+    key="bond_pricing",
+    title="Bond Pricing",
+    sheet="Bond Pricing",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("face_value", "Face value", "money"),
+        Assumption("coupon_rate", "Coupon rate (annual)", "pct"),
+        Assumption("coupons_per_year", "Coupons per year", "num"),
+        Assumption("years_to_maturity", "Years to maturity", "num"),
+        Assumption("discount_rate", "Discount rate (yield to maturity, annual)", "pct"),
+        # Together or not at all -- see the pairing check in validate(). A credit spread with no
+        # recovery assumption is not a partial default-probability model, it is a hazard rate
+        # nobody can reproduce.
+        Assumption("credit_spread", "Credit spread over the risk-free curve", "pct",
+                   optional=True),
+        Assumption("recovery_rate", "Assumed recovery rate in default", "pct", optional=True),
+    ),
+    note=("The coupon schedule is generated from the bond's own terms -- face value, coupon "
+          "rate, coupons per year, years to maturity -- not supplied as line items, because "
+          "there is nothing beyond those terms for a caller to hand the engine. Price is the PV "
+          "of every coupon plus the final principal, discounted at the given yield; this engine "
+          "prices FROM a yield, it does not solve FOR one, since reproducing Excel's YIELD() "
+          "would need an iterative solve this engine deliberately does not support (CLAUDE.md "
+          "rule 5). The credit-risk block is a reduced-form (hazard-rate) read on the credit "
+          "spread, appearing only when a spread and a recovery assumption are both given."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
                        DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
-                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE, FX_HEDGE)
+                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE, FX_HEDGE,
+                       BOND_PRICING)
 }
+
+# A sane ceiling on generated coupon periods -- the same order of magnitude as
+# config.MODELING_MAX_FORECAST_PERIODS, since the schedule is displayed the same way a
+# forecast is: one column per period.
+MAX_BOND_PERIODS = 60
 
 MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
 
@@ -954,6 +994,57 @@ def _validate_fx_hedge(spec: dict) -> tuple[ModelType, list[str]]:
     if not isinstance(assumptions.get("spot_rate"), (int, float)):
         problems.append("assumption 'spot_rate' -- the current market rate, without which "
                         "nothing here can be valued in domestic currency")
+    return model, problems
+
+
+def _num_or_none(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _validate_bond_pricing(spec: dict) -> tuple[ModelType, list[str]]:
+    """The bond's own terms, all required, plus an optional credit-spread pair.
+
+    years_to_maturity x coupons_per_year has to land on a whole number of coupon periods --
+    fractional periods have no coupon date to attach to -- and the credit-risk pair
+    (credit_spread, recovery_rate) is all-or-nothing, same reasoning as the DCF's
+    WACC_COMPONENTS and the real-estate loan terms: one without the other is a hazard rate
+    nobody can reproduce.
+    """
+    model = MODEL_TYPES["bond_pricing"]
+    problems: list[str] = []
+    assumptions = spec.get("assumptions") or {}
+
+    for key, label in (("face_value", "face value"), ("coupon_rate", "coupon rate"),
+                       ("coupons_per_year", "coupons per year"),
+                       ("years_to_maturity", "years to maturity"),
+                       ("discount_rate", "discount rate (yield to maturity)")):
+        if _num_or_none(assumptions.get(key)) is None:
+            problems.append(f"assumption '{key}' ({label})")
+
+    cpy = _num_or_none(assumptions.get("coupons_per_year"))
+    years = _num_or_none(assumptions.get("years_to_maturity"))
+    if cpy is not None and cpy <= 0:
+        problems.append("'coupons_per_year' must be positive")
+    if years is not None and years <= 0:
+        problems.append("'years_to_maturity' must be positive")
+    if cpy is not None and years is not None and cpy > 0 and years > 0:
+        n = cpy * years
+        if abs(n - round(n)) > 1e-6:
+            problems.append(f"years_to_maturity x coupons_per_year must land on a whole "
+                            f"number of coupon periods (got {n:g}) -- a fractional period has "
+                            f"no coupon date to attach to")
+        elif round(n) > MAX_BOND_PERIODS:
+            problems.append(f"at most {MAX_BOND_PERIODS} coupon periods (got {round(n)})")
+
+    spread, recovery = assumptions.get("credit_spread"), assumptions.get("recovery_rate")
+    has_spread, has_recovery = _num_or_none(spread) is not None, _num_or_none(recovery) is not None
+    if has_spread != has_recovery:
+        missing = "recovery_rate" if has_spread else "credit_spread"
+        problems.append(f"'{missing}' -- credit_spread and recovery_rate are given together or "
+                        f"not at all, since the implied default probability needs both")
+    if has_recovery and not 0 <= recovery < 1:
+        problems.append(f"'recovery_rate' between 0 and 1 -- it is a fraction, so 40% "
+                        f"recovery is 0.4 (got {recovery!r})")
     return model, problems
 
 
@@ -1313,7 +1404,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     for key, checker in (("comps", _validate_comps), ("ratios", _validate_ratios),
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
                          ("sotp", _validate_sotp), ("variance", _validate_variance),
-                         ("fx_hedge", _validate_fx_hedge)):
+                         ("fx_hedge", _validate_fx_hedge),
+                         ("bond_pricing", _validate_bond_pricing)):
         if model.key == key:
             # Named separately from the `problems` built further down. Nothing was shadowed --
             # this branch returns immediately -- but reusing the name meant the annotated

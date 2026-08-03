@@ -3,13 +3,13 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds seventeen things:** an income statement, a balance sheet, a cash-flow statement, a
+**The agent builds eighteen things:** an income statement, a balance sheet, a cash-flow statement, a
 linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
-covenant-headroom analysis, a 13-week cash flow, a budget variance, and a real estate pro forma.
-General market/finance questions are out of scope here and are redirected to the terminal AI
-console (⌘/Ctrl-J), which has the live-data tools.
+covenant-headroom analysis, a 13-week cash flow, a budget variance, a real estate pro forma, an
+FX hedge analysis, and a bond pricing model. General market/finance questions are out of scope
+here and are redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -812,7 +812,7 @@ Three things are deliberate:
 their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
 accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
 failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
-walks all seventeen types and requires each to either emit a `CHOOSE` or refuse the spec.
+walks all eighteen types and requires each to either emit a `CHOOSE` or refuse the spec.
 
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
@@ -881,6 +881,35 @@ benefit recomputes on the toggle — the same mechanism §3m describes, reused r
 reimplemented. This is also why the model type carries no dedicated two-variable sensitivity
 table the way the DCF does: one variable (the spot rate) is the entire question a treasury
 hedge analysis asks, and the existing case toggle already answers it.
+
+### 3p. Bond pricing
+
+`build_model` with `model_type: "bond_pricing"` prices a bond as the PV of a coupon schedule the
+engine GENERATES from the bond's own terms — face value, coupon rate, coupons per year, years to
+maturity — rather than a schedule the caller supplies row by row. There is nothing beyond those
+four terms for a caller to hand the engine here, so asking for one would be pure friction; the
+same reasoning that lets the DCF derive its discount-period counter rather than ask for it.
+
+**It prices FROM a yield; it does not solve FOR one.** Reproducing Excel's `YIELD()` — given a
+market price, find the rate that reproduces it — needs an iterative search, and rule 5 (§3 of
+`CLAUDE.md`) rules out anything in this engine that needs one. `discount_rate` is always an
+input, never a derived output; if a user has a price and wants the implied yield, that is
+explicitly out of scope, not silently approximated.
+
+**`years_to_maturity x coupons_per_year` must land on a whole number of coupon periods.** A
+fractional period has no coupon date to attach to, so `validate()` refuses it rather than
+rounding — the same reasoning the DCF applies to Gordon growth exceeding WACC: silently making
+up a number that doesn't fit is worse than asking again.
+
+**The credit-risk block is a reduced-form (hazard-rate) model, all-or-nothing on its two
+inputs.** Given `credit_spread` and `recovery_rate` together, the sheet computes an implied
+hazard rate (`spread / (1 − recovery)`), a one-year default probability (`1 − e^(−hazard)`), and
+cumulative survival/default probabilities to maturity (`e^(−hazard × years)`) — closed-form, not
+iterative, so it needs no goal-seek either. Neither assumption alone builds a partial version of
+this block; both or neither, same reasoning as the real-estate loan terms and the DCF's
+`WACC_COMPONENTS`. `EXP` was added to the formula test harness for this — the first model type in
+this engine whose arithmetic needed it, added the same way `PMT`/`IPMT`/`PPMT` were: because a
+genuine new formula pattern needed it, not preemptively.
 
 ## 4. Conventions — what basis every figure is on
 

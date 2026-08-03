@@ -3043,7 +3043,148 @@ def build_fx_hedge(model: schema.ModelType, spec: dict) -> Workbook:
     ws.cell(r + 2, _FX_LABEL, DISCLAIMER).font = SUB_FONT
     ws.cell(r + 3, _FX_LABEL, FONT_LEGEND).font = SUB_FONT
     finish(wb)
-    ws.column_dimensions["A"].width = 32
+    return wb
+
+
+# --- bond pricing ---------------------------------------------------------------------------
+
+_BOND_LABEL = 1
+
+# (assumption key, row label, number format) -- written in this order, and only for a key that
+# is actually in the spec, so the optional credit-risk pair only appears when both are given.
+_BOND_ASSUMPTION_ROWS = (
+    ("face_value", "Face value", MONEY),
+    ("coupon_rate", "Coupon rate (annual)", FMT["pct"]),
+    ("coupons_per_year", "Coupons per year", FMT["num"]),
+    ("years_to_maturity", "Years to maturity", FMT["num"]),
+    ("discount_rate", "Discount rate (yield to maturity, annual)", FMT["pct"]),
+    ("credit_spread", "Credit spread over the risk-free curve", FMT["pct"]),
+    ("recovery_rate", "Assumed recovery rate in default", FMT["pct"]),
+)
+
+
+def build_bond_pricing(model: schema.ModelType, spec: dict) -> Workbook:
+    """Price = the PV of every coupon plus the final principal, discounted at the given yield.
+
+    The coupon schedule is generated, not supplied: face value, coupon rate, coupons per year
+    and years to maturity are the bond's whole chart of cash flows, so asking the caller to
+    also hand over a period-by-period schedule would be pure friction. Each period's principal
+    repayment is a hand-written 0 except the last, which is the same "the arm not taken is
+    written as a literal 0 formula" convention build_lbo uses for the equity cash-flow row in
+    every hold year but the exit.
+
+    Prices FROM a yield; does not solve FOR one. Reproducing Excel's YIELD() would need an
+    iterative search over rates to match a given price, which is exactly the kind of solve
+    CLAUDE.md rule 5 rules out of this engine.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    a = spec.get("assumptions") or {}
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _BOND_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _BOND_LABEL, spec)
+    if units:
+        ws.cell(2, _BOND_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _BOND_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _BOND_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _BOND_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    rows: dict[str, int] = {}
+    for key, label, fmt in _BOND_ASSUMPTION_ROWS:
+        if key not in a:
+            continue
+        ws.cell(r, _BOND_LABEL, label)
+        cases.put(r, key, a[key], fmt)
+        rows[key] = r
+        r += 1
+    r += 1
+
+    b = col(2)
+    face = f"${b}${rows['face_value']}"
+    coupon_rate = f"${b}${rows['coupon_rate']}"
+    cpy = f"${b}${rows['coupons_per_year']}"
+    ytm = f"${b}${rows['discount_rate']}"
+    n_periods = round(a["coupons_per_year"] * a["years_to_maturity"])
+
+    head = r
+    ws.cell(head, _BOND_LABEL, "Period").font = HEAD_FONT
+    ws.cell(head, _BOND_LABEL).fill = HEAD_FILL
+    for i in range(n_periods):
+        c = FIRST_DATA_COL + i
+        cell = ws.cell(head, c, 1 if i == 0 else f"={col(c - 1)}{head}+1")
+        cell.font, cell.fill, cell.number_format = HEAD_FONT, HEAD_FILL, "0"
+
+    r_coupon = head + 1
+    r_principal = r_coupon + 1
+    r_cf = r_principal + 1
+    r_df = r_cf + 1
+    r_pv = r_df + 1
+    ws.cell(r_coupon, _BOND_LABEL, "Coupon payment")
+    ws.cell(r_principal, _BOND_LABEL, "Principal repayment")
+    ws.cell(r_cf, _BOND_LABEL, "Total cash flow").font = TOTAL_FONT
+    ws.cell(r_df, _BOND_LABEL, "Discount factor")
+    ws.cell(r_pv, _BOND_LABEL, "PV of cash flow")
+
+    for i in range(n_periods):
+        c = FIRST_DATA_COL + i
+        cl = col(c)
+        is_last = i == n_periods - 1
+        ws.cell(r_coupon, c, f"={face}*{coupon_rate}/{cpy}").number_format = MONEY
+        ws.cell(r_principal, c, f"={face}" if is_last else "=0").number_format = MONEY
+        cf_cell = ws.cell(r_cf, c, f"={cl}{r_coupon}+{cl}{r_principal}")
+        cf_cell.number_format, cf_cell.font = MONEY, TOTAL_FONT
+        df_cell = ws.cell(r_df, c, f"=1/(1+{ytm}/{cpy})^{cl}{head}")
+        df_cell.number_format = "0.0000"
+        ws.cell(r_pv, c, f"={cl}{r_cf}*{cl}{r_df}").number_format = MONEY
+
+    last_col = col(FIRST_DATA_COL + n_periods - 1)
+    r = r_pv + 2
+    ws.cell(r, _BOND_LABEL, "Bond price (PV of all cash flows)").font = TOTAL_FONT
+    cell = ws.cell(r, 2, f"=SUM({b}{r_pv}:{last_col}{r_pv})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+    r_price = r
+    r += 1
+    ws.cell(r, _BOND_LABEL, "Price as % of face value")
+    ws.cell(r, 2, f"={b}{r_price}/{face}").number_format = FMT["pct"]
+
+    if "credit_spread" in rows and "recovery_rate" in rows:
+        spread_ref = f"${b}${rows['credit_spread']}"
+        recovery_ref = f"${b}${rows['recovery_rate']}"
+        years_ref = f"${b}${rows['years_to_maturity']}"
+        r += 2
+        ws.cell(r, _BOND_LABEL, "CREDIT RISK").font = SECTION_FONT
+        r += 1
+        r_hazard = r
+        ws.cell(r_hazard, _BOND_LABEL,
+                "Implied hazard rate (credit spread / (1 - recovery))")
+        ws.cell(r_hazard, 2, f"={spread_ref}/(1-{recovery_ref})").number_format = FMT["pct"]
+        r += 1
+        r_pd1 = r
+        ws.cell(r_pd1, _BOND_LABEL, "Implied 1-year default probability")
+        ws.cell(r_pd1, 2, f"=1-EXP(-{b}{r_hazard})").number_format = FMT["pct"]
+        r += 1
+        r_surv = r
+        ws.cell(r_surv, _BOND_LABEL, "Cumulative survival probability to maturity")
+        ws.cell(r_surv, 2, f"=EXP(-{b}{r_hazard}*{years_ref})").number_format = FMT["pct"]
+        r += 1
+        ws.cell(r, _BOND_LABEL, "Cumulative default probability to maturity")
+        ws.cell(r, 2, f"=1-{b}{r_surv}").number_format = FMT["pct"]
+        r += 1
+
+    ws.cell(r + 1, _BOND_LABEL, DISCLAIMER_NO_PERIODS).font = SUB_FONT
+    ws.cell(r + 2, _BOND_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
     return wb
 
 
@@ -3065,4 +3206,5 @@ BUILDERS = {
     "variance": build_variance,
     "real_estate": build_real_estate,
     "fx_hedge": build_fx_hedge,
+    "bond_pricing": build_bond_pricing,
 }

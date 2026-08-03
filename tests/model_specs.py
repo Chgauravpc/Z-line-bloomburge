@@ -107,4 +107,7 @@ SPECS = {
  "fx_hedge": dict(assumptions={"spot_rate":1.08},
         exposures=[{"label":"EUR receivable","currency":"EUR","direction":"receivable",
                     "notional":5000000,"hedge_ratio":0.75,"forward_rate":1.075}]),
+ # credit_spread/recovery_rate included so the audit exercises the credit-risk block too.
+ "bond_pricing": dict(assumptions={"face_value":1000,"coupon_rate":0.05,"coupons_per_year":2,
+        "years_to_maturity":3,"discount_rate":0.06,"credit_spread":0.02,"recovery_rate":0.4}),
 }
