@@ -3188,6 +3188,124 @@ def build_bond_pricing(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- portfolio value-at-risk ------------------------------------------------------------------
+
+# A calendar convention, not caller data -- the same role 252 trading days/year plays in
+# server/risk_analytics.py's own annualisation of daily volatility.
+_VAR_TRADING_DAYS_PER_YEAR = 252
+
+_PVAR_LABEL, _PVAR_VALUE, _PVAR_VOL, _PVAR_UNDIV = 1, 2, 3, 4
+_PVAR_HEADERS = ["Position", "Value", "Volatility (annualised)", "Undiversified VaR"]
+
+
+def build_portfolio_var(model: schema.ModelType, spec: dict) -> Workbook:
+    """Parametric (variance-covariance) VaR, deliberately the undiversified special case unless
+    the caller supplies the portfolio's own volatility.
+
+    Summing each position's own VaR is only correct if every position moves in lockstep --
+    correlation 1 -- which is the one correlation assumption that needs no input, because it is
+    the assumption of NO diversification. A genuinely diversified figure needs either a full
+    correlation matrix (N positions need N(N-1)/2 pairwise correlations, and asking for that
+    does not scale past a handful of names) or the portfolio's own measured volatility, which is
+    exactly what `portfolio_volatility` is for.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    positions = spec.get("positions") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _PVAR_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _PVAR_LABEL, spec)
+    if units:
+        ws.cell(2, _PVAR_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _PVAR_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _PVAR_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _PVAR_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    a = spec.get("assumptions") or {}
+    rows: dict[str, int] = {}
+    for key, label, fmt in (
+        ("confidence_level", "Confidence level", FMT["pct"]),
+        ("time_horizon_days", "Time horizon (days)", FMT["num"]),
+        ("portfolio_volatility", "Portfolio volatility (annualised)", FMT["pct"]),
+    ):
+        if key not in a:
+            continue
+        ws.cell(r, _PVAR_LABEL, label)
+        cases.put(r, key, a[key], fmt)
+        rows[key] = r
+        r += 1
+    r += 1
+
+    b = col(2)
+    conf = f"${b}${rows['confidence_level']}"
+    horizon = f"${b}${rows['time_horizon_days']}"
+    z_score = f"NORMSINV({conf})"
+    scale = f"SQRT({horizon}/{_VAR_TRADING_DAYS_PER_YEAR})"
+
+    head = r
+    for i, h in enumerate(_PVAR_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i == _PVAR_LABEL else "right")
+
+    first = head + 1
+    for i, p in enumerate(positions):
+        rr = first + i
+        ws.cell(rr, _PVAR_LABEL, str(p.get("label") or ""))
+        ws.cell(rr, _PVAR_VALUE, p.get("value")).number_format = MONEY
+        ws.cell(rr, _PVAR_VOL, p.get("volatility")).number_format = FMT["pct"]
+        value_c, vol_c = col(_PVAR_VALUE), col(_PVAR_VOL)
+        ws.cell(rr, _PVAR_UNDIV,
+                f"={value_c}{rr}*{vol_c}{rr}*{z_score}*{scale}").number_format = MONEY
+    last = first + len(positions) - 1
+
+    r = last + 1
+    ws.cell(r, _PVAR_LABEL, "Total value").font = TOTAL_FONT
+    r_total_value = r
+    cell = ws.cell(r, _PVAR_VALUE, f"=SUM({col(_PVAR_VALUE)}{first}:{col(_PVAR_VALUE)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+    r += 1
+    ws.cell(r, _PVAR_LABEL,
+            "Undiversified portfolio VaR (assumes every position moves together)").font = TOTAL_FONT
+    r_undiv_total = r
+    cell = ws.cell(r, _PVAR_UNDIV,
+                   f"=SUM({col(_PVAR_UNDIV)}{first}:{col(_PVAR_UNDIV)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    if "portfolio_volatility" in rows:
+        port_vol = f"${b}${rows['portfolio_volatility']}"
+        r += 2
+        ws.cell(r, _PVAR_LABEL, "DIVERSIFIED PORTFOLIO RISK").font = SECTION_FONT
+        r += 1
+        r_div = r
+        ws.cell(r_div, _PVAR_LABEL,
+                "Diversified portfolio VaR (at the portfolio's own volatility)").font = TOTAL_FONT
+        cell = ws.cell(r_div, _PVAR_VALUE,
+                       f"={col(_PVAR_VALUE)}{r_total_value}*{port_vol}*{z_score}*{scale}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        r += 1
+        ws.cell(r, _PVAR_LABEL, "Diversification benefit (undiversified less diversified)")
+        ws.cell(r, _PVAR_VALUE,
+                f"={col(_PVAR_UNDIV)}{r_undiv_total}-{col(_PVAR_VALUE)}{r_div}").number_format = MONEY
+        r += 1
+
+    ws.cell(r + 1, _PVAR_LABEL, DISCLAIMER_NO_PERIODS).font = SUB_FONT
+    ws.cell(r + 2, _PVAR_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -3207,4 +3325,5 @@ BUILDERS = {
     "real_estate": build_real_estate,
     "fx_hedge": build_fx_hedge,
     "bond_pricing": build_bond_pricing,
+    "portfolio_var": build_portfolio_var,
 }

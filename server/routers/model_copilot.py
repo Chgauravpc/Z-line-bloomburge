@@ -40,16 +40,17 @@ XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
     "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly "
-    "eighteen kinds: an income statement, a balance sheet, a cash-flow statement, a linked "
+    "nineteen kinds: an income statement, a balance sheet, a cash-flow statement, a linked "
     "three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a "
     "tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a "
     "precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and "
     "covenant-headroom analysis, a 13-week cash flow, a budget variance, a real estate pro "
-    "forma, an FX hedge analysis, and a bond pricing model. That is all you build.\n\n"
+    "forma, an FX hedge analysis, a bond pricing model, and a portfolio value-at-risk analysis. "
+    "That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do'. For anything outside those "
-    "eighteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
+    "nineteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
     "which has the live-data tools, and stop. Do not answer it from memory.\n\n"
 
     "STATEMENTS. income_statement, balance_sheet and cash_flow each stand alone; "
@@ -174,6 +175,18 @@ SYSTEM_PROMPT = (
     "gives you BOTH a credit_spread and a recovery_rate -- ask for both together or neither; "
     "never estimate either one. Never state the price, the hazard rate, or the default "
     "probability yourself.\n\n"
+
+    "PORTFOLIO VaR. build_model with model_type 'portfolio_var' computes parametric "
+    "value-at-risk from each position's value and its own volatility, at a confidence level and "
+    "time horizon. Ask for every position's value and annualised volatility (as a decimal), the "
+    "confidence level (a probability -- 95% is 0.95, not 95), and the horizon in days. Summing "
+    "each position's own VaR gives the UNDIVERSIFIED total, and that is all the sheet shows "
+    "unless the user also gives you the PORTFOLIO'S OWN volatility -- do not ask them to supply "
+    "a correlation matrix between positions, since beyond a handful of names that does not "
+    "scale, and do not estimate correlations or a portfolio volatility yourself. With one, the "
+    "sheet also shows a diversified figure and the benefit between the two. Never state a VaR "
+    "number, a z-score, or a diversification benefit yourself -- NORMSINV derives the z-score "
+    "from the confidence level on the sheet itself.\n\n"
 
     "SUM OF THE PARTS. build_model with model_type 'sotp' values each business on its own metric "
     "and multiple and adds them up. Ask for the segments, what each is worth a multiple OF, and "
@@ -769,7 +782,7 @@ def _system_prompt_for(user) -> str:
 _ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statement",
                "dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
                "credit_capacity", "cash_13week", "variance", "real_estate", "fx_hedge",
-               "bond_pricing")
+               "bond_pricing", "portfolio_var")
 
 
 def _build_ratios(session: Session, ticker) -> str:

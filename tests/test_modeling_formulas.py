@@ -169,11 +169,25 @@ def ABS(v):
     return abs(v)
 
 
+def NORMSINV(p):
+    """Excel's NORMSINV (the standard normal inverse CDF, aka the z-score for a confidence
+    level). The portfolio VaR model derives its z-score from the confidence level the caller
+    gave, via this formula, rather than a hardcoded z-score constant for "95%" or "99%" --
+    which would be a number nobody supplied sitting in the workbook."""
+    return statistics.NormalDist().inv_cdf(p)
+
+
 def EXP(v):
     """Excel's EXP. The bond model's hazard-rate survival probability is exp(-hazard * t) --
     a closed-form reduced-form credit model, not an iterative solve, so it needs no goal-seek
     and no circularity switch."""
     return math.exp(v)
+
+
+def SQRT(v):
+    """Excel's SQRT. The portfolio VaR model's square-root-of-time scaling from an annualised
+    volatility to the given horizon."""
+    return math.sqrt(v)
 
 
 def CHOOSE(index, *branches):

@@ -155,7 +155,8 @@ function ModelPage() {
           </h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             Statements · Comps · Precedents · DCF · LBO · Merger · SOTP · Debt schedule · Ratios ·
-            Credit capacity · 13-week cash · Variance · Real Estate · FX Hedge · Bond Pricing
+            Credit capacity · 13-week cash · Variance · Real Estate · FX Hedge · Bond Pricing ·
+            Portfolio VaR
           </p>
         </div>
 
@@ -163,7 +164,7 @@ function ModelPage() {
           <div className="flex items-start gap-2 text-[11.5px] leading-relaxed text-muted-foreground">
             <Table2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
             <p>
-              Eighteen auditable outputs: the{" "}
+              Nineteen auditable outputs: the{" "}
               <span className="text-foreground">three statements</span> (linked, with a balance
               check that must read zero), an <span className="text-foreground">IB comps table</span>
               , a <span className="text-foreground">DCF</span>, a{" "}
@@ -177,8 +178,10 @@ function ModelPage() {
               <span className="text-foreground">13-week cash flow</span>, a{" "}
               <span className="text-foreground">budget variance</span>, a{" "}
               <span className="text-foreground">real estate pro forma</span>, an{" "}
-              <span className="text-foreground">FX hedge analysis</span>, and a{" "}
-              <span className="text-foreground">bond pricing model</span>. Every derived cell — EV,
+              <span className="text-foreground">FX hedge analysis</span>, a{" "}
+              <span className="text-foreground">bond pricing model</span>, and a{" "}
+              <span className="text-foreground">portfolio value-at-risk analysis</span>. Every
+              derived cell — EV,
               EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
               formula over sourced figures, and each driver traces to its SEC filing on a Sources
               sheet. The copilot never writes a computed number and never invents one; a figure a

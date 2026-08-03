@@ -668,11 +668,41 @@ BOND_PRICING = ModelType(
           "spread, appearing only when a spread and a recovery assumption are both given."),
 )
 
+# Risk management's parametric (variance-covariance) VaR. Cross-sectional like fx_hedge/sotp --
+# rows are positions, not periods. Deliberately NOT historical-simulation or Monte Carlo VaR:
+# the first needs raw return history this engine has nowhere to source, and the second needs a
+# random draw, which cannot be a deterministic Excel formula that reproduces on every open.
+PORTFOLIO_VAR = ModelType(
+    key="portfolio_var",
+    title="Portfolio Value-at-Risk",
+    sheet="Portfolio VaR",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("confidence_level", "Confidence level", "pct"),
+        Assumption("time_horizon_days", "Time horizon (days)", "num"),
+        # Optional: without it the sheet shows only the UNDIVERSIFIED total (assumes perfect
+        # correlation across positions, the one correlation assumption that needs no caller
+        # input), clearly labelled as such rather than presented as a true portfolio figure.
+        Assumption("portfolio_volatility", "Portfolio volatility (annualised)", "pct",
+                   optional=True),
+    ),
+    note=("Each position's VaR is value x volatility x the z-score for the confidence level "
+          "(via NORMSINV, so no confidence level needs its own hardcoded z-score) x the "
+          "square-root-of-time scaling from an annualised volatility to the given horizon. "
+          "Summing positions gives the UNDIVERSIFIED total -- it assumes every position moves "
+          "together, the one correlation assumption that needs no input from the caller, "
+          "because it is not an assumption at all. A true diversified figure needs either a "
+          "full correlation matrix (not asked for here -- N positions need N(N-1)/2 pairwise "
+          "correlations, which does not scale) or the portfolio's own supplied volatility; "
+          "given the second, the sheet also shows the DIVERSIFIED total and the benefit between "
+          "the two. Without it, the sheet shows undiversified risk only, and says so."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
                        DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
                        CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE, FX_HEDGE,
-                       BOND_PRICING)
+                       BOND_PRICING, PORTFOLIO_VAR)
 }
 
 # A sane ceiling on generated coupon periods -- the same order of magnitude as
@@ -1048,6 +1078,58 @@ def _validate_bond_pricing(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+MIN_VAR_POSITIONS, MAX_VAR_POSITIONS = 1, 30
+
+
+def _validate_portfolio_var(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each position needs a value and a volatility. confidence_level is a probability strictly
+    between 0 and 1 (0.95, not 95) -- NORMSINV(1) and NORMSINV(0) are undefined, and a caller who
+    means "95%" but sends 95 would otherwise get a workbook whose z-score is silently NaN.
+    """
+    model = MODEL_TYPES["portfolio_var"]
+    problems: list[str] = []
+    positions = spec.get("positions")
+    if not isinstance(positions, list) or not positions:
+        return model, ["positions (a list of {label, value, volatility})"]
+    if not (MIN_VAR_POSITIONS <= len(positions) <= MAX_VAR_POSITIONS):
+        problems.append(f"between {MIN_VAR_POSITIONS} and {MAX_VAR_POSITIONS} positions "
+                        f"(got {len(positions)})")
+    for i, p in enumerate(positions):
+        if not isinstance(p, dict):
+            problems.append(f"position {i} must be an object")
+            continue
+        label = str(p.get("label") or "").strip()
+        if not label:
+            problems.append(f"a label for position {i}")
+        who = label or f"position {i}"
+        if _num_or_none(p.get("value")) is None:
+            problems.append(f"'value' for {who}")
+        vol = _num_or_none(p.get("volatility"))
+        if vol is None:
+            problems.append(f"'volatility' for {who} (annualised, as a decimal -- 25% is 0.25)")
+        elif vol < 0:
+            problems.append(f"a non-negative 'volatility' for {who}")
+
+    assumptions = spec.get("assumptions") or {}
+    conf = _num_or_none(assumptions.get("confidence_level"))
+    if conf is None:
+        problems.append("assumption 'confidence_level'")
+    elif not 0 < conf < 1:
+        problems.append(f"'confidence_level' strictly between 0 and 1 -- it is a probability, "
+                        f"so 95% is 0.95 (got {conf!r})")
+    horizon = _num_or_none(assumptions.get("time_horizon_days"))
+    if horizon is None:
+        problems.append("assumption 'time_horizon_days'")
+    elif horizon <= 0:
+        problems.append("'time_horizon_days' must be positive")
+    port_vol = assumptions.get("portfolio_volatility")
+    if port_vol is not None and _num_or_none(port_vol) is None:
+        problems.append("'portfolio_volatility' must be a number")
+    elif isinstance(port_vol, (int, float)) and not isinstance(port_vol, bool) and port_vol < 0:
+        problems.append("a non-negative 'portfolio_volatility'")
+    return model, problems
+
+
 def _validate_merger(spec: dict) -> tuple[ModelType, list[str]]:
     """Both parties' earnings and share counts, and a consideration mix that sums to 1.
 
@@ -1405,7 +1487,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
                          ("sotp", _validate_sotp), ("variance", _validate_variance),
                          ("fx_hedge", _validate_fx_hedge),
-                         ("bond_pricing", _validate_bond_pricing)):
+                         ("bond_pricing", _validate_bond_pricing),
+                         ("portfolio_var", _validate_portfolio_var)):
         if model.key == key:
             # Named separately from the `problems` built further down. Nothing was shadowed --
             # this branch returns immediately -- but reusing the name meant the annotated

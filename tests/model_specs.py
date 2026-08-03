@@ -110,4 +110,9 @@ SPECS = {
  # credit_spread/recovery_rate included so the audit exercises the credit-risk block too.
  "bond_pricing": dict(assumptions={"face_value":1000,"coupon_rate":0.05,"coupons_per_year":2,
         "years_to_maturity":3,"discount_rate":0.06,"credit_spread":0.02,"recovery_rate":0.4}),
+ # portfolio_volatility included so the audit exercises the diversified-risk block too.
+ "portfolio_var": dict(
+        assumptions={"confidence_level":0.95,"time_horizon_days":10,"portfolio_volatility":0.18},
+        positions=[{"label":"AAPL","value":5000000,"volatility":0.28},
+                   {"label":"TLT","value":3000000,"volatility":0.12}]),
 }

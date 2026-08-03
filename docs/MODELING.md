@@ -3,13 +3,14 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds eighteen things:** an income statement, a balance sheet, a cash-flow statement, a
+**The agent builds nineteen things:** an income statement, a balance sheet, a cash-flow statement, a
 linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
 covenant-headroom analysis, a 13-week cash flow, a budget variance, a real estate pro forma, an
-FX hedge analysis, and a bond pricing model. General market/finance questions are out of scope
-here and are redirected to the terminal AI console (⌘/Ctrl-J), which has the live-data tools.
+FX hedge analysis, a bond pricing model, and a portfolio value-at-risk analysis. General
+market/finance questions are out of scope here and are redirected to the terminal AI console
+(⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -812,7 +813,7 @@ Three things are deliberate:
 their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
 accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
 failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
-walks all eighteen types and requires each to either emit a `CHOOSE` or refuse the spec.
+walks all nineteen types and requires each to either emit a `CHOOSE` or refuse the spec.
 
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
@@ -910,6 +911,37 @@ this block; both or neither, same reasoning as the real-estate loan terms and th
 `WACC_COMPONENTS`. `EXP` was added to the formula test harness for this — the first model type in
 this engine whose arithmetic needed it, added the same way `PMT`/`IPMT`/`PPMT` were: because a
 genuine new formula pattern needed it, not preemptively.
+
+### 3q. Portfolio value-at-risk
+
+`build_model` with `model_type: "portfolio_var"` is parametric (variance-covariance) VaR,
+cross-sectional like fx_hedge/SOTP — rows are `positions`, each with its own `value` and
+`volatility`. Deliberately NOT historical-simulation VaR (this engine has nowhere to source raw
+return history) and NOT Monte Carlo VaR (a random draw cannot be a deterministic Excel formula
+that reproduces the same number on every open, which every other cell in this engine is built to
+do).
+
+**The z-score comes from `NORMSINV(confidence_level)`, never a hardcoded lookup.** A table of
+"1.645 for 95%, 2.326 for 99%" would be exactly the kind of number nobody supplied that the
+no-fabrication audit exists to catch, and it would silently stop working the moment a user asked
+for a confidence level not in the table. Deriving it from the confidence level as a formula means
+any probability strictly between 0 and 1 works, and the workbook shows its own working.
+
+**Summing every position's own VaR gives the UNDIVERSIFIED total, and that is the whole sheet
+unless the caller also supplies the portfolio's own volatility.** This is the one correlation
+assumption that needs no input at all: assuming every position moves in lockstep (correlation 1)
+is the conservative, assumption-free case, not a simplification hiding as a real figure — and the
+row label says so. A genuinely diversified number needs either a full pairwise correlation
+matrix (N positions need N(N−1)/2 correlations, which stops being askable past a handful of
+names) or the portfolio's own measured volatility; given the second, the sheet also computes a
+diversified VaR and the benefit between the two. Neither is invented if the caller does not have
+it — the sheet simply stops at the undiversified figure and the tool description says so.
+
+`SQRT` was added to the formula test harness alongside `EXP` and `NORMSINV` for the
+square-root-of-time scaling from an annualised volatility to the given horizon
+(`SQRT(time_horizon_days / 252)`) — the same 252-trading-day convention
+`server/risk_analytics.py` already uses to annualise the Stock Analyser's own volatility figures,
+reused here rather than a second calendar constant invented for this one sheet.
 
 ## 4. Conventions — what basis every figure is on
 
