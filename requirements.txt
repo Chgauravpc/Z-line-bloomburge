@@ -5,6 +5,7 @@ requests>=2.32
 pydantic>=2.9
 lxml>=5.3
 bcrypt>=4.0
+cryptography>=42
 defusedxml>=0.7
 openpyxl>=3.1
 python-multipart>=0.0.9

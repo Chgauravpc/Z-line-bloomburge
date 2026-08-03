@@ -13,6 +13,9 @@ router = APIRouter()
 class OneTimeKeyIn(BaseModel):
     keyId: str
     publicKey: str
+    # Ed25519 signature (by the publisher's own identity key) over f"{keyId}:{publicKey}".
+    # Verified by the claimant before use -- see server/db.py's migration 3 docstring for why.
+    signature: str
 
 
 class PublishKeysRequest(BaseModel):
@@ -24,12 +27,18 @@ class PublishKeysRequest(BaseModel):
 class OneTimeKeyOut(BaseModel):
     keyId: str
     publicKey: str
+    signature: str
 
 
 class ClaimResponse(BaseModel):
     identityCurve25519: str
     identityEd25519: str
     oneTimeKey: Optional[OneTimeKeyOut] = None
+
+
+class IdentityResponse(BaseModel):
+    identityCurve25519: str
+    identityEd25519: str
 
 
 @router.post("/api/keys/publish")
@@ -46,10 +55,33 @@ def publish_keys(body: PublishKeysRequest, user=Depends(get_current_user)):
         )
         for otk in body.oneTimeKeys:
             db.execute(
-                "INSERT OR IGNORE INTO one_time_keys (user_id, key_id, public_key) VALUES (?, ?, ?)",
-                (user["id"], otk.keyId, otk.publicKey),
+                """INSERT OR IGNORE INTO one_time_keys (user_id, key_id, public_key, signature)
+                   VALUES (?, ?, ?, ?)""",
+                (user["id"], otk.keyId, otk.publicKey, otk.signature),
             )
     return {"ok": True}
+
+
+@router.get("/api/keys/identity/{username}", response_model=IdentityResponse)
+def get_identity(username: str, user=Depends(get_current_user)):
+    """Read-only identity keys, for computing a fingerprint to verify (tracker D3).
+
+    Deliberately separate from `claim_keys`: that endpoint consumes one of the target's
+    one-time keys on every call (tracker D8 — a finite, replenished-on-demand supply), so
+    viewing a contact's fingerprint to verify it must not cost them one.
+    """
+    with get_db() as db:
+        identity = db.execute(
+            """SELECT identity_keys.curve25519_key, identity_keys.ed25519_key
+               FROM identity_keys JOIN users ON users.id = identity_keys.user_id
+               WHERE users.username = ?""",
+            (username,),
+        ).fetchone()
+    if identity is None:
+        raise HTTPException(404, "user has not set up messaging yet")
+    return IdentityResponse(
+        identityCurve25519=identity["curve25519_key"], identityEd25519=identity["ed25519_key"]
+    )
 
 
 @router.get("/api/keys/count")
@@ -78,11 +110,15 @@ def claim_keys(username: str, user=Depends(get_current_user)):
                WHERE id = (
                  SELECT id FROM one_time_keys WHERE user_id = ? AND claimed = 0 LIMIT 1
                )
-               RETURNING key_id, public_key""",
+               RETURNING key_id, public_key, signature""",
             (target["id"],),
         ).fetchone()
 
-    otk = OneTimeKeyOut(keyId=claimed["key_id"], publicKey=claimed["public_key"]) if claimed else None
+    otk = (
+        OneTimeKeyOut(keyId=claimed["key_id"], publicKey=claimed["public_key"], signature=claimed["signature"])
+        if claimed
+        else None
+    )
     return ClaimResponse(
         identityCurve25519=identity["curve25519_key"],
         identityEd25519=identity["ed25519_key"],

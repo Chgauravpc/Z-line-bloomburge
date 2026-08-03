@@ -1,0 +1,121 @@
+"""Tests for server/routers/keys.py (tracker D3).
+
+One-time keys now carry a signature the publisher makes over its own key material, and there
+is a read-only identity endpoint separate from `claim` so viewing a fingerprint never consumes
+a one-time key. Both are new surface added for D3 and had no coverage before this file.
+"""
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server import db
+from server.routers import auth, keys
+
+ALICE = {"username": "alice_d3", "password": "alice-password-123"}
+BOB = {"username": "bob_d3", "password": "bob-password-123"}
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    db.init_db()
+    application = FastAPI()
+    application.include_router(auth.router)
+    application.include_router(keys.router)
+    return application
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app)
+
+
+def _register(client, creds):
+    res = client.post("/api/auth/register", json=creds)
+    assert res.status_code == 200
+    return client
+
+
+def test_publish_stores_and_claim_returns_the_signature(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    res = alice.post(
+        "/api/keys/publish",
+        json={
+            "identityCurve25519": "alice-curve25519-pub",
+            "identityEd25519": "alice-ed25519-pub",
+            "oneTimeKeys": [{"keyId": "AAAAAQ", "publicKey": "otk-pub-1", "signature": "sig-1"}],
+        },
+    )
+    assert res.status_code == 200
+
+    bob = TestClient(app)
+    _register(bob, BOB)
+    claim = bob.get(f"/api/keys/claim/{ALICE['username']}")
+    assert claim.status_code == 200
+    body = claim.json()
+    assert body["identityEd25519"] == "alice-ed25519-pub"
+    assert body["oneTimeKey"] == {"keyId": "AAAAAQ", "publicKey": "otk-pub-1", "signature": "sig-1"}
+
+
+def test_claim_is_exhausted_after_one_use(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    alice.post(
+        "/api/keys/publish",
+        json={
+            "identityCurve25519": "alice-curve25519-pub",
+            "identityEd25519": "alice-ed25519-pub",
+            "oneTimeKeys": [{"keyId": "AAAAAQ", "publicKey": "otk-pub-1", "signature": "sig-1"}],
+        },
+    )
+
+    bob = TestClient(app)
+    _register(bob, BOB)
+    first = bob.get(f"/api/keys/claim/{ALICE['username']}")
+    second = bob.get(f"/api/keys/claim/{ALICE['username']}")
+    assert first.json()["oneTimeKey"] is not None
+    assert second.json()["oneTimeKey"] is None
+
+
+def test_get_identity_does_not_consume_a_one_time_key(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    alice.post(
+        "/api/keys/publish",
+        json={
+            "identityCurve25519": "alice-curve25519-pub",
+            "identityEd25519": "alice-ed25519-pub",
+            "oneTimeKeys": [{"keyId": "AAAAAQ", "publicKey": "otk-pub-1", "signature": "sig-1"}],
+        },
+    )
+
+    bob = TestClient(app)
+    _register(bob, BOB)
+    identity = bob.get(f"/api/keys/identity/{ALICE['username']}")
+    assert identity.status_code == 200
+    assert identity.json() == {
+        "identityCurve25519": "alice-curve25519-pub",
+        "identityEd25519": "alice-ed25519-pub",
+    }
+
+    # The one-time key published above must still be unclaimed -- viewing identity keys for a
+    # fingerprint check is read-only.
+    claim = bob.get(f"/api/keys/claim/{ALICE['username']}")
+    assert claim.json()["oneTimeKey"] is not None
+
+
+def test_get_identity_404s_for_a_user_with_no_keys_published(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    bob = TestClient(app)
+    _register(bob, BOB)
+    res = bob.get(f"/api/keys/identity/{ALICE['username']}")
+    assert res.status_code == 404
+
+
+def test_get_identity_requires_authentication(app):
+    client = TestClient(app)
+    res = client.get(f"/api/keys/identity/{ALICE['username']}")
+    assert res.status_code == 401

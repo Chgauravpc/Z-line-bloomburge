@@ -1,5 +1,8 @@
 const IDB_NAME = "zt-messaging";
-const IDB_VERSION = 1;
+// v2 adds the "verifiedContacts" store (tracker D3, see verification.ts). Bumped rather than
+// left at 1 because IndexedDB only runs `onupgradeneeded` -- and so only creates a new store on
+// an existing database -- when the requested version is greater than what is already stored.
+const IDB_VERSION = 2;
 
 export type IdentityRow = { username: string; pbkdf2Salt: string; pickledAccount: string };
 export type SessionRow = { convoKey: string; pickledSession: string };
@@ -26,6 +29,8 @@ function idbOpen(): Promise<IDBDatabase> {
         const s = db.createObjectStore("messages", { keyPath: "id", autoIncrement: true });
         s.createIndex("convoKey", "convoKey");
       }
+      if (!db.objectStoreNames.contains("verifiedContacts"))
+        db.createObjectStore("verifiedContacts", { keyPath: "peer" });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
