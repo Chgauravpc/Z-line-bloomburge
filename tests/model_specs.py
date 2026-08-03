@@ -102,4 +102,9 @@ SPECS = {
         "operating_expenses":[{"label":"Opex","values":[450]}]},
         assumptions={"cap_rate":0.06,"loan_amount":8000,"interest_rate":0.055,
                      "amortization_years":25}),
+ # hedge_ratio > 0 on one exposure so the audit actually exercises the hedged-value formula,
+ # not just the unhedged fallback.
+ "fx_hedge": dict(assumptions={"spot_rate":1.08},
+        exposures=[{"label":"EUR receivable","currency":"EUR","direction":"receivable",
+                    "notional":5000000,"hedge_ratio":0.75,"forward_rate":1.075}]),
 }

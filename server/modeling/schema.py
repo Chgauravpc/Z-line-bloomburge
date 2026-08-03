@@ -613,10 +613,31 @@ REAL_ESTATE = ModelType(
           "real-estate loan amortises on its own schedule with nothing to sweep into."),
 )
 
+# Treasury's FX hedging analysis. Cross-sectional like comps/sotp -- rows are exposures, not
+# periods -- so it carries no sections/periods and is laid out by its own builder
+# (templates.build_fx_hedge) rather than write_statement.
+FX_HEDGE = ModelType(
+    key="fx_hedge",
+    title="FX Hedge Analysis",
+    sheet="FX Hedge",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("spot_rate", "Spot rate (domestic currency per unit of foreign currency)",
+                   "num"),
+    ),
+    note=("Each exposure is valued twice: once as if entirely unhedged at the spot rate, once "
+          "blended across whatever share was locked in at a forward rate -- so the hedge "
+          "benefit or cost is the DIFFERENCE between two figures the caller supplied, never a "
+          "number typed directly. A forward rate is required only for the hedged share of an "
+          "exposure; an exposure with hedge_ratio 0 needs none. Receivables and payables carry "
+          "opposite signs, so the total is the net FX exposure across the whole book, not a sum "
+          "that treats money coming in the same as money going out."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
                        DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
-                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE)
+                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE, FX_HEDGE)
 }
 
 MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
@@ -883,6 +904,56 @@ def _validate_sotp(spec: dict) -> tuple[ModelType, list[str]]:
                      ("shares_outstanding", "there is no per-share figure")):
         if not isinstance(assumptions.get(key), (int, float)):
             problems.append(f"assumption '{key}' -- without it {why}")
+    return model, problems
+
+
+FX_DIRECTIONS = ("receivable", "payable")
+MIN_FX_EXPOSURES, MAX_FX_EXPOSURES = 1, 20
+
+
+def _validate_fx_hedge(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each exposure needs a currency, a direction, a notional, and -- only for the share that
+    is actually hedged -- a forward rate. hedge_ratio defaults to 0 (fully unhedged), so an
+    exposure the caller has decided not to hedge needs nothing beyond its own notional.
+    """
+    model = MODEL_TYPES["fx_hedge"]
+    problems: list[str] = []
+    exposures = spec.get("exposures")
+    if not isinstance(exposures, list) or not exposures:
+        return model, ["exposures (a list of {label, currency, direction, notional, "
+                       "hedge_ratio?, forward_rate?})"]
+    if not (MIN_FX_EXPOSURES <= len(exposures) <= MAX_FX_EXPOSURES):
+        problems.append(f"between {MIN_FX_EXPOSURES} and {MAX_FX_EXPOSURES} exposures "
+                        f"(got {len(exposures)})")
+    for i, e in enumerate(exposures):
+        if not isinstance(e, dict):
+            problems.append(f"exposure {i} must be an object")
+            continue
+        label = str(e.get("label") or "").strip()
+        if not label:
+            problems.append(f"a label for exposure {i}")
+        who = label or f"exposure {i}"
+        if not str(e.get("currency") or "").strip():
+            problems.append(f"a currency for {who}")
+        if e.get("direction") not in FX_DIRECTIONS:
+            problems.append(f"direction for {who}: 'receivable' or 'payable' "
+                            f"(got {e.get('direction')!r})")
+        notional = e.get("notional")
+        if not isinstance(notional, (int, float)) or isinstance(notional, bool):
+            problems.append(f"'notional' for {who}")
+        hedge_ratio = e.get("hedge_ratio", 0)
+        if (not isinstance(hedge_ratio, (int, float)) or isinstance(hedge_ratio, bool)
+                or not 0 <= hedge_ratio <= 1):
+            problems.append(f"'hedge_ratio' for {who} between 0 and 1 -- it is a fraction, "
+                            f"so 75% hedged is 0.75 (got {hedge_ratio!r})")
+        elif hedge_ratio > 0 and not isinstance(e.get("forward_rate"), (int, float)):
+            problems.append(f"'forward_rate' for {who} -- hedge_ratio is {hedge_ratio} but no "
+                            f"rate was locked in to value the hedged share of it")
+
+    assumptions = spec.get("assumptions") or {}
+    if not isinstance(assumptions.get("spot_rate"), (int, float)):
+        problems.append("assumption 'spot_rate' -- the current market rate, without which "
+                        "nothing here can be valued in domestic currency")
     return model, problems
 
 
@@ -1241,7 +1312,8 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
     for key, checker in (("comps", _validate_comps), ("ratios", _validate_ratios),
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
-                         ("sotp", _validate_sotp), ("variance", _validate_variance)):
+                         ("sotp", _validate_sotp), ("variance", _validate_variance),
+                         ("fx_hedge", _validate_fx_hedge)):
         if model.key == key:
             # Named separately from the `problems` built further down. Nothing was shadowed --
             # this branch returns immediately -- but reusing the name meant the annotated

@@ -2945,6 +2945,108 @@ def build_real_estate(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- FX hedge analysis ---------------------------------------------------------------------
+
+_FX_LABEL, _FX_CCY, _FX_DIR, _FX_NOTIONAL = 1, 2, 3, 4
+_FX_HEDGE_RATIO, _FX_FWD_RATE = 5, 6
+_FX_UNHEDGED_VAL, _FX_HEDGED_VAL, _FX_BENEFIT = 7, 8, 9
+_FX_HEADERS = ["Exposure", "Currency", "Direction", "Notional (FX)", "Hedge ratio",
+               "Forward rate", "Value if unhedged (at spot)", "Value as hedged",
+               "Hedge benefit / (cost)"]
+
+
+def build_fx_hedge(model: schema.ModelType, spec: dict) -> Workbook:
+    """Each FX exposure valued twice -- once entirely at spot, once blended across whatever
+    share was locked in at a forward rate -- so the hedge's benefit or cost is the difference
+    between two figures the caller supplied, never typed directly.
+
+    A receivable and a payable carry OPPOSITE signs: a receivable is money coming in (a
+    stronger foreign currency helps), a payable is money going out (a stronger foreign currency
+    hurts). Summing them unsigned would net two exposures that move in opposite directions as
+    if they moved together.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    exposures = spec.get("exposures") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _FX_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _FX_LABEL, spec)
+    if units:
+        ws.cell(2, _FX_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _FX_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _FX_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _FX_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    # Hand-built sheet, so it opts into cases explicitly -- see builder.Cases. A spot-rate
+    # scenario is the natural stress test here: toggle the case and every exposure's unhedged
+    # and hedged value, and the benefit between them, recomputes off the one cell.
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    assumptions = spec.get("assumptions") or {}
+    ws.cell(r, _FX_LABEL, "Spot rate")
+    cases.put(r, "spot_rate", assumptions["spot_rate"], FMT["num"])
+    spot_row = r
+    spot = f"${col(2)}${spot_row}"
+    r += 2
+
+    head = r
+    for i, h in enumerate(_FX_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(
+            horizontal="left" if i in (_FX_LABEL, _FX_CCY, _FX_DIR) else "right")
+
+    first = head + 1
+    for i, e in enumerate(exposures):
+        rr = first + i
+        direction = str(e.get("direction") or "")
+        sign = "1" if direction == "receivable" else "-1"
+        hedge_ratio = e.get("hedge_ratio") or 0
+        fwd_rate = e.get("forward_rate")
+
+        ws.cell(rr, _FX_LABEL, str(e.get("label") or ""))
+        ws.cell(rr, _FX_CCY, str(e.get("currency") or ""))
+        ws.cell(rr, _FX_DIR, direction)
+        ws.cell(rr, _FX_NOTIONAL, e.get("notional")).number_format = MONEY
+        ws.cell(rr, _FX_HEDGE_RATIO, hedge_ratio).number_format = FMT["pct"]
+        if hedge_ratio and fwd_rate is not None:
+            ws.cell(rr, _FX_FWD_RATE, fwd_rate).number_format = "#,##0.0000"
+
+        notional_c, ratio_c, fwd_c = col(_FX_NOTIONAL), col(_FX_HEDGE_RATIO), col(_FX_FWD_RATE)
+        ws.cell(rr, _FX_UNHEDGED_VAL,
+                f"={sign}*{notional_c}{rr}*{spot}").number_format = MONEY
+        if hedge_ratio and fwd_rate is not None:
+            hedged_formula = (f"={sign}*{notional_c}{rr}*"
+                              f"({ratio_c}{rr}*{fwd_c}{rr}+(1-{ratio_c}{rr})*{spot})")
+        else:
+            hedged_formula = f"={col(_FX_UNHEDGED_VAL)}{rr}"
+        ws.cell(rr, _FX_HEDGED_VAL, hedged_formula).number_format = MONEY
+        ws.cell(rr, _FX_BENEFIT,
+                f"={col(_FX_HEDGED_VAL)}{rr}-{col(_FX_UNHEDGED_VAL)}{rr}").number_format = MONEY
+
+    last = first + len(exposures) - 1
+    r = last + 1
+    ws.cell(r, _FX_LABEL, "Total net FX exposure").font = TOTAL_FONT
+    for c in (_FX_UNHEDGED_VAL, _FX_HEDGED_VAL, _FX_BENEFIT):
+        cell = ws.cell(r, c, f"=SUM({col(c)}{first}:{col(c)}{last})")
+        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    ws.cell(r + 2, _FX_LABEL, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _FX_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    ws.column_dimensions["A"].width = 32
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -2962,4 +3064,5 @@ BUILDERS = {
     "cash_13week": build_cash_13week,
     "variance": build_variance,
     "real_estate": build_real_estate,
+    "fx_hedge": build_fx_hedge,
 }

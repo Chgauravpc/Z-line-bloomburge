@@ -3,7 +3,7 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds sixteen things:** an income statement, a balance sheet, a cash-flow statement, a
+**The agent builds seventeen things:** an income statement, a balance sheet, a cash-flow statement, a
 linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
@@ -812,7 +812,7 @@ Three things are deliberate:
 their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
 accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
 failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
-walks all sixteen types and requires each to either emit a `CHOOSE` or refuse the spec.
+walks all seventeen types and requires each to either emit a `CHOOSE` or refuse the spec.
 
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
@@ -852,6 +852,35 @@ Forecasting works exactly like every other section-based model: `gross_potential
 `vacancy_credit_loss` and `other_income` grow on `rent_growth`, `operating_expenses` on
 `expense_growth`, and NOI, valuation, DSCR and cash-on-cash all project into the forecast
 columns for free, because `write_statement` already drives any section carrying a `growth=` key.
+
+### 3o. FX hedge analysis
+
+`build_model` with `model_type: "fx_hedge"` is cross-sectional like comps and SOTP — rows are
+`exposures`, not periods — and each row is valued **twice**: once entirely at the spot rate, as
+if unhedged, and once blended across whatever share was locked in at a forward rate. The hedge
+benefit or cost the sheet reports is the *difference* between those two computed values, never a
+number the caller supplies directly.
+
+**Receivables and payables carry opposite signs.** A receivable is money coming in — a stronger
+foreign currency helps. A payable is money going out — a stronger foreign currency hurts. The
+sign lives in the `direction` field (`"receivable"` → `+1`, `"payable"` → `-1`) and both the
+unhedged and hedged formulas apply it, so the `Total net FX exposure` row is a genuine net
+figure across the book rather than a sum that treats the two as if they moved together.
+
+**A forward rate is required only for the hedged share of an exposure.** `hedge_ratio` defaults
+to 0, and an exposure at 0 needs no forward rate at all — the hedged-value formula falls back to
+the unhedged one, so an unhedged exposure's "benefit" is exactly 0 rather than undefined. The
+moment `hedge_ratio` is above 0, `validate()` requires a `forward_rate`, for the same reason the
+real-estate loan terms are all-or-nothing: a hedge the reader cannot see the rate for is not
+auditable.
+
+**The stress test is the ordinary scenario machinery, not a new sensitivity grid.** `spot_rate`
+is declared as an assumption like any other, so `scenarios: {"stronger_dollar": {"spot_rate":
+0.95}}` gets a `CASE` selector for free and every exposure's unhedged value, hedged value and
+benefit recomputes on the toggle — the same mechanism §3m describes, reused rather than
+reimplemented. This is also why the model type carries no dedicated two-variable sensitivity
+table the way the DCF does: one variable (the spot rate) is the entire question a treasury
+hedge analysis asks, and the existing case toggle already answers it.
 
 ## 4. Conventions — what basis every figure is on
 
