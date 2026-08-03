@@ -28,5 +28,11 @@ pytest-cov==7.1.0
 # locust.contrib.socketio is the Socket.IO protocol, not raw WebSocket -- /ws/quotes speaks
 # neither), so the harness opens /ws/quotes with websocket-client directly and fires
 # locust's own request events by hand; see tests/load/locustfile.py's QuoteStreamUser.
-locust==2.46.3
+#
+# Pinned to 2.46.0, not the newer 2.46.1+: this file is installed unconditionally on BOTH legs
+# of tests.yml's pytest matrix, and 2.46.1 raised locust's own floor to Python >=3.11 --
+# breaking the 3.10 leg outright (this repo's own floor is 3.10, see that workflow's comment).
+# Verified against PyPI's metadata: 2.46.0 requires_python ">=3.10", 2.46.1 ">=3.11". Re-pin
+# only once the 3.10 leg is dropped, not before.
+locust==2.46.0
 websocket-client==1.9.0

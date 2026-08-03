@@ -141,7 +141,8 @@ async def _deliver_if_still_connected(websocket: WebSocket, user_id: int, payloa
     from the same user having replaced this one in CONNECTIONS (a race the original code
     already handled the same way in ws_messages's own `finally` block) -- delivering to a
     stale handle both the memory and redis bus would otherwise still be subscribed to."""
-    if CONNECTIONS.get(user_id) is not websocket:
+    current: WebSocket | None = CONNECTIONS.get(user_id)
+    if current is not websocket:
         return
     try:
         await websocket.send_json(payload)
