@@ -77,7 +77,8 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
       <div className="hairline-b flex items-center justify-between px-4 py-3">
         <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
         <span className="mono text-[10px] text-muted-foreground">
-          <span className="text-up">{gainers}↑</span> <span className="text-down">{rows.length - gainers}↓</span>
+          <span className="text-up">{gainers}↑</span>{" "}
+          <span className="text-down">{rows.length - gainers}↓</span>
         </span>
       </div>
       <div className="max-h-[420px] overflow-y-auto">
@@ -88,9 +89,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
               return (
                 <tr
                   key={r.sym}
-                  onClick={() =>
-                    navigate({ to: "/instrument/$symbol", params: { symbol: r.sym } })
-                  }
+                  onClick={() => navigate({ to: "/instrument/$symbol", params: { symbol: r.sym } })}
                   className="hairline-t cursor-pointer transition hover:bg-surface"
                 >
                   <td className="px-3 py-1.5 text-[11.5px] text-foreground">{r.n}</td>
@@ -107,7 +106,9 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
             })}
             {rows.length === 0 && (
               <tr>
-                <td className="px-3 py-4 text-center text-[11px] text-muted-foreground">No data.</td>
+                <td className="px-3 py-4 text-center text-[11px] text-muted-foreground">
+                  No data.
+                </td>
               </tr>
             )}
           </tbody>

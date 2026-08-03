@@ -19,7 +19,10 @@ export const Route = createFileRoute("/instrument/$symbol")({
   component: InstrumentPage,
 });
 
-function findRow(data: { idx: WorldRow[]; fx: WorldRow[]; cmd: WorldRow[]; cry: WorldRow[] } | undefined, sym: string) {
+function findRow(
+  data: { idx: WorldRow[]; fx: WorldRow[]; cmd: WorldRow[]; cry: WorldRow[] } | undefined,
+  sym: string,
+) {
   if (!data) return null;
   for (const list of [data.idx, data.fx, data.cmd, data.cry]) {
     const hit = list.find((r) => r.sym === sym);

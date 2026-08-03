@@ -181,12 +181,11 @@ function ModelPage() {
               <span className="text-foreground">FX hedge analysis</span>, a{" "}
               <span className="text-foreground">bond pricing model</span>, and a{" "}
               <span className="text-foreground">portfolio value-at-risk analysis</span>. Every
-              derived cell — EV,
-              EBITDA, each multiple, discount factors, interest, every ratio — is a live Excel
-              formula over sourced figures, and each driver traces to its SEC filing on a Sources
-              sheet. The copilot never writes a computed number and never invents one; a figure a
-              filing does not provide reads n/m rather than zero. For live prices, news, or general
-              market questions, use the AI Console (⌘/Ctrl-J).
+              derived cell — EV, EBITDA, each multiple, discount factors, interest, every ratio — is
+              a live Excel formula over sourced figures, and each driver traces to its SEC filing on
+              a Sources sheet. The copilot never writes a computed number and never invents one; a
+              figure a filing does not provide reads n/m rather than zero. For live prices, news, or
+              general market questions, use the AI Console (⌘/Ctrl-J).
             </p>
           </div>
         </section>

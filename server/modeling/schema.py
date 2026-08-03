@@ -1066,15 +1066,15 @@ def _validate_bond_pricing(spec: dict) -> tuple[ModelType, list[str]]:
         elif round(n) > MAX_BOND_PERIODS:
             problems.append(f"at most {MAX_BOND_PERIODS} coupon periods (got {round(n)})")
 
-    spread, recovery = assumptions.get("credit_spread"), assumptions.get("recovery_rate")
-    has_spread, has_recovery = _num_or_none(spread) is not None, _num_or_none(recovery) is not None
-    if has_spread != has_recovery:
-        missing = "recovery_rate" if has_spread else "credit_spread"
+    spread_n = _num_or_none(assumptions.get("credit_spread"))
+    recovery_n = _num_or_none(assumptions.get("recovery_rate"))
+    if (spread_n is not None) != (recovery_n is not None):
+        missing = "recovery_rate" if spread_n is not None else "credit_spread"
         problems.append(f"'{missing}' -- credit_spread and recovery_rate are given together or "
                         f"not at all, since the implied default probability needs both")
-    if has_recovery and not 0 <= recovery < 1:
+    if recovery_n is not None and not 0 <= recovery_n < 1:
         problems.append(f"'recovery_rate' between 0 and 1 -- it is a fraction, so 40% "
-                        f"recovery is 0.4 (got {recovery!r})")
+                        f"recovery is 0.4 (got {recovery_n!r})")
     return model, problems
 
 

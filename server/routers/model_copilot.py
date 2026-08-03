@@ -1050,7 +1050,10 @@ def _spread_tie_out(facts: dict) -> dict:
     assets, liab, equity = facts.get("assets"), facts.get("liabilities"), facts.get("equity")
     nci = facts.get("minorityInterest") or 0
     preferred = facts.get("preferredStock") or 0
-    if all(isinstance(v, (int, float)) for v in (assets, liab, equity)):
+    # Individual isinstance checks chained with `and`, not all(...) over a tuple: mypy narrows
+    # each variable's type from the former, not the latter.
+    if (isinstance(assets, (int, float)) and isinstance(liab, (int, float))
+            and isinstance(equity, (int, float))):
         diff = assets - liab - equity - nci - preferred
         pct = abs(diff) / assets if assets else None
         out["balanceSheet"] = {
@@ -1065,7 +1068,9 @@ def _spread_tie_out(facts: dict) -> dict:
 
     cash_prior, cfo, cfi, cff, cash = (facts.get("cashPrior"), facts.get("cfo"), facts.get("cfi"),
                                        facts.get("cff"), facts.get("cash"))
-    if all(isinstance(v, (int, float)) for v in (cash_prior, cfo, cfi, cff, cash)):
+    if (isinstance(cash_prior, (int, float)) and isinstance(cfo, (int, float))
+            and isinstance(cfi, (int, float)) and isinstance(cff, (int, float))
+            and isinstance(cash, (int, float))):
         implied = cash_prior + cfo + cfi + cff
         diff = implied - cash
         pct = abs(diff) / cash if cash else None

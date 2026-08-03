@@ -113,7 +113,11 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
     if (!comparing) return [];
     return compare.map((sym, i) => {
       const pts = compareHists[i]?.points ?? [];
-      return { sym, color: COMPARE_COLORS[i % COMPARE_COLORS.length], series: pctSeries(pts.map((p) => p.c)) };
+      return {
+        sym,
+        color: COMPARE_COLORS[i % COMPARE_COLORS.length],
+        series: pctSeries(pts.map((p) => p.c)),
+      };
     });
   }, [comparing, compare, compareHistA, compareHistB]);
   const mainPctSeries = useMemo(() => (comparing ? pctSeries(closes) : []), [comparing, closes]);
@@ -411,357 +415,364 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
           </svg>
         )}
         {!comparing && (
-        <>
-        <svg
-          width="100%"
-          height={mainH}
-          viewBox={`0 0 ${dims.w} ${mainH}`}
-          onMouseMove={onMove}
-          onMouseLeave={() => setHover(null)}
-          className="block"
-        >
-          {gridLines.map((g, i) => (
-            <g key={i}>
-              <line
-                x1={pad.left}
-                x2={dims.w - pad.right}
-                y1={g.y}
-                y2={g.y}
-                stroke="var(--color-hairline)"
-                strokeDasharray={i === 0 || i === gridLines.length - 1 ? "" : "2 3"}
-              />
-              <text
-                x={dims.w - pad.right + 6}
-                y={g.y + 3}
-                fill="var(--color-muted-foreground)"
-                fontSize={10}
-                fontFamily="var(--font-mono)"
-              >
-                {g.v.toFixed(1)}
-              </text>
-            </g>
-          ))}
-
-          {bbSeries && (
-            <path
-              d={`${pathFor(
-                bbSeries.map((b) => b.upper),
-                xFor,
-                yFromPrice,
-              )} L${bbSeries
-                .map((b, i) =>
-                  b.lower !== null ? `${xFor(i).toFixed(1)},${yFromPrice(b.lower).toFixed(1)}` : "",
-                )
-                .filter(Boolean)
-                .reverse()
-                .join(" L")} Z`}
-              fill="var(--color-primary)"
-              opacity={0.06}
-              stroke="none"
-            />
-          )}
-
-          {mode === "candle" ? (
-            candles.map((c, i) => {
-              const cx = xFor(i);
-              const bw = Math.max(1.5, xStep * 0.62);
-              const isUp = c.c >= c.o;
-              const color = isUp ? "var(--color-up)" : "var(--color-down)";
-              const yH = yFromPrice(c.h);
-              const yL = yFromPrice(c.l);
-              const yO = yFromPrice(c.o);
-              const yC = yFromPrice(c.c);
-              const bodyY = Math.min(yO, yC);
-              const bodyH = Math.max(1, Math.abs(yO - yC));
-              return (
+          <>
+            <svg
+              width="100%"
+              height={mainH}
+              viewBox={`0 0 ${dims.w} ${mainH}`}
+              onMouseMove={onMove}
+              onMouseLeave={() => setHover(null)}
+              className="block"
+            >
+              {gridLines.map((g, i) => (
                 <g key={i}>
-                  <line x1={cx} x2={cx} y1={yH} y2={yL} stroke={color} strokeWidth={1} />
-                  <rect
-                    x={cx - bw / 2}
-                    y={bodyY}
-                    width={bw}
-                    height={bodyH}
-                    fill={isUp ? color : "var(--color-background)"}
-                    stroke={color}
-                    strokeWidth={1}
-                  />
-                </g>
-              );
-            })
-          ) : (
-            <path
-              d={pathFor(closes, xFor, yFromPrice)}
-              fill="none"
-              stroke="var(--color-primary)"
-              strokeWidth={1.5}
-            />
-          )}
-
-          {smaSeries && (
-            <path
-              d={pathFor(smaSeries, xFor, yFromPrice)}
-              fill="none"
-              stroke="var(--color-up)"
-              strokeWidth={1.2}
-            />
-          )}
-          {emaSeries && (
-            <path
-              d={pathFor(emaSeries, xFor, yFromPrice)}
-              fill="none"
-              stroke="oklch(0.7 0.18 60)"
-              strokeWidth={1.2}
-            />
-          )}
-          {bbSeries && (
-            <>
-              <path
-                d={pathFor(
-                  bbSeries.map((b) => b.upper),
-                  xFor,
-                  yFromPrice,
-                )}
-                fill="none"
-                stroke="var(--color-primary)"
-                strokeWidth={1}
-                opacity={0.5}
-              />
-              <path
-                d={pathFor(
-                  bbSeries.map((b) => b.lower),
-                  xFor,
-                  yFromPrice,
-                )}
-                fill="none"
-                stroke="var(--color-primary)"
-                strokeWidth={1}
-                opacity={0.5}
-              />
-            </>
-          )}
-
-          <line
-            x1={pad.left}
-            x2={dims.w - pad.right}
-            y1={lastY}
-            y2={lastY}
-            stroke="var(--color-primary)"
-            strokeDasharray="2 3"
-            strokeWidth={1}
-            opacity={0.6}
-          />
-          <rect
-            x={dims.w - pad.right + 2}
-            y={lastY - 8}
-            width={44}
-            height={16}
-            fill="var(--color-primary)"
-            rx={2}
-          />
-          <text
-            x={dims.w - pad.right + 24}
-            y={lastY + 3}
-            textAnchor="middle"
-            fill="var(--color-primary-foreground)"
-            fontSize={10}
-            fontFamily="var(--font-mono)"
-            fontWeight={600}
-          >
-            {lastPrice.toFixed(2)}
-          </text>
-
-          {xTicks.map(({ i, c }) => (
-            <text
-              key={i}
-              x={xFor(i)}
-              y={mainH - 6}
-              textAnchor="middle"
-              fill="var(--color-muted-foreground)"
-              fontSize={10}
-              fontFamily="var(--font-mono)"
-            >
-              {new Date(c.t).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-            </text>
-          ))}
-
-          {hover && (
-            <g pointerEvents="none">
-              <line
-                x1={hover.x}
-                x2={hover.x}
-                y1={pad.top}
-                y2={mainH - pad.bottom}
-                stroke="var(--color-hairline)"
-              />
-            </g>
-          )}
-        </svg>
-
-        {hover && (
-          <div
-            className="pointer-events-none absolute rounded-md border border-hairline bg-popover px-2 py-1.5 text-[10.5px] shadow-sm"
-            style={{
-              left: Math.min(dims.w - 190, Math.max(0, hover.x + 8)),
-              top: pad.top + 4,
-              fontFamily: "var(--font-mono)",
-            }}
-          >
-            <div className="mb-1 font-semibold text-muted-foreground">
-              {new Date(candles[hover.i].t).toLocaleDateString("en-US", {
-                month: "short",
-                day: "numeric",
-                year: "numeric",
-              })}
-            </div>
-            <div className="grid grid-cols-4 gap-x-3 text-foreground">
-              <span>O {candles[hover.i].o.toFixed(2)}</span>
-              <span>H {candles[hover.i].h.toFixed(2)}</span>
-              <span>L {candles[hover.i].l.toFixed(2)}</span>
-              <span>C {candles[hover.i].c.toFixed(2)}</span>
-            </div>
-          </div>
-        )}
-
-        {}
-        <svg
-          width="100%"
-          height={volH}
-          viewBox={`0 0 ${dims.w} ${volH}`}
-          className="hairline-t block"
-        >
-          {candles.map((c, i) => {
-            const cx = xFor(i);
-            const bw = Math.max(1, xStep * 0.62);
-            const isUp = c.c >= c.o;
-            const barH = volH - yFromVol(c.v) - 6;
-            return (
-              <rect
-                key={i}
-                x={cx - bw / 2}
-                y={yFromVol(c.v)}
-                width={bw}
-                height={Math.max(0.5, barH)}
-                fill={isUp ? "var(--color-up)" : "var(--color-down)"}
-                opacity={0.5}
-              />
-            );
-          })}
-        </svg>
-
-        {rsiSeries && (
-          <svg
-            width="100%"
-            height={subH}
-            viewBox={`0 0 ${dims.w} ${subH}`}
-            className="hairline-t block"
-          >
-            {[30, 70].map((level) => {
-              const y = pad.top + (1 - level / 100) * (subH - pad.top - 6);
-              return (
-                <line
-                  key={level}
-                  x1={pad.left}
-                  x2={dims.w - pad.right}
-                  y1={y}
-                  y2={y}
-                  stroke="var(--color-hairline)"
-                  strokeDasharray="2 3"
-                />
-              );
-            })}
-            <path
-              d={pathFor(rsiSeries, xFor, (v) => pad.top + (1 - v / 100) * (subH - pad.top - 6))}
-              fill="none"
-              stroke="oklch(0.7 0.18 60)"
-              strokeWidth={1.2}
-            />
-            <text
-              x={dims.w - pad.right + 6}
-              y={pad.top + 8}
-              fill="var(--color-muted-foreground)"
-              fontSize={9}
-              fontFamily="var(--font-mono)"
-            >
-              RSI
-            </text>
-          </svg>
-        )}
-
-        {macdSeries && (
-          <svg
-            width="100%"
-            height={subH}
-            viewBox={`0 0 ${dims.w} ${subH}`}
-            className="hairline-t block"
-          >
-            {(() => {
-              const hists = macdSeries.map((m) => m.hist ?? 0);
-              const maxAbs = Math.max(0.01, ...hists.map((h) => Math.abs(h)));
-              const zeroY = pad.top + (subH - pad.top - 6) / 2;
-              const yFromHist = (v: number) => zeroY - ((v / maxAbs) * (subH - pad.top - 6)) / 2;
-              return (
-                <>
                   <line
                     x1={pad.left}
                     x2={dims.w - pad.right}
-                    y1={zeroY}
-                    y2={zeroY}
+                    y1={g.y}
+                    y2={g.y}
                     stroke="var(--color-hairline)"
+                    strokeDasharray={i === 0 || i === gridLines.length - 1 ? "" : "2 3"}
                   />
-                  {macdSeries.map((m, i) => {
-                    if (m.hist === null) return null;
-                    const cx = xFor(i);
-                    const bw = Math.max(1, xStep * 0.62);
-                    const y = yFromHist(m.hist);
-                    const barY = Math.min(y, zeroY);
-                    const barH = Math.max(0.5, Math.abs(y - zeroY));
-                    return (
+                  <text
+                    x={dims.w - pad.right + 6}
+                    y={g.y + 3}
+                    fill="var(--color-muted-foreground)"
+                    fontSize={10}
+                    fontFamily="var(--font-mono)"
+                  >
+                    {g.v.toFixed(1)}
+                  </text>
+                </g>
+              ))}
+
+              {bbSeries && (
+                <path
+                  d={`${pathFor(
+                    bbSeries.map((b) => b.upper),
+                    xFor,
+                    yFromPrice,
+                  )} L${bbSeries
+                    .map((b, i) =>
+                      b.lower !== null
+                        ? `${xFor(i).toFixed(1)},${yFromPrice(b.lower).toFixed(1)}`
+                        : "",
+                    )
+                    .filter(Boolean)
+                    .reverse()
+                    .join(" L")} Z`}
+                  fill="var(--color-primary)"
+                  opacity={0.06}
+                  stroke="none"
+                />
+              )}
+
+              {mode === "candle" ? (
+                candles.map((c, i) => {
+                  const cx = xFor(i);
+                  const bw = Math.max(1.5, xStep * 0.62);
+                  const isUp = c.c >= c.o;
+                  const color = isUp ? "var(--color-up)" : "var(--color-down)";
+                  const yH = yFromPrice(c.h);
+                  const yL = yFromPrice(c.l);
+                  const yO = yFromPrice(c.o);
+                  const yC = yFromPrice(c.c);
+                  const bodyY = Math.min(yO, yC);
+                  const bodyH = Math.max(1, Math.abs(yO - yC));
+                  return (
+                    <g key={i}>
+                      <line x1={cx} x2={cx} y1={yH} y2={yL} stroke={color} strokeWidth={1} />
                       <rect
-                        key={i}
                         x={cx - bw / 2}
-                        y={barY}
+                        y={bodyY}
                         width={bw}
-                        height={barH}
-                        fill={m.hist >= 0 ? "var(--color-up)" : "var(--color-down)"}
-                        opacity={0.6}
+                        height={bodyH}
+                        fill={isUp ? color : "var(--color-background)"}
+                        stroke={color}
+                        strokeWidth={1}
                       />
-                    );
-                  })}
+                    </g>
+                  );
+                })
+              ) : (
+                <path
+                  d={pathFor(closes, xFor, yFromPrice)}
+                  fill="none"
+                  stroke="var(--color-primary)"
+                  strokeWidth={1.5}
+                />
+              )}
+
+              {smaSeries && (
+                <path
+                  d={pathFor(smaSeries, xFor, yFromPrice)}
+                  fill="none"
+                  stroke="var(--color-up)"
+                  strokeWidth={1.2}
+                />
+              )}
+              {emaSeries && (
+                <path
+                  d={pathFor(emaSeries, xFor, yFromPrice)}
+                  fill="none"
+                  stroke="oklch(0.7 0.18 60)"
+                  strokeWidth={1.2}
+                />
+              )}
+              {bbSeries && (
+                <>
                   <path
                     d={pathFor(
-                      macdSeries.map((m) => m.macd),
+                      bbSeries.map((b) => b.upper),
                       xFor,
-                      yFromHist,
+                      yFromPrice,
                     )}
                     fill="none"
                     stroke="var(--color-primary)"
-                    strokeWidth={1.1}
+                    strokeWidth={1}
+                    opacity={0.5}
                   />
                   <path
                     d={pathFor(
-                      macdSeries.map((m) => m.signal),
+                      bbSeries.map((b) => b.lower),
                       xFor,
-                      yFromHist,
+                      yFromPrice,
                     )}
                     fill="none"
-                    stroke="oklch(0.7 0.18 60)"
-                    strokeWidth={1.1}
+                    stroke="var(--color-primary)"
+                    strokeWidth={1}
+                    opacity={0.5}
                   />
                 </>
-              );
-            })()}
-            <text
-              x={dims.w - pad.right + 6}
-              y={pad.top + 8}
-              fill="var(--color-muted-foreground)"
-              fontSize={9}
-              fontFamily="var(--font-mono)"
+              )}
+
+              <line
+                x1={pad.left}
+                x2={dims.w - pad.right}
+                y1={lastY}
+                y2={lastY}
+                stroke="var(--color-primary)"
+                strokeDasharray="2 3"
+                strokeWidth={1}
+                opacity={0.6}
+              />
+              <rect
+                x={dims.w - pad.right + 2}
+                y={lastY - 8}
+                width={44}
+                height={16}
+                fill="var(--color-primary)"
+                rx={2}
+              />
+              <text
+                x={dims.w - pad.right + 24}
+                y={lastY + 3}
+                textAnchor="middle"
+                fill="var(--color-primary-foreground)"
+                fontSize={10}
+                fontFamily="var(--font-mono)"
+                fontWeight={600}
+              >
+                {lastPrice.toFixed(2)}
+              </text>
+
+              {xTicks.map(({ i, c }) => (
+                <text
+                  key={i}
+                  x={xFor(i)}
+                  y={mainH - 6}
+                  textAnchor="middle"
+                  fill="var(--color-muted-foreground)"
+                  fontSize={10}
+                  fontFamily="var(--font-mono)"
+                >
+                  {new Date(c.t).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                </text>
+              ))}
+
+              {hover && (
+                <g pointerEvents="none">
+                  <line
+                    x1={hover.x}
+                    x2={hover.x}
+                    y1={pad.top}
+                    y2={mainH - pad.bottom}
+                    stroke="var(--color-hairline)"
+                  />
+                </g>
+              )}
+            </svg>
+
+            {hover && (
+              <div
+                className="pointer-events-none absolute rounded-md border border-hairline bg-popover px-2 py-1.5 text-[10.5px] shadow-sm"
+                style={{
+                  left: Math.min(dims.w - 190, Math.max(0, hover.x + 8)),
+                  top: pad.top + 4,
+                  fontFamily: "var(--font-mono)",
+                }}
+              >
+                <div className="mb-1 font-semibold text-muted-foreground">
+                  {new Date(candles[hover.i].t).toLocaleDateString("en-US", {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                  })}
+                </div>
+                <div className="grid grid-cols-4 gap-x-3 text-foreground">
+                  <span>O {candles[hover.i].o.toFixed(2)}</span>
+                  <span>H {candles[hover.i].h.toFixed(2)}</span>
+                  <span>L {candles[hover.i].l.toFixed(2)}</span>
+                  <span>C {candles[hover.i].c.toFixed(2)}</span>
+                </div>
+              </div>
+            )}
+
+            {}
+            <svg
+              width="100%"
+              height={volH}
+              viewBox={`0 0 ${dims.w} ${volH}`}
+              className="hairline-t block"
             >
-              MACD
-            </text>
-          </svg>
-        )}
-        </>
+              {candles.map((c, i) => {
+                const cx = xFor(i);
+                const bw = Math.max(1, xStep * 0.62);
+                const isUp = c.c >= c.o;
+                const barH = volH - yFromVol(c.v) - 6;
+                return (
+                  <rect
+                    key={i}
+                    x={cx - bw / 2}
+                    y={yFromVol(c.v)}
+                    width={bw}
+                    height={Math.max(0.5, barH)}
+                    fill={isUp ? "var(--color-up)" : "var(--color-down)"}
+                    opacity={0.5}
+                  />
+                );
+              })}
+            </svg>
+
+            {rsiSeries && (
+              <svg
+                width="100%"
+                height={subH}
+                viewBox={`0 0 ${dims.w} ${subH}`}
+                className="hairline-t block"
+              >
+                {[30, 70].map((level) => {
+                  const y = pad.top + (1 - level / 100) * (subH - pad.top - 6);
+                  return (
+                    <line
+                      key={level}
+                      x1={pad.left}
+                      x2={dims.w - pad.right}
+                      y1={y}
+                      y2={y}
+                      stroke="var(--color-hairline)"
+                      strokeDasharray="2 3"
+                    />
+                  );
+                })}
+                <path
+                  d={pathFor(
+                    rsiSeries,
+                    xFor,
+                    (v) => pad.top + (1 - v / 100) * (subH - pad.top - 6),
+                  )}
+                  fill="none"
+                  stroke="oklch(0.7 0.18 60)"
+                  strokeWidth={1.2}
+                />
+                <text
+                  x={dims.w - pad.right + 6}
+                  y={pad.top + 8}
+                  fill="var(--color-muted-foreground)"
+                  fontSize={9}
+                  fontFamily="var(--font-mono)"
+                >
+                  RSI
+                </text>
+              </svg>
+            )}
+
+            {macdSeries && (
+              <svg
+                width="100%"
+                height={subH}
+                viewBox={`0 0 ${dims.w} ${subH}`}
+                className="hairline-t block"
+              >
+                {(() => {
+                  const hists = macdSeries.map((m) => m.hist ?? 0);
+                  const maxAbs = Math.max(0.01, ...hists.map((h) => Math.abs(h)));
+                  const zeroY = pad.top + (subH - pad.top - 6) / 2;
+                  const yFromHist = (v: number) =>
+                    zeroY - ((v / maxAbs) * (subH - pad.top - 6)) / 2;
+                  return (
+                    <>
+                      <line
+                        x1={pad.left}
+                        x2={dims.w - pad.right}
+                        y1={zeroY}
+                        y2={zeroY}
+                        stroke="var(--color-hairline)"
+                      />
+                      {macdSeries.map((m, i) => {
+                        if (m.hist === null) return null;
+                        const cx = xFor(i);
+                        const bw = Math.max(1, xStep * 0.62);
+                        const y = yFromHist(m.hist);
+                        const barY = Math.min(y, zeroY);
+                        const barH = Math.max(0.5, Math.abs(y - zeroY));
+                        return (
+                          <rect
+                            key={i}
+                            x={cx - bw / 2}
+                            y={barY}
+                            width={bw}
+                            height={barH}
+                            fill={m.hist >= 0 ? "var(--color-up)" : "var(--color-down)"}
+                            opacity={0.6}
+                          />
+                        );
+                      })}
+                      <path
+                        d={pathFor(
+                          macdSeries.map((m) => m.macd),
+                          xFor,
+                          yFromHist,
+                        )}
+                        fill="none"
+                        stroke="var(--color-primary)"
+                        strokeWidth={1.1}
+                      />
+                      <path
+                        d={pathFor(
+                          macdSeries.map((m) => m.signal),
+                          xFor,
+                          yFromHist,
+                        )}
+                        fill="none"
+                        stroke="oklch(0.7 0.18 60)"
+                        strokeWidth={1.1}
+                      />
+                    </>
+                  );
+                })()}
+                <text
+                  x={dims.w - pad.right + 6}
+                  y={pad.top + 8}
+                  fill="var(--color-muted-foreground)"
+                  fontSize={9}
+                  fontFamily="var(--font-mono)"
+                >
+                  MACD
+                </text>
+              </svg>
+            )}
+          </>
         )}
       </div>
 
@@ -784,11 +795,15 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
                   </span>
                 </td>
                 <td className="mono px-3 py-2 text-right text-[12px]">{fmtNum(lastPrice)}</td>
-                <td className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
+                <td
+                  className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}
+                >
                   {up ? "+" : ""}
                   {fmtNum(chg)}
                 </td>
-                <td className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
+                <td
+                  className={`mono px-3 py-2 text-right text-[12px] ${up ? "text-up" : "text-down"}`}
+                >
                   {up ? "+" : ""}
                   {fmtNum(chgPct)}%
                 </td>
@@ -804,7 +819,10 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
                 return (
                   <tr key={c.sym} className="hairline-t">
                     <td className="px-4 py-2">
-                      <span className="mono flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: c.color }}>
+                      <span
+                        className="mono flex items-center gap-1.5 text-[12px] font-semibold"
+                        style={{ color: c.color }}
+                      >
                         <span className="h-2 w-2 rounded-full" style={{ background: c.color }} />
                         {c.sym}
                       </span>
@@ -812,11 +830,15 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
                     <td className="mono px-3 py-2 text-right text-[12px]">
                       {lastClose != null ? fmtNum(lastClose) : "—"}
                     </td>
-                    <td className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}>
+                    <td
+                      className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}
+                    >
                       {cUp ? "+" : ""}
                       {fmtNum(cChg)}
                     </td>
-                    <td className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}>
+                    <td
+                      className={`mono px-3 py-2 text-right text-[12px] ${cUp ? "text-up" : "text-down"}`}
+                    >
                       {cUp ? "+" : ""}
                       {fmtNum(cPct)}%
                     </td>

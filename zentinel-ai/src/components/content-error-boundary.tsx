@@ -24,12 +24,7 @@ export class ContentErrorBoundary extends Component<{ children: ReactNode }, Sta
 
   render() {
     if (this.state.error) {
-      return (
-        <PanelError
-          error={this.state.error}
-          onRetry={() => this.setState({ error: null })}
-        />
-      );
+      return <PanelError error={this.state.error} onRetry={() => this.setState({ error: null })} />;
     }
     return this.props.children;
   }
