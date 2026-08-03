@@ -1,0 +1,111 @@
+name: deploy
+
+# O4/CI2. Builds and pushes the container image, then hands off to a deploy step this
+# workflow cannot fill in yet -- see "Deploy" below for exactly why, and don't take that as an
+# oversight to "just wire up."
+#
+# GATE STATUS, stated plainly rather than implied by the `environment:` key alone (the same
+# discipline codeql.yml's own header uses for its own blocked trigger): this job targets the
+# `production` GitHub Environment, which is where a "required reviewers" protection rule would
+# live -- but configuring that rule needs repository ADMIN access, and this repo is owned by a
+# personal account (chriswilliams1234) with this collaborator holding push, not admin (see
+# docs/RUNBOOK.md and the same ownership constraint codeql.yml documents for CodeQL). Until
+# whoever holds admin adds a required-reviewer rule to the `production` environment in repo
+# settings, `environment: production` here labels the run and exposes environment secrets to
+# it, but does NOT itself pause for approval. That is a real gap, not a cosmetic one -- flagged
+# here rather than silently shipping a workflow that reads as gated but isn't.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Tag or SHA to deploy (defaults to the ref that triggered this run)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    # Needed to push to GHCR under GITHUB_TOKEN -- no separate registry secret required.
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Resolve the image reference
+        id: meta
+        run: |
+          SHA="$(git rev-parse --short HEAD)"
+          IMAGE="ghcr.io/${{ github.repository }}"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      # REL1: every image is tagged with the commit SHA (never rolled back, never reused --
+      # migrations are append-only per CLAUDE.md §3.6, so the deployment consequence is that
+      # every migration must stay backward-compatible with the PREVIOUS release), plus the
+      # git tag if this run was triggered by one. `latest` is deliberately not pushed here --
+      # rollback means redeploying a specific previous tag, and a moving `latest` is exactly
+      # what makes that ambiguous.
+      - name: Build
+        run: |
+          docker build \
+            --build-arg GIT_SHA="${{ steps.meta.outputs.sha }}" \
+            -t "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}" \
+            .
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            docker tag "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}" \
+              "${{ steps.meta.outputs.image }}:${{ github.ref_name }}"
+          fi
+
+      - name: Smoke-test before pushing anything
+        run: |
+          docker run -d --name deploy-smoke -p 18000:8000 \
+            -e ZLCG_SEC_ENABLED=false -e ZLCG_FERC_ENABLED=false -e ZLCG_EIA_ENABLED=false \
+            -e ZLCG_PUC_ENABLED=false -e ZLCG_EMBEDDINGS_ENABLED=false \
+            "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}"
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18000/api/healthz > /dev/null && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:18000/api/healthz
+          docker rm -f deploy-smoke
+
+      - name: Push
+        run: |
+          docker push "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            docker push "${{ steps.meta.outputs.image }}:${{ github.ref_name }}"
+          fi
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      # DELIBERATELY A PLACEHOLDER, not an oversight. Which platform this deploys to (a VM
+      # over SSH, a managed container service, a PaaS) is a platform decision
+      # (DEPLOYMENT-READINESS-SHEET.md's PLAT1-PLAT4) nobody has made yet -- see
+      # docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6. Filling this in with a guessed target
+      # (an SSH host, a cloud API call) would be exactly the kind of fabricated-but-plausible
+      # step CLAUDE.md's own rules argue against: it would look like a working deploy path
+      # and silently do nothing real. The image above is real, pushed, tagged, and
+      # smoke-tested; this step is where "redeploy the previous tag" (REL1's rollback story)
+      # plugs in once a target exists.
+      - name: Deploy (not yet wired -- platform decision pending)
+        run: |
+          echo "Image ${{ needs.build-and-push.outputs.image }}:$(echo '${{ github.sha }}' | cut -c1-7) is built, smoke-tested and pushed to GHCR."
+          echo "No deploy target is configured yet -- see this job's own step comment."
+          exit 1

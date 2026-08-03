@@ -7,7 +7,9 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-PUC_DB_PATH = Path(__file__).resolve().parent.parent / "puc.db"
+from server import config
+
+PUC_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "puc.db"
 
 MIGRATIONS = [
     """

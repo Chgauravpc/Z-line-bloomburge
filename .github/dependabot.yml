@@ -29,6 +29,18 @@ updates:
       actions:
         patterns: ["*"]
 
+  # ADDED (O4/B6). Same reasoning as github-actions above, not pip/npm below: `Dockerfile`
+  # pins both base images by DIGEST (docs/RUNBOOK.md §9), which is the same "a pin carries no
+  # version range for anything to resolve past" problem -- nothing bumps `node:22-slim@sha256:...`
+  # or `python:3.13-slim@sha256:...` on its own. There is no lockfile here for Dependabot to
+  # regenerate incorrectly (the failure mode that got npm dropped below), so this ecosystem
+  # doesn't carry that risk.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+
 # DROPPED: pip.
 #
 # The property weekly version PRs were bought for -- "stop a merge when a dependency has a

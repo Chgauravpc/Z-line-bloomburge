@@ -123,7 +123,9 @@ def test_build_model_reply_carries_no_computed_value():
 
 def test_sec_seed_reports_only_what_the_cache_holds(monkeypatch):
     from server.cache import cache
-    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    # `_backend._data` (O1's KVBackend seam), not `cache._data` directly -- isolates this
+    # test's cache.set() calls from every other test sharing the global `cache` singleton.
+    monkeypatch.setattr(cache._backend, "_data", dict(cache._backend._data), raising=False)
     cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "netIncome": 6.4e8, "assets": 4.2e10,
                                     "asOf": "2025-12-31", "trend": []}})
     out = model_copilot._get_sec_financials("nsc")
@@ -142,7 +144,7 @@ def test_the_sec_seed_separates_annual_figures_from_the_latest_quarter(monkeypat
     different blocks and the note says which is which, so the model cannot pair them by accident
     without ignoring a label it was handed."""
     from server.cache import cache
-    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    monkeypatch.setattr(cache._backend, "_data", dict(cache._backend._data), raising=False)
     cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "revAnnual": 12.2e9, "cogs": 7.0e9,
                                     "grossProfit": 5.2e9, "da": 1.4e9, "netIncomeAnnual": 2.9e9,
                                     "asOf": "2025-12-31", "trend": []}})

@@ -1,28 +1,32 @@
 import asyncio
+import concurrent.futures
 import contextlib
 import logging
 import time
 from pathlib import Path
+from typing import Any
 
 from fastapi import Depends, FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from yfinance.exceptions import YFRateLimitError
 
 from server import (audit, auth, config, eia_client, embeddings, ferc_client, ferc_project,
-                    ferc_store, fred_client, news_client, puc_client, ratelimit, rag_index,
-                    rag_store, sec_client, spa, stream_client, yf_client)
+                    ferc_store, fred_client, metrics, news_client, puc_client, pubsub,
+                    ratelimit, rag_index, rag_store, sec_client, spa, stream_client, yf_client)
 from server.cache import cache
 from server.db import init_db
+from server.logging_config import RequestIDMiddleware, configure_logging
 from server.middleware import SecurityHeadersMiddleware
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
-from server.routers import (admin, analysis, copilot, econ, eia, feed, ferc, history, keys,
-                            messages, model_copilot, news, options, profile, puc, sec, stream,
-                            universe, world)
+from server.routers import (admin, analysis, copilot, econ, eia, errors, feed, ferc, health,
+                            history, keys, messages, model_copilot, news, options, profile,
+                            puc, sec, stream, universe, world)
 
-logging.basicConfig(level=logging.INFO)
+configure_logging()
 log = logging.getLogger("zlcg.main")
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -37,6 +41,7 @@ async def refresh_quotes():
     if not isinstance(store, dict):
         store = {}
     cache.set("quotes", store)
+    start = time.monotonic()
     try:
         await asyncio.wait_for(
             asyncio.to_thread(yf_client.fetch_bulk_quotes, config.TICKERS, store),
@@ -44,6 +49,10 @@ async def refresh_quotes():
         )
     finally:
         cache.set("quotes", store)  # bump updated_at even if the sweep timed out mid-fill
+        # O3/OBS4/O9. Nothing measured sweep duration in production before this -- O9's
+        # re-measurement against QUOTES_TIMEOUT_SEC otherwise depends entirely on reading
+        # RUNBOOK.md's one-off manual measurement rather than what's actually happening now.
+        metrics.SWEEP_DURATIONS_SEC["quotes"] = time.monotonic() - start
 
 
 class _Throttle:
@@ -70,6 +79,7 @@ async def _sweep(key, fetch):
 
     sem = asyncio.Semaphore(config.FETCH_CONCURRENCY)
     throttle = _Throttle()
+    start = time.monotonic()
 
     async def one(ticker):
         for attempt in range(config.FETCH_MAX_RETRIES):
@@ -88,6 +98,7 @@ async def _sweep(key, fetch):
 
     await asyncio.gather(*(one(t) for t in tickers))
     cache.set(key, store)
+    metrics.SWEEP_DURATIONS_SEC[key] = time.monotonic() - start
     log.info("%s coverage %d/%d tickers", key, len(store), len(config.TICKERS))
 
 
@@ -249,6 +260,36 @@ async def refresh_housekeeping():
              swept, counters, events)
 
 
+# O3/OBS7. `_loop` (below) swallows per-cycle exceptions, so almost nothing today surfaces an
+# upstream failure as a status -- the app boots and can serve an empty/stale grid forever with
+# no signal anything is wrong. This is the alerting half of O9's yfinance-throttle measurement:
+# O9 measures the failure under load, this is what would have caught it happening in
+# production. Deliberately NOT part of /api/readyz (server/routers/health.py already explains
+# why staleness must not gate readiness) -- a log line an uptime check (OBS6) or a log-based
+# alert can act on, not a probe that would convert a slow upstream into a restart loop.
+#
+# Each threshold is a refresh interval plus real headroom, not a guess: two full cycles for the
+# sweeps that retry per-ticker (a single missed cycle is normal jitter, not an outage), and the
+# refresh interval times ten for the cheap single-shot fetches (world/news), which is generous
+# enough that only a genuinely stalled loop -- not one slow poll -- trips it.
+STALENESS_THRESHOLDS_SEC = {
+    "quotes": (config.QUOTES_REFRESH_SEC + config.QUOTES_TIMEOUT_SEC) * 2,
+    "fundamentals": config.FUNDAMENTALS_REFRESH_SEC * 2,
+    "earnings": config.EARNINGS_REFRESH_SEC * 2,
+    "world": config.WORLD_REFRESH_SEC * 10,
+    "news:ticker": config.NEWS_REFRESH_SEC * 3,
+    "news:wire": config.WIRE_REFRESH_SEC * 3,
+}
+
+
+async def check_data_staleness():
+    for key, threshold in STALENESS_THRESHOLDS_SEC.items():
+        age = cache.age_seconds(key)
+        if age is not None and age > threshold:
+            log.warning("stale data: %r is %.0fs old (threshold %.0fs) -- its refresh loop "
+                        "may be failing every cycle", key, age, threshold)
+
+
 BACKGROUND_TASKS = [
     ("quotes", config.QUOTES_REFRESH_SEC, refresh_quotes),
     ("fundamentals", config.FUNDAMENTALS_REFRESH_SEC, refresh_fundamentals),
@@ -259,6 +300,7 @@ BACKGROUND_TASKS = [
     ("ticker_news", config.NEWS_REFRESH_SEC, refresh_ticker_news),
     ("wire_news", config.WIRE_REFRESH_SEC, refresh_wire_news),
     ("housekeeping", config.HOUSEKEEPING_REFRESH_SEC, refresh_housekeeping),
+    ("staleness_check", config.STALENESS_CHECK_REFRESH_SEC, check_data_staleness),
 ]
 
 SEC_TASKS = [
@@ -302,8 +344,60 @@ async def _earnings_loop():
     await _loop("earnings", config.EARNINGS_REFRESH_SEC, refresh_earnings)
 
 
+class _DaemonThreadPoolExecutor(concurrent.futures.ThreadPoolExecutor):
+    """Same as ThreadPoolExecutor, except every worker thread is a daemon. See lifespan()'s
+    own comment for why this exists -- there is no public daemon= kwarg on the stdlib class.
+
+    `Thread.daemon` can only be set BEFORE `.start()` -- setting it after raises
+    `RuntimeError: cannot set daemon status of active thread` (found the hard way: the first
+    version of this override called super()._adjust_thread_count() first and flipped the flag
+    afterward, which crashed the very first asyncio.to_thread() call at container startup,
+    since CPython's own _adjust_thread_count() already calls `.start()` before returning).
+    Fixed by temporarily making every `threading.Thread(...)` constructed during that one call
+    default to `daemon=True`, so the flag is set at construction time like it has to be.
+
+    The `Any`-typed indirection below is deliberate, not a workaround for a real mypy finding:
+    reassigning `threading.Thread` itself is exactly what this needs to do, and there is no
+    type that honestly describes "the stdlib Thread class, temporarily", so this opts out of
+    static checking for that one dynamic operation rather than silencing a real error with
+    `# type: ignore` (none of which exist elsewhere in server/)."""
+
+    def _adjust_thread_count(self) -> None:
+        import threading
+
+        threading_module: Any = threading
+        real_thread = threading_module.Thread
+
+        def _daemon_thread(*args, **kwargs):
+            kwargs.setdefault("daemon", True)
+            return real_thread(*args, **kwargs)
+
+        threading_module.Thread = _daemon_thread
+        try:
+            super()._adjust_thread_count()
+        finally:
+            threading_module.Thread = real_thread
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Found by actually running the built container and sending it a real SIGTERM (`docker
+    # stop`), not by inspection: every background loop below uses asyncio.to_thread() for its
+    # blocking yfinance/SEC/FERC/EIA/PUC calls, which dispatches to the event loop's DEFAULT
+    # executor. That executor's worker threads are non-daemon by design, so Python's own
+    # interpreter-exit sequence (concurrent.futures.thread's atexit hook) blocks full process
+    # exit until every in-flight blocking call finishes -- observed taking 15s+ after uvicorn's
+    # own "Finished server process" log line, for a sweep that can legitimately run up to
+    # QUOTES_TIMEOUT_SEC=420s. Every orchestrator's SIGTERM grace period (Docker's default is
+    # 10s; this repo's own HEALTHCHECK-adjacent stop timeout would need to be much larger
+    # otherwise) is nowhere near that, so the container was being SIGKILLed instead of exiting
+    # cleanly on every real restart. A daemon thread is killed outright at process exit rather
+    # than joined -- the right trade-off here, since every one of these calls already degrades
+    # gracefully on its own next cycle (_loop's own try/except+retry) if interrupted; losing one
+    # in-flight fetch to a restart is not a correctness problem the way it would be for a
+    # database write (those go through server.db.get_db's commit/rollback, not this executor).
+    asyncio.get_running_loop().set_default_executor(_DaemonThreadPoolExecutor())
+
     init_db()
     await refresh_housekeeping()
     if config.FERC_ENABLED:
@@ -328,18 +422,28 @@ async def lifespan(app: FastAPI):
         except Exception:
             log.exception("puc.db init failed -- State PUC features disabled this run")
 
+    tasks: list[asyncio.Task] = []
+    rag_task: asyncio.Task | None = None
+
     if config.EMBEDDINGS_ENABLED:
         try:
             await asyncio.to_thread(rag_store.init_rag_db)
             if embeddings.available():
-                asyncio.create_task(asyncio.to_thread(rag_index.build_docs))
+                # PLAT8. This task's return value used to be discarded, so it was never in
+                # `tasks` and shutdown never cancelled/awaited it -- it escaped cleanup
+                # entirely and was left to garbage collection mid-run. Tracked separately
+                # (not just appended to `tasks`) because it needs different shutdown handling
+                # from every other loop below: `asyncio.to_thread` cannot be interrupted mid-
+                # thread, so cancelling it wouldn't stop the thread, only stop *waiting* on
+                # it -- see the shutdown block.
+                rag_task = asyncio.create_task(asyncio.to_thread(rag_index.build_docs))
                 log.info("rag.db ready -- embedding the doc corpus in the background")
             else:
                 log.info("rag.db ready -- no embeddings key, search_docs uses keyword search")
         except Exception:
             log.exception("rag.db init failed -- copilot doc search falls back to keyword")
 
-    tasks = [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
+    tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in BACKGROUND_TASKS]
     tasks.append(asyncio.create_task(_earnings_loop()))
     log.info("started %d background refresh loops", len(tasks))
 
@@ -348,7 +452,20 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(stream.broadcast_loop()))
 
     if config.SEC_ENABLED:
-        if await asyncio.to_thread(sec_client.load_cik_map):
+        # B4. `load_cik_map` degrades gracefully on its own (returns 0 and logs a warning) --
+        # but `_get` RAISES SECRateLimitError on an HTTP 429, which `load_cik_map` does not
+        # catch, so a 429 during boot used to propagate out of `lifespan` and abort startup
+        # entirely. Under any auto-restart policy that's actively dangerous: startup aborts ->
+        # the platform restarts the container -> it fetches SEC again -> the rate limit gets
+        # deeper. Wrapped the same way the FERC/EIA/PUC/RAG inits above already are, so a bad
+        # response degrades the SEC overlay instead of blocking every other feature from
+        # starting.
+        try:
+            cik_map_loaded = await asyncio.to_thread(sec_client.load_cik_map)
+        except Exception:
+            log.exception("SEC CIK map fetch failed -- SEC refresh loops not started this run")
+            cik_map_loaded = False
+        if cik_map_loaded:
             tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in SEC_TASKS]
             log.info("started %d SEC refresh loops", len(SEC_TASKS))
         else:
@@ -383,10 +500,60 @@ async def lifespan(app: FastAPI):
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
 
+    # PLAT8. The RAG build task can't be cancelled out from under its worker thread, so it is
+    # deliberately excluded from the cancel loop above: cancelling it would only stop *waiting*
+    # on the future, not the thread itself, which would keep running detached and unobserved.
+    # Give it a bounded grace period to finish on its own, then abandon it -- this is a shutdown
+    # drain, not a request-latency guarantee, so the timeout is a grace period, not a promise.
+    if rag_task is not None and not rag_task.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(rag_task), timeout=config.RAG_SHUTDOWN_GRACE_SEC)
+        except asyncio.TimeoutError:
+            log.warning("rag doc-embedding task still running after %ds shutdown grace period "
+                        "-- abandoning it", config.RAG_SHUTDOWN_GRACE_SEC)
+        except Exception:
+            log.exception("rag doc-embedding task raised during shutdown")
+
+    # O3/PLAT8. In-flight WebSockets are otherwise only ever discarded from their registries,
+    # never told anything -- a connected client learns about a deploy only when its TCP
+    # connection eventually drops (up to stream.HEARTBEAT_TIMEOUT_SEC later). A close frame
+    # here means it fails over immediately instead of sitting on a socket to a process that
+    # is already gone.
+    for ws in list(stream.CLIENTS):
+        with contextlib.suppress(Exception):
+            await ws.close(code=1012)  # 1012 Service Restart
+    for ws in list(messages.CONNECTIONS.values()):
+        with contextlib.suppress(Exception):
+            await ws.close(code=1012)
+
+    # O1. Under STATE_BACKEND=redis, stream.broadcast_loop and every ws_messages connection
+    # subscribed through pubsub.bus(), which (for _RedisBus) means a background listen task
+    # and open Redis connections -- nothing above touches those. Under the default memory
+    # bus this is a no-op (_MemoryBus.shutdown() does nothing, by design).
+    await pubsub.bus().shutdown()
+
 
 app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
+# O3. Added first, so it wraps every other middleware (including SecurityHeadersMiddleware)
+# and every route -- a log line from anywhere in a request's call stack can carry the same
+# request id, and it's the header's value regardless of what runs after it.
+app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+
+
+# O3/OBS5. Before this, an unhandled exception was logged wherever uvicorn's OWN default
+# logging happened to send it (a separate config from ours, and dependent on how uvicorn was
+# invoked) rather than through this app's structured JSON logger -- so it might never carry a
+# request id, and might not appear in the same place every other log line does. A bare
+# `Exception` handler here does not shadow the more specific handlers FastAPI/Starlette already
+# register for HTTPException et al.: exception-handler lookup picks the closest match in the
+# exception's MRO, and HTTPException is more specific than Exception, so 401/403/404/422
+# responses are unaffected -- this only ever fires for a genuinely unhandled error.
+@app.exception_handler(Exception)
+async def _log_unhandled_exception(request, exc):
+    log.exception("unhandled exception on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "internal server error"})
 
 # A11. Off by default -- FastAPI's defaults were publicly reachable, and a flag that
 # defaults on leaves production insecure until somebody remembers. When on, the schema and
@@ -413,8 +580,8 @@ if config.DOCS_ENABLED:
 # <LoginGate>), so this changes nothing for a real user -- it stops a direct API caller from
 # reading the terminal without an account, which was possible on every router below.
 #
-# Three routers are deliberately EXCLUDED, and a future reader adding one back in without
-# re-reading this comment will break the login page:
+# Five routers are deliberately EXCLUDED, and a future reader adding one back in without
+# re-reading this comment will break the login page (or a load balancer's health check):
 #   - auth_router  -- register/login/logout must be reachable anonymously or nobody can ever
 #                     log in; /api/auth/me already uses the strict dependency itself.
 #   - stream       -- contains a WebSocket. A router-level HTTP dependency that raises
@@ -422,6 +589,12 @@ if config.DOCS_ENABLED:
 #                     inside server/routers/stream.py instead.
 #   - messages     -- same reason (/ws/messages); its three HTTP routes already use
 #                     Depends(get_current_user) individually.
+#   - health       -- /api/healthz and /api/readyz (O3). A load balancer's probe can't hold a
+#                     session cookie; both are also `include_in_schema=False` so they don't
+#                     need an entry in tests/test_auth_authorization.py's route table.
+#   - errors       -- /api/errors/frontend (O3). A crash can happen on the login page itself,
+#                     before any cookie exists; it uses get_current_user_optional per-route
+#                     instead, the same as profile/keys's per-endpoint pattern.
 AUTHENTICATED = [Depends(auth.get_current_user)]
 
 app.include_router(universe.router, dependencies=AUTHENTICATED)
@@ -431,6 +604,8 @@ app.include_router(world.router, dependencies=AUTHENTICATED)
 app.include_router(econ.router, dependencies=AUTHENTICATED)
 app.include_router(news.router, dependencies=AUTHENTICATED)
 app.include_router(auth_router.router)
+app.include_router(health.router)
+app.include_router(errors.router)
 # profile and keys already enforce per-endpoint; the router-level dependency is added anyway
 # so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
 app.include_router(profile.router, dependencies=AUTHENTICATED)

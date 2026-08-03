@@ -53,6 +53,7 @@ ADMIN_ROUTES = [
     ("POST", "/api/admin/invites", {"json": {}}),
     ("GET", "/api/admin/invites", {}),
     ("GET", "/api/admin/audit", {}),
+    ("GET", "/api/admin/metrics", {}),
     ("PUT", "/api/admin/users/whoever/role", {"json": {"appRole": "user"}}),
 ]
 
@@ -112,3 +113,47 @@ def test_cannot_remove_the_last_admin(admin_client):
     with db.get_db() as conn:
         row = conn.execute("SELECT app_role FROM users WHERE username = 'boss'").fetchone()
     assert row["app_role"] == "admin"
+
+
+# --- O3/OBS4: /api/admin/metrics --------------------------------------------------------
+
+def test_metrics_reports_cache_stream_and_llm_budget_shape(admin_client):
+    res = admin_client.get("/api/admin/metrics")
+    assert res.status_code == 200
+    body = res.json()
+
+    assert set(body.keys()) >= {"release", "stream", "messages", "cache", "llmBudget"}
+    for key in ("quotes", "fundamentals", "earnings", "sec:facts", "sec:filings"):
+        assert key in body["cache"]
+        assert "tickersCovered" in body["cache"][key]
+        assert "tickersTotal" in body["cache"][key]
+    assert body["stream"]["maxClients"] == config.STREAM_MAX_CLIENTS
+    assert body["llmBudget"]["accountLimit"] == config.LLM_DAILY_REQUEST_BUDGET
+
+
+def test_metrics_reports_cache_coverage_and_sweep_duration(admin_client, monkeypatch):
+    from server.cache import cache
+    from server import metrics as metrics_module
+
+    monkeypatch.setitem(metrics_module.SWEEP_DURATIONS_SEC, "quotes", 12.5)
+    # Full FeedItem-shaped rows (p/chg/vol), not `{}` -- the global cache singleton is shared
+    # across the whole suite with no reset between tests (an established pattern here, see
+    # tests/test_modeling_comps.py etc.), so leaving a malformed "quotes" entry behind breaks
+    # whichever OTHER test reads it next -- e.g. /api/feed's `q["p"]`.
+    cache.set("quotes", {t: {"p": 100.0, "chg": 0.0, "vol": 0} for t in config.TICKERS[:3]})
+
+    body = admin_client.get("/api/admin/metrics").json()
+    assert body["cache"]["quotes"]["tickersCovered"] == 3
+    assert body["cache"]["quotes"]["sweepDurationSec"] == 12.5
+    assert body["cache"]["quotes"]["ageSec"] is not None
+
+
+def test_metrics_can_report_a_specific_users_llm_usage(admin_client):
+    body = admin_client.get("/api/admin/metrics", params={"username": "boss"}).json()
+    assert body["llmBudget"]["queriedUser"]["username"] == "boss"
+    assert body["llmBudget"]["queriedUser"]["used"] == 0
+
+
+def test_metrics_ignores_an_unknown_username(admin_client):
+    body = admin_client.get("/api/admin/metrics", params={"username": "nobody-here"}).json()
+    assert "queriedUser" not in body["llmBudget"]

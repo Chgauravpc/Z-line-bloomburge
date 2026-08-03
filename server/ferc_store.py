@@ -3,9 +3,11 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from server import config
+
 log = logging.getLogger("zlcg.ferc.store")
 
-FERC_DB_PATH = Path(__file__).resolve().parent.parent / "ferc.db"
+FERC_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "ferc.db"
 
 
 # Migration N moves the schema from user_version N-1 to N. Append only.

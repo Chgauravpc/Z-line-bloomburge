@@ -1,0 +1,50 @@
+# O4/B6. Local/staging parity with the Dockerfile image -- NOT a production deployment
+# recipe (there's no TLS termination, no reverse proxy, no replica pinning here; those are
+# platform decisions, docs/RUNBOOK.md §9 and docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6).
+#
+# Deliberately no Redis service here, even though O1's KVBackend/pubsub seams are implemented
+# (server/state_backend.py, server/pubsub.py) and STATE_BACKEND=redis is a real, tested code
+# path: this file still runs ONE instance on the default `memory` backend, and adding Redis
+# only matters once running MORE than one replica is an actual decision someone has made
+# (PLAT1-4, docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6) -- landing the code doesn't retire
+# that decision, it's what makes retiring it possible. To try the redis path locally:
+#   docker run -d -p 6379:6379 redis:7-alpine
+#   ZLCG_STATE_BACKEND=redis ZLCG_REDIS_URL=redis://host.docker.internal:6379/0 docker compose up
+services:
+  zlcg:
+    build:
+      context: .
+      args:
+        GIT_SHA: ${GIT_SHA:-dev}
+    ports:
+      - "8000:8000"
+    environment:
+      ZLCG_ENV: production
+      ZLCG_DATA_DIR: /data
+      # Everything else (OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY, SEC_USER_AGENT, ...)
+      # comes from the shell's own environment / a real .env this file does not commit --
+      # nothing loads .env for you (server/config.py's own module docstring), so an operator
+      # sources it before `docker compose up`, same as the bare-uvicorn recipe in RUNBOOK.md §9.
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      FERC_API_KEY: ${FERC_API_KEY:-}
+      EIA_API_KEY: ${EIA_API_KEY:-}
+    volumes:
+      # The five SQLite files (zlcg.db is the one that isn't disposable -- see server/db.py's
+      # module docstring) live on a named volume rather than the container's own writable
+      # layer, so `docker compose down` (without `-v`) does not silently drop them.
+      - zlcg-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/api/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    # Measured, not guessed -- see the Dockerfile's own "GRACEFUL SHUTDOWN TIMING" comment.
+    # A sweep loop caught mid-retry when SIGTERM arrives can legitimately take up to a few
+    # minutes to unwind its own backoff before the process exits on its own; a shorter grace
+    # period just means every restart SIGKILLs it instead (not a correctness problem, but a
+    # lost clean exit). Compose's own default is 10s, nowhere near enough here.
+    stop_grace_period: 240s
+
+volumes:
+  zlcg-data:
