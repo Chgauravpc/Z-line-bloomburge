@@ -13,7 +13,7 @@ log = logging.getLogger("zlcg.messages")
 
 router = APIRouter()
 
-CONNECTIONS: dict = {}
+CONNECTIONS: dict[int, WebSocket] = {}
 
 
 class SendRequest(BaseModel):
@@ -141,9 +141,17 @@ async def _deliver_if_still_connected(websocket: WebSocket, user_id: int, payloa
     from the same user having replaced this one in CONNECTIONS (a race the original code
     already handled the same way in ws_messages's own `finally` block) -- delivering to a
     stale handle both the memory and redis bus would otherwise still be subscribed to."""
-    current: WebSocket | None = CONNECTIONS.get(user_id)
-    if current is not websocket:
+    if CONNECTIONS.get(user_id) is not websocket:
         return
+    # `websocket` cannot be None here (it's a required, non-Optional parameter) -- the assert
+    # is for a mypy quirk, not a real runtime possibility: CI's typecheck job runs mypy with
+    # neither fastapi nor starlette installed (--ignore-missing-imports, requirements-ci.txt
+    # only), so `WebSocket` itself resolves to `Any` there, and mypy 2.3.0 then infers
+    # `websocket`'s type as `Any | None` after the `is not` guard above -- confirmed with a
+    # minimal repro under that exact environment; the same guard written with a positive `is`
+    # into a bool variable, or flipping the comparison's operand order, still trips it, but an
+    # assert right here does not.
+    assert websocket is not None
     try:
         await websocket.send_json(payload)
     except Exception:
