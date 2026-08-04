@@ -16,7 +16,7 @@ MAX_ROWS = ferc_store.OVERVIEW_MAX_ROWS
 @router.get("/api/ferc/{ticker}")
 def get_ferc(ticker: str):
     t = ticker.upper()
-    empty = {
+    empty: dict = {
         "ticker": t, "entities": [], "affiliates": [], "authorizations": [],
         "genAssets": [], "form1": [], "totalCapacityMw": None,
         "disclaimer": DISCLAIMER, "form1Note": FORM1_NOTE, "asOf": None,

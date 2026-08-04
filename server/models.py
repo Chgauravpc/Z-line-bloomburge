@@ -40,7 +40,11 @@ class HistoryPoint(BaseModel):
     t: str
     o: float
     h: float
-    l: float
+    # E741 reads `l` as ambiguous, which is right for a local and wrong here: these are OHLCV
+    # wire keys, single-character on purpose because a history response is thousands of points.
+    # The frontend consumes them as `c.l` in chart-panel.tsx and mirrors the shape in
+    # lib/repositories/types.ts, so renaming this is an API break, not a lint fix.
+    l: float  # noqa: E741
     c: float
     v: int
 
@@ -54,6 +58,7 @@ class HistoryResponse(BaseModel):
 
 class WorldRow(BaseModel):
     n: str
+    sym: str
     v: float
     c: float
 
@@ -73,7 +78,8 @@ class YieldPoint(BaseModel):
 
 
 class MacroTile(BaseModel):
-    l: str
+    # Same as HistoryPoint.l above -- a wire key, not a local. Read as `m.l` in routes/econ.tsx.
+    l: str  # noqa: E741
     v: str
     stale: bool
 

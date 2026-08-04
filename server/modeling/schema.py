@@ -572,11 +572,143 @@ VARIANCE = ModelType(
           "page."),
 )
 
+# A single income-producing property, priced off its own operations rather than a market comp.
+# NOI rolls up exactly like an income statement's EBIT -- caller rows, engine subtotals -- and
+# the sector-specific piece is what sits below it: a cap-rate valuation, and debt service
+# coverage for a level-payment mortgage, which the tranched cash-sweep schedule elsewhere in
+# this engine is the wrong shape for (a real estate loan amortises on a fixed schedule; there is
+# no sweep and nothing to interact with a second facility).
+REAL_ESTATE = ModelType(
+    key="real_estate",
+    title="Real Estate Pro Forma",
+    sheet="Real Estate",
+    sections=(
+        Section("gross_potential_rent", "Gross potential rent", "Total gross potential rent",
+                required=True, growth="rent_growth"),
+        Section("vacancy_credit_loss", "Vacancy and credit loss",
+                "Total vacancy and credit loss", growth="rent_growth", deduction=True),
+        Section("other_income", "Other income", "Total other income", growth="rent_growth"),
+        Section("operating_expenses", "Operating expenses", "Total operating expenses",
+                required=True, growth="expense_growth", deduction=True),
+    ),
+    derived=(
+        Derived("egi", "Effective gross income",
+                ((1, "gross_potential_rent"), (-1, "vacancy_credit_loss"), (1, "other_income"))),
+        Derived("noi", "Net operating income", ((1, "egi"), (-1, "operating_expenses")),
+                emphasis=True),
+    ),
+    assumptions=(
+        Assumption("cap_rate", "Capitalisation rate", "pct"),
+        # All three or none -- see the all-or-nothing check in validate(). A loan amount with no
+        # rate is not a partial mortgage, it is a debt-service row the reader cannot check.
+        Assumption("loan_amount", "Loan amount", "money", optional=True),
+        Assumption("interest_rate", "Loan interest rate", "pct", optional=True),
+        Assumption("amortization_years", "Loan amortisation, years", "num", optional=True),
+    ),
+    note=("NOI rolls up from the rent roll the caller supplies; property value is STRUCK off it "
+          "at the capitalisation rate, never typed directly, so a value and the NOI it implies "
+          "can never disagree. Debt service coverage and cash-on-cash appear only when a loan "
+          "amount, rate and amortisation are all given -- a fixed-rate, level-payment mortgage, "
+          "not the tranched cash-sweep facility the debt schedule and LBO use, because a single "
+          "real-estate loan amortises on its own schedule with nothing to sweep into."),
+)
+
+# Treasury's FX hedging analysis. Cross-sectional like comps/sotp -- rows are exposures, not
+# periods -- so it carries no sections/periods and is laid out by its own builder
+# (templates.build_fx_hedge) rather than write_statement.
+FX_HEDGE = ModelType(
+    key="fx_hedge",
+    title="FX Hedge Analysis",
+    sheet="FX Hedge",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("spot_rate", "Spot rate (domestic currency per unit of foreign currency)",
+                   "num"),
+    ),
+    note=("Each exposure is valued twice: once as if entirely unhedged at the spot rate, once "
+          "blended across whatever share was locked in at a forward rate -- so the hedge "
+          "benefit or cost is the DIFFERENCE between two figures the caller supplied, never a "
+          "number typed directly. A forward rate is required only for the hedged share of an "
+          "exposure; an exposure with hedge_ratio 0 needs none. Receivables and payables carry "
+          "opposite signs, so the total is the net FX exposure across the whole book, not a sum "
+          "that treats money coming in the same as money going out."),
+)
+
+# Bond pricing off a coupon schedule the engine derives from the caller's own terms, plus an
+# optional reduced-form default-probability read on the credit spread. Cross-sectional like
+# fx_hedge/sotp in the sense that it carries no `sections`, but its "rows" are coupon PERIODS
+# generated from years_to_maturity x coupons_per_year rather than caller-supplied line items --
+# there is nothing here for the caller to hand the engine beyond the bond's own terms, so a
+# period axis the caller had to type out themselves would be pure friction.
+BOND_PRICING = ModelType(
+    key="bond_pricing",
+    title="Bond Pricing",
+    sheet="Bond Pricing",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("face_value", "Face value", "money"),
+        Assumption("coupon_rate", "Coupon rate (annual)", "pct"),
+        Assumption("coupons_per_year", "Coupons per year", "num"),
+        Assumption("years_to_maturity", "Years to maturity", "num"),
+        Assumption("discount_rate", "Discount rate (yield to maturity, annual)", "pct"),
+        # Together or not at all -- see the pairing check in validate(). A credit spread with no
+        # recovery assumption is not a partial default-probability model, it is a hazard rate
+        # nobody can reproduce.
+        Assumption("credit_spread", "Credit spread over the risk-free curve", "pct",
+                   optional=True),
+        Assumption("recovery_rate", "Assumed recovery rate in default", "pct", optional=True),
+    ),
+    note=("The coupon schedule is generated from the bond's own terms -- face value, coupon "
+          "rate, coupons per year, years to maturity -- not supplied as line items, because "
+          "there is nothing beyond those terms for a caller to hand the engine. Price is the PV "
+          "of every coupon plus the final principal, discounted at the given yield; this engine "
+          "prices FROM a yield, it does not solve FOR one, since reproducing Excel's YIELD() "
+          "would need an iterative solve this engine deliberately does not support (CLAUDE.md "
+          "rule 5). The credit-risk block is a reduced-form (hazard-rate) read on the credit "
+          "spread, appearing only when a spread and a recovery assumption are both given."),
+)
+
+# Risk management's parametric (variance-covariance) VaR. Cross-sectional like fx_hedge/sotp --
+# rows are positions, not periods. Deliberately NOT historical-simulation or Monte Carlo VaR:
+# the first needs raw return history this engine has nowhere to source, and the second needs a
+# random draw, which cannot be a deterministic Excel formula that reproduces on every open.
+PORTFOLIO_VAR = ModelType(
+    key="portfolio_var",
+    title="Portfolio Value-at-Risk",
+    sheet="Portfolio VaR",
+    supports_forecast=False,
+    assumptions=(
+        Assumption("confidence_level", "Confidence level", "pct"),
+        Assumption("time_horizon_days", "Time horizon (days)", "num"),
+        # Optional: without it the sheet shows only the UNDIVERSIFIED total (assumes perfect
+        # correlation across positions, the one correlation assumption that needs no caller
+        # input), clearly labelled as such rather than presented as a true portfolio figure.
+        Assumption("portfolio_volatility", "Portfolio volatility (annualised)", "pct",
+                   optional=True),
+    ),
+    note=("Each position's VaR is value x volatility x the z-score for the confidence level "
+          "(via NORMSINV, so no confidence level needs its own hardcoded z-score) x the "
+          "square-root-of-time scaling from an annualised volatility to the given horizon. "
+          "Summing positions gives the UNDIVERSIFIED total -- it assumes every position moves "
+          "together, the one correlation assumption that needs no input from the caller, "
+          "because it is not an assumption at all. A true diversified figure needs either a "
+          "full correlation matrix (not asked for here -- N positions need N(N-1)/2 pairwise "
+          "correlations, which does not scale) or the portfolio's own supplied volatility; "
+          "given the second, the sheet also shows the DIVERSIFIED total and the benefit between "
+          "the two. Without it, the sheet shows undiversified risk only, and says so."),
+)
+
 MODEL_TYPES: dict[str, ModelType] = {
     m.key: m for m in (INCOME_STATEMENT, BALANCE_SHEET, CASH_FLOW, DCF, THREE_STATEMENT, COMPS,
                        DEBT_SCHEDULE, RATIOS, LBO, PRECEDENTS, MERGER, SOTP,
-                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE)
+                       CREDIT_CAPACITY, CASH_13WEEK, VARIANCE, REAL_ESTATE, FX_HEDGE,
+                       BOND_PRICING, PORTFOLIO_VAR)
 }
+
+# A sane ceiling on generated coupon periods -- the same order of magnitude as
+# config.MODELING_MAX_FORECAST_PERIODS, since the schedule is displayed the same way a
+# forecast is: one column per period.
+MAX_BOND_PERIODS = 60
 
 MIN_SEGMENTS, MAX_SEGMENTS = 2, 12
 
@@ -845,6 +977,159 @@ def _validate_sotp(spec: dict) -> tuple[ModelType, list[str]]:
     return model, problems
 
 
+FX_DIRECTIONS = ("receivable", "payable")
+MIN_FX_EXPOSURES, MAX_FX_EXPOSURES = 1, 20
+
+
+def _validate_fx_hedge(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each exposure needs a currency, a direction, a notional, and -- only for the share that
+    is actually hedged -- a forward rate. hedge_ratio defaults to 0 (fully unhedged), so an
+    exposure the caller has decided not to hedge needs nothing beyond its own notional.
+    """
+    model = MODEL_TYPES["fx_hedge"]
+    problems: list[str] = []
+    exposures = spec.get("exposures")
+    if not isinstance(exposures, list) or not exposures:
+        return model, ["exposures (a list of {label, currency, direction, notional, "
+                       "hedge_ratio?, forward_rate?})"]
+    if not (MIN_FX_EXPOSURES <= len(exposures) <= MAX_FX_EXPOSURES):
+        problems.append(f"between {MIN_FX_EXPOSURES} and {MAX_FX_EXPOSURES} exposures "
+                        f"(got {len(exposures)})")
+    for i, e in enumerate(exposures):
+        if not isinstance(e, dict):
+            problems.append(f"exposure {i} must be an object")
+            continue
+        label = str(e.get("label") or "").strip()
+        if not label:
+            problems.append(f"a label for exposure {i}")
+        who = label or f"exposure {i}"
+        if not str(e.get("currency") or "").strip():
+            problems.append(f"a currency for {who}")
+        if e.get("direction") not in FX_DIRECTIONS:
+            problems.append(f"direction for {who}: 'receivable' or 'payable' "
+                            f"(got {e.get('direction')!r})")
+        notional = e.get("notional")
+        if not isinstance(notional, (int, float)) or isinstance(notional, bool):
+            problems.append(f"'notional' for {who}")
+        hedge_ratio = e.get("hedge_ratio", 0)
+        if (not isinstance(hedge_ratio, (int, float)) or isinstance(hedge_ratio, bool)
+                or not 0 <= hedge_ratio <= 1):
+            problems.append(f"'hedge_ratio' for {who} between 0 and 1 -- it is a fraction, "
+                            f"so 75% hedged is 0.75 (got {hedge_ratio!r})")
+        elif hedge_ratio > 0 and not isinstance(e.get("forward_rate"), (int, float)):
+            problems.append(f"'forward_rate' for {who} -- hedge_ratio is {hedge_ratio} but no "
+                            f"rate was locked in to value the hedged share of it")
+
+    assumptions = spec.get("assumptions") or {}
+    if not isinstance(assumptions.get("spot_rate"), (int, float)):
+        problems.append("assumption 'spot_rate' -- the current market rate, without which "
+                        "nothing here can be valued in domestic currency")
+    return model, problems
+
+
+def _num_or_none(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _validate_bond_pricing(spec: dict) -> tuple[ModelType, list[str]]:
+    """The bond's own terms, all required, plus an optional credit-spread pair.
+
+    years_to_maturity x coupons_per_year has to land on a whole number of coupon periods --
+    fractional periods have no coupon date to attach to -- and the credit-risk pair
+    (credit_spread, recovery_rate) is all-or-nothing, same reasoning as the DCF's
+    WACC_COMPONENTS and the real-estate loan terms: one without the other is a hazard rate
+    nobody can reproduce.
+    """
+    model = MODEL_TYPES["bond_pricing"]
+    problems: list[str] = []
+    assumptions = spec.get("assumptions") or {}
+
+    for key, label in (("face_value", "face value"), ("coupon_rate", "coupon rate"),
+                       ("coupons_per_year", "coupons per year"),
+                       ("years_to_maturity", "years to maturity"),
+                       ("discount_rate", "discount rate (yield to maturity)")):
+        if _num_or_none(assumptions.get(key)) is None:
+            problems.append(f"assumption '{key}' ({label})")
+
+    cpy = _num_or_none(assumptions.get("coupons_per_year"))
+    years = _num_or_none(assumptions.get("years_to_maturity"))
+    if cpy is not None and cpy <= 0:
+        problems.append("'coupons_per_year' must be positive")
+    if years is not None and years <= 0:
+        problems.append("'years_to_maturity' must be positive")
+    if cpy is not None and years is not None and cpy > 0 and years > 0:
+        n = cpy * years
+        if abs(n - round(n)) > 1e-6:
+            problems.append(f"years_to_maturity x coupons_per_year must land on a whole "
+                            f"number of coupon periods (got {n:g}) -- a fractional period has "
+                            f"no coupon date to attach to")
+        elif round(n) > MAX_BOND_PERIODS:
+            problems.append(f"at most {MAX_BOND_PERIODS} coupon periods (got {round(n)})")
+
+    spread_n = _num_or_none(assumptions.get("credit_spread"))
+    recovery_n = _num_or_none(assumptions.get("recovery_rate"))
+    if (spread_n is not None) != (recovery_n is not None):
+        missing = "recovery_rate" if spread_n is not None else "credit_spread"
+        problems.append(f"'{missing}' -- credit_spread and recovery_rate are given together or "
+                        f"not at all, since the implied default probability needs both")
+    if recovery_n is not None and not 0 <= recovery_n < 1:
+        problems.append(f"'recovery_rate' between 0 and 1 -- it is a fraction, so 40% "
+                        f"recovery is 0.4 (got {recovery_n!r})")
+    return model, problems
+
+
+MIN_VAR_POSITIONS, MAX_VAR_POSITIONS = 1, 30
+
+
+def _validate_portfolio_var(spec: dict) -> tuple[ModelType, list[str]]:
+    """Each position needs a value and a volatility. confidence_level is a probability strictly
+    between 0 and 1 (0.95, not 95) -- NORMSINV(1) and NORMSINV(0) are undefined, and a caller who
+    means "95%" but sends 95 would otherwise get a workbook whose z-score is silently NaN.
+    """
+    model = MODEL_TYPES["portfolio_var"]
+    problems: list[str] = []
+    positions = spec.get("positions")
+    if not isinstance(positions, list) or not positions:
+        return model, ["positions (a list of {label, value, volatility})"]
+    if not (MIN_VAR_POSITIONS <= len(positions) <= MAX_VAR_POSITIONS):
+        problems.append(f"between {MIN_VAR_POSITIONS} and {MAX_VAR_POSITIONS} positions "
+                        f"(got {len(positions)})")
+    for i, p in enumerate(positions):
+        if not isinstance(p, dict):
+            problems.append(f"position {i} must be an object")
+            continue
+        label = str(p.get("label") or "").strip()
+        if not label:
+            problems.append(f"a label for position {i}")
+        who = label or f"position {i}"
+        if _num_or_none(p.get("value")) is None:
+            problems.append(f"'value' for {who}")
+        vol = _num_or_none(p.get("volatility"))
+        if vol is None:
+            problems.append(f"'volatility' for {who} (annualised, as a decimal -- 25% is 0.25)")
+        elif vol < 0:
+            problems.append(f"a non-negative 'volatility' for {who}")
+
+    assumptions = spec.get("assumptions") or {}
+    conf = _num_or_none(assumptions.get("confidence_level"))
+    if conf is None:
+        problems.append("assumption 'confidence_level'")
+    elif not 0 < conf < 1:
+        problems.append(f"'confidence_level' strictly between 0 and 1 -- it is a probability, "
+                        f"so 95% is 0.95 (got {conf!r})")
+    horizon = _num_or_none(assumptions.get("time_horizon_days"))
+    if horizon is None:
+        problems.append("assumption 'time_horizon_days'")
+    elif horizon <= 0:
+        problems.append("'time_horizon_days' must be positive")
+    port_vol = assumptions.get("portfolio_volatility")
+    if port_vol is not None and _num_or_none(port_vol) is None:
+        problems.append("'portfolio_volatility' must be a number")
+    elif isinstance(port_vol, (int, float)) and not isinstance(port_vol, bool) and port_vol < 0:
+        problems.append("a non-negative 'portfolio_volatility'")
+    return model, problems
+
+
 def _validate_merger(spec: dict) -> tuple[ModelType, list[str]]:
     """Both parties' earnings and share counts, and a consideration mix that sums to 1.
 
@@ -875,15 +1160,20 @@ def _validate_merger(spec: dict) -> tuple[ModelType, list[str]]:
 
     assumptions = spec.get("assumptions") or {}
     mix = [assumptions.get(k) for k in ("cash_pct", "stock_pct", "debt_pct")]
-    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in mix):
-        total = sum(mix)
+    # Filtering to a typed list and length-checking is equivalent to the `all(...)` this
+    # replaces -- three in, three out means every one passed -- and unlike `all()` over a
+    # generator it leaves something a checker can see is numeric. bool stays excluded on
+    # purpose: it is a subclass of int, so True would otherwise sum as 1.0 and pass.
+    nums = [v for v in mix if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if len(nums) == len(mix):
+        total = sum(nums)
         if abs(total - 1.0) > 1e-9:
             problems.append(
                 f"a consideration mix that sums to 1 -- cash {mix[0]}, stock {mix[1]} and debt "
                 f"{mix[2]} sum to {round(total, 6)}. A mix that does not add up funds part of the "
                 f"purchase price and still produces an EPS figure, with nothing on the model to "
                 f"say the deal was underfunded")
-        for key, v in zip(("cash_pct", "stock_pct", "debt_pct"), mix):
+        for key, v in zip(("cash_pct", "stock_pct", "debt_pct"), nums):
             if v < 0:
                 problems.append(f"'{key}' cannot be negative")
     return model, problems
@@ -1195,10 +1485,16 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
     # checks below (periods, sections, assumptions) and validates its own peer-record shape.
     for key, checker in (("comps", _validate_comps), ("ratios", _validate_ratios),
                          ("precedents", _validate_precedents), ("merger", _validate_merger),
-                         ("sotp", _validate_sotp), ("variance", _validate_variance)):
+                         ("sotp", _validate_sotp), ("variance", _validate_variance),
+                         ("fx_hedge", _validate_fx_hedge),
+                         ("bond_pricing", _validate_bond_pricing),
+                         ("portfolio_var", _validate_portfolio_var)):
         if model.key == key:
-            found, problems = checker(spec)
-            return found, scenario_problems + problems
+            # Named separately from the `problems` built further down. Nothing was shadowed --
+            # this branch returns immediately -- but reusing the name meant the annotated
+            # binding below counted as a redefinition of it.
+            found, checker_problems = checker(spec)
+            return found, scenario_problems + checker_problems
 
     # A debt schedule checks its tranches, then falls through: unlike comps it does use periods,
     # a section and assumptions, so the ordinary shape checks below still apply.
@@ -1378,6 +1674,18 @@ def validate(spec: dict) -> tuple[ModelType | None, list[str]]:
         elif len(forecast) < 2:
             problems.append("at least two holding periods -- an IRR over a single year is just "
                             "the one-year return, and a sweep needs somewhere to deleverage into")
+
+    if model.key == "real_estate":
+        # All or nothing, same reasoning as the DCF's WACC_COMPONENTS: a loan amount with no
+        # rate is not a partial debt-service row, it is one the reader cannot check.
+        loan_keys = ("loan_amount", "interest_rate", "amortization_years")
+        supplied = [k for k in loan_keys if isinstance(assumptions.get(k), (int, float))
+                    and not isinstance(assumptions.get(k), bool)]
+        if supplied and len(supplied) < len(loan_keys):
+            missing = [k for k in loan_keys if k not in supplied]
+            problems.append("the rest of the loan terms for debt service coverage -- "
+                            f"{', '.join(missing)} (or omit all three and leave debt service "
+                            "coverage off the sheet entirely)")
 
     if len(forecast) > config.MODELING_MAX_FORECAST_PERIODS:
         problems.append(f"at most {config.MODELING_MAX_FORECAST_PERIODS} forecast periods "

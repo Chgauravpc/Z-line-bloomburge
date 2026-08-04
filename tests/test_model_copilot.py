@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from server import config, llm
+from server import config, db, llm
 from server.modeling import schema, store, templates, uploads
 from server.routers import model_copilot
 
@@ -27,11 +27,35 @@ def clean_stores():
     store.workbooks.clear()
 
 
+@pytest.fixture(autouse=True)
+def _db(tmp_path, monkeypatch):
+    # chat() now calls the real llm_budget.decline_reason() before reaching llm.run_tools
+    # (unless a test stubs it), which is backed by zlcg.db -- every test in this file needs
+    # its own database, or a subset of them would silently touch the real one.
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "model_copilot.db")
+    db.init_db()
+
+
 @pytest.fixture
 def client():
     app = FastAPI()
     app.include_router(model_copilot.router)
     return TestClient(app)
+
+
+@pytest.fixture
+def authed(client):
+    """A3: upload and download now require a real session. Registers one and returns both
+    the authenticated client and that user's id, since a test building a workbook directly
+    through `Session(...)` (bypassing the HTTP chat endpoint) has to bind it to the SAME
+    owner the client is logged in as, or download() 404s exactly the way it would for a
+    stranger's token."""
+    from server.routers import auth as auth_router
+    client.app.include_router(auth_router.router)
+    client.post("/api/auth/register", json={"username": "modeltest", "password": "correct-horse-1"})
+    with db.get_db() as conn:
+        row = conn.execute("SELECT id FROM users WHERE username = ?", ("modeltest",)).fetchone()
+    return client, row["id"]
 
 
 def session():
@@ -70,7 +94,7 @@ def test_complete_spec_produces_a_download_token():
     assert s.download["token"]
     assert s.download["filename"] == "harbour-freight-rail-income-statement.xlsx"
     assert s.download["url"].endswith(s.download["token"])
-    assert store.workbooks.get(s.download["token"])["data"][:2] == b"PK"
+    assert store.workbooks.get(s.download["token"], owner=s.owner_id)["data"][:2] == b"PK"
 
 
 def test_build_model_accepts_a_json_string_spec():
@@ -99,7 +123,9 @@ def test_build_model_reply_carries_no_computed_value():
 
 def test_sec_seed_reports_only_what_the_cache_holds(monkeypatch):
     from server.cache import cache
-    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    # `_backend._data` (O1's KVBackend seam), not `cache._data` directly -- isolates this
+    # test's cache.set() calls from every other test sharing the global `cache` singleton.
+    monkeypatch.setattr(cache._backend, "_data", dict(cache._backend._data), raising=False)
     cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "netIncome": 6.4e8, "assets": 4.2e10,
                                     "asOf": "2025-12-31", "trend": []}})
     out = model_copilot._get_sec_financials("nsc")
@@ -118,7 +144,7 @@ def test_the_sec_seed_separates_annual_figures_from_the_latest_quarter(monkeypat
     different blocks and the note says which is which, so the model cannot pair them by accident
     without ignoring a label it was handed."""
     from server.cache import cache
-    monkeypatch.setattr(cache, "_data", dict(cache._data), raising=False)
+    monkeypatch.setattr(cache._backend, "_data", dict(cache._backend._data), raising=False)
     cache.set("sec:facts", {"NSC": {"rev": 3.1e9, "revAnnual": 12.2e9, "cogs": 7.0e9,
                                     "grossProfit": 5.2e9, "da": 1.4e9, "netIncomeAnnual": 2.9e9,
                                     "asOf": "2025-12-31", "trend": []}})
@@ -207,25 +233,38 @@ def test_oversize_upload_is_rejected(monkeypatch):
 
 # --- HTTP surface -----------------------------------------------------------------------
 
-def test_upload_endpoint_returns_a_token(client):
+def test_upload_endpoint_returns_a_token(authed):
+    client, owner_id = authed
     res = client.post("/api/model/upload",
                       files={"file": ("actuals.csv", csv_bytes(SAMPLE), "text/csv")})
     assert res.status_code == 200
     body = res.json()
     assert body["uploadToken"]
     assert body["rowCount"] == 2
-    assert store.uploads.get(body["uploadToken"])["periods"] == ["FY2024", "FY2025"]
+    assert store.uploads.get(body["uploadToken"], owner=owner_id)["periods"] == ["FY2024", "FY2025"]
 
 
-def test_upload_endpoint_reports_a_rejection_in_band(client):
+def test_upload_endpoint_reports_a_rejection_in_band(authed):
+    client, _owner_id = authed
     res = client.post("/api/model/upload",
                       files={"file": ("notes.pdf", b"%PDF-1.4", "application/pdf")})
     assert res.status_code == 200
     assert "not accepted" in res.json()["error"]
 
 
-def test_download_serves_the_workbook_with_the_right_content_type(client):
-    s = session()
+def test_upload_and_download_401_without_a_session(client):
+    """A1/A3 belt and braces: these two routes carry their own strict dependency, not just
+    the router-level one main.py adds -- so a bare-router mount (no AUTHENTICATED list) still
+    refuses an anonymous caller."""
+    res = client.post("/api/model/upload",
+                      files={"file": ("actuals.csv", csv_bytes(SAMPLE), "text/csv")})
+    assert res.status_code == 401
+    assert client.get("/api/model/download/whatever").status_code == 401
+
+
+def test_download_serves_the_workbook_with_the_right_content_type(authed):
+    client, owner_id = authed
+    s = model_copilot.Session(None, owner_id=owner_id)
     model_copilot._build_model(s, good_spec())
     res = client.get(f"/api/model/download/{s.download['token']}")
     assert res.status_code == 200
@@ -234,7 +273,19 @@ def test_download_serves_the_workbook_with_the_right_content_type(client):
     assert res.content[:2] == b"PK"
 
 
-def test_download_of_an_expired_token_says_so(client):
+def test_download_of_someone_elses_token_404s_identically_to_an_expired_one(authed):
+    """A distinguishable response would be an oracle telling an attacker which tokens exist."""
+    client, owner_id = authed
+    s = model_copilot.Session(None, owner_id=owner_id + 1000)  # a different owner
+    model_copilot._build_model(s, good_spec())
+    res = client.get(f"/api/model/download/{s.download['token']}")
+    expired = client.get("/api/model/download/nope")
+    assert res.status_code == expired.status_code == 404
+    assert res.text == expired.text
+
+
+def test_download_of_an_expired_token_says_so(authed):
+    client, _owner_id = authed
     res = client.get("/api/model/download/nope")
     assert res.status_code == 404
     assert "expired" in res.text
@@ -253,9 +304,10 @@ def test_chat_is_offline_when_the_feature_flag_is_off(client, monkeypatch):
     assert "MODELING OFFLINE" in res.json()["answer"]
 
 
-def test_chat_returns_the_download_when_a_tool_built_one(client, monkeypatch):
+def test_chat_returns_the_download_when_a_tool_built_one(authed, monkeypatch):
+    client, _owner_id = authed
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
 
     def fake_run_tools(messages, tools, fns, **kw):
         fns["build_model"](spec=good_spec())
@@ -270,7 +322,7 @@ def test_chat_returns_the_download_when_a_tool_built_one(client, monkeypatch):
 
 def test_chat_omits_download_when_nothing_was_built(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
     monkeypatch.setattr(llm, "run_tools",
                         lambda *a, **k: "What tax rate should I use?")
     body = client.post("/api/model/chat", json={"question": "dcf for us"}).json()
@@ -280,8 +332,8 @@ def test_chat_omits_download_when_nothing_was_built(client, monkeypatch):
 
 def test_chat_tells_the_model_a_file_is_attached(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
-    token = store.uploads.put(uploads.parse("actuals.csv", csv_bytes(SAMPLE)))
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
+    token = store.uploads.put(uploads.parse("actuals.csv", csv_bytes(SAMPLE)), owner=None)
     seen = {}
 
     def fake_run_tools(messages, tools, fns, **kw):
@@ -303,7 +355,7 @@ def test_uploaded_inputs_tool_without_a_file_says_to_ask(client):
 
 def test_rate_limit_is_reported_in_band(client, monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
-    monkeypatch.setattr("server.llm_budget.soft_limit_reached", lambda: False)
+    monkeypatch.setattr("server.llm_budget.decline_reason", lambda subject: None)
 
     def boom(*a, **k):
         raise llm.LLMRateLimitError("x")
@@ -318,16 +370,23 @@ def test_rate_limit_is_reported_in_band(client, monkeypatch):
 
 def test_store_expires_entries(monkeypatch):
     s = store.TTLStore(ttl=0.0, max_entries=4)
-    token = s.put({"a": 1})
-    assert s.get(token) is None
+    token = s.put({"a": 1}, owner=1)
+    assert s.get(token, owner=1) is None
 
 
 def test_store_evicts_beyond_its_cap():
     s = store.TTLStore(ttl=60, max_entries=2)
-    tokens = [s.put(i) for i in range(4)]
-    alive = [t for t in tokens if s.get(t) is not None]
+    tokens = [s.put(i, owner=1) for i in range(4)]
+    alive = [t for t in tokens if s.get(t, owner=1) is not None]
     assert len(alive) == 2
     assert tokens[-1] in alive
+
+
+def test_store_refuses_a_token_owned_by_someone_else():
+    s = store.TTLStore(ttl=60, max_entries=4)
+    token = s.put("secret", owner=1)
+    assert s.get(token, owner=1) == "secret"
+    assert s.get(token, owner=2) is None, "a token owned by a different user must not resolve"
 
 
 def test_tool_schema_descriptions_forbid_supplying_derived_values():
@@ -429,6 +488,7 @@ _DESCRIPTION_PINS = {
     "build_model":            (["model_type"], ["build a dcf valuation workbook"]),
     "build_comps":            (["only the target"], []),
     "build_ratios":           (["ticker"], []),
+    "build_spread":           (["tie-out", "single historical period"], []),
 }
 
 

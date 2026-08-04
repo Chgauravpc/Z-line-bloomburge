@@ -7,6 +7,7 @@ Its revenue lines still come from the caller.
 """
 
 import re
+from typing import TypeGuard
 
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -18,7 +19,7 @@ from server.modeling.builder import (
     FIRST_DATA_COL, LABEL_COL, MONEY, Cases, Sheet, col, finish, write_statement,
 )
 from server.modeling.builder import (
-    ASSUM_FILL, FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
+    FMT, HEAD_FILL, HEAD_FONT, SECTION_FONT, SUB_FONT, TITLE_FONT, TOP_BORDER,
     HEAD_FILL_RGB, TOPBOT_BORDER, TOTAL_FONT, prepared_line,
 )
 
@@ -230,7 +231,6 @@ def _write_capex_block(wb, spec: dict, periods: list[str]):
     if not isinstance(capex, dict):
         return None, None
 
-    model = schema.MODEL_TYPES["three_statement"]
     ws = wb.create_sheet()
     ws.title = "Capex Schedule"
     sheet = Sheet(ws, periods, [])
@@ -582,8 +582,9 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
 
     r_eq = _kv(sheet, "Less: net debt -> equity value",
                f"={vc}{r_ev}-{a('net_debt')}", bold=True)
-    r_ps = _kv(sheet, "Implied value per share",
-               f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
+    # Row number unused, but _kv writes the row -- this is the per-share line, not a lookup.
+    _kv(sheet, "Implied value per share",
+        f"={vc}{r_eq}/{a('shares_outstanding')}", bold=True, fmt="#,##0.00")
 
     # Each method expressed in the other's units. A reviewer's first question about a Gordon TV is
     # "what exit multiple does that imply?", and about an exit multiple "what perpetuity growth is
@@ -637,12 +638,16 @@ def build_dcf(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
-def _put(sheet: Sheet, r: int, c: int, formula: str, fmt: str = MONEY) -> None:
+# `formula` is usually an Excel formula string, but both helpers are also called with a bare
+# number for the handful of cells that are genuine literals -- the depreciation-method selector
+# and the asset-age counter seed. openpyxl accepts either, so the annotation is widened to match
+# what the callers already pass rather than the callers being changed to match the annotation.
+def _put(sheet: Sheet, r: int, c: int, formula: str | int | float, fmt: str = MONEY) -> None:
     cell = sheet.ws.cell(r, c, formula)
     cell.number_format = fmt
 
 
-def _kv(sheet: Sheet, label: str, formula: str, bold: bool = False,
+def _kv(sheet: Sheet, label: str, formula: str | int | float, bold: bool = False,
         fmt: str = MONEY) -> int:
     r = sheet.label_row(label, TOTAL_FONT if bold else None)
     cell = sheet.ws.cell(r, FIRST_DATA_COL, formula)
@@ -805,11 +810,20 @@ _COMPS_STATS = (("Median", "MEDIAN"), ("Mean", "AVERAGE"), ("Min", "MIN"), ("Max
                 ("n (peers with the multiple)", "COUNT"))
 
 
-def _is_num(v) -> bool:
+def _is_num(v) -> TypeGuard[float]:
+    # TypeGuard rather than bool so the `_is_num(x) and x > 0` idiom this file uses everywhere
+    # type-checks. It is an annotation only -- the returned value and every caller's behaviour
+    # are unchanged; it just tells a checker what the isinstance() already proved.
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 _FWD_KEYS = ("fwdEps", "fwdRevenue")
+
+# Hoisted out of the provenance string builder: it was rebuilt on every call, and as a literal
+# there its keys typed as `str`, so looking up a basis that may be absent did not check. A
+# missing basis still falls through to the default, exactly as before.
+_BASIS_LABELS: dict = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
+                       "instant": "as at"}
 
 
 def _estimate_period(c: dict) -> str:
@@ -819,8 +833,10 @@ def _estimate_period(c: dict) -> str:
     end = str(c.get("fwdPeriodEnd") or "").strip()
     # The EPS and revenue consensus rarely have the same contributor count. A range rather than
     # one of the two, so the column agrees with both cell comments instead of contradicting one.
-    counts = sorted({int(c.get(f"{k}Analysts")) for k in _FWD_KEYS
-                     if _is_num(c.get(f"{k}Analysts")) and c.get(f"{k}Analysts") > 0})
+    # Bound once with a walrus -- this looked up each key three times, which is also why the
+    # _is_num check could not narrow the int() call.
+    counts = sorted({int(n) for k in _FWD_KEYS
+                     if _is_num(n := c.get(f"{k}Analysts")) and n > 0})
     parts = [f"FY1E to {end}" if end else "FY1E (period not stated)"]
     if counts:
         span = f"{counts[0]}" if len(counts) == 1 else f"{counts[0]}-{counts[-1]}"
@@ -869,9 +885,7 @@ def _prov_parts(src: dict) -> list[str]:
     # "FY2025 Q3" because it appeared in a Q3 filing is worse than saying nothing, and `end` was
     # already being captured in `_prov` and then thrown away here.
     if src.get("end"):
-        basis = src.get("basis")
-        label = {"ltm": "LTM to", "annual": "FY to", "quarterly": "quarter to",
-                 "instant": "as at"}.get(basis, "period to")
+        label = _BASIS_LABELS.get(src.get("basis"), "period to")
         parts.append(f"{label} {src['end']}")
     elif src.get("fy"):
         parts.append(f"FY{src['fy']}{' ' + src['fp'] if src.get('fp') else ''}")
@@ -1090,7 +1104,7 @@ def _comps_implied(ws, tgt: dict, target_row: int, stat_rows: dict, after: int) 
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         # A per-share denominator gives a share price in one step. Bridging it for net debt or
@@ -1151,7 +1165,7 @@ def _comps_football_field(ws, tgt, target_row, stat_rows, shares_row, r, net_deb
     for mult_col, label, metric_col, ev_based, per_share in _MULT_COLS:
         metric_key = _METRIC_KEYS.get(metric_col)
         ok = ebitda_ok if metric_col == _EBITDA else (
-            _is_num(tgt.get(metric_key)) and tgt.get(metric_key) > 0)
+            _is_num(metric := tgt.get(metric_key)) and metric > 0)
         if not ok or (ev_based and not net_debt_ok):
             continue
         ws.cell(r, LABEL_COL, label)
@@ -1491,6 +1505,10 @@ def _write_debt_block(sheet: Sheet, spec: dict, cols: list[int], cash_row: int,
             # Allocate the shortfall across the facilities in priority order, carrying the
             # unmet remainder forward -- the same shape as the sweep waterfall below, and for
             # the same reason: each step must reference only cells already written.
+            # r_shortfall and r_draw are created together under `if revolvers`, so one being
+            # set means the other is. Same reason as the 13-week sweep: a None here would be
+            # formatted into the formula rather than raising.
+            assert r_draw is not None
             drawn, still_needed = [], f"{cl}{r_shortfall}"
             for t, rows in blocks:
                 if not rows["_revolver"]:
@@ -2707,11 +2725,25 @@ def build_cash_13week(model: schema.ModelType, spec: dict) -> Workbook:
         if not r_draw:
             _put(sheet, r_close, c, f"={cl}{r_open}+{cl}{r_net}")
             if r_head:
+                # r_head and r_short are both created under `has_min`, so one existing means the
+                # other does. Asserted rather than assumed because the failure is silent: an
+                # f-string formats None into the formula instead of raising, and the sheet then
+                # looks finished while the cell is broken (see
+                # tests/test_modeling_no_none_in_formulas.py).
+                assert r_short is not None
                 _put(sheet, r_head, c, f"={cl}{r_close}-{a('minimum_cash')}")
                 # Floored at zero so a comfortable week reports no shortfall rather than a
                 # negative one, which would read as spare cash of the wrong sign.
                 _put(sheet, r_short, c, f"=MAX(0,-{cl}{r_head})")
             continue
+
+        # Reaching here means r_draw exists, which means `has_min and has_rev`. Every row below
+        # is created under that same condition or a weaker one (r_before on has_rev, r_short and
+        # r_head on has_min), so all of them exist too. Stated as an assertion because the
+        # alternative failure is invisible -- None formats into an f-string as the word "None"
+        # rather than raising, leaving a broken formula on a sheet that looks complete.
+        assert (r_before is not None and r_short is not None and r_repay is not None
+                and r_bal is not None and r_head is not None and r_rev is not None)
 
         # With a facility the week runs: cash before any revolver movement, draw what the
         # minimum balance requires, repay what the surplus allows, then close. Each line reads
@@ -2858,6 +2890,422 @@ def build_variance(model: schema.ModelType, spec: dict) -> Workbook:
     return wb
 
 
+# --- real estate --------------------------------------------------------------------------
+
+def build_real_estate(model: schema.ModelType, spec: dict) -> Workbook:
+    """NOI from the rent roll, a cap-rate valuation struck off it, and -- only when the loan
+    terms are complete -- debt service coverage and cash-on-cash off a level-payment mortgage.
+
+    The mortgage is deliberately NOT the tranched cash-sweep debt schedule the LBO and
+    debt_schedule model types share. A single fixed-rate real-estate loan amortises on its own
+    schedule with a constant payment; there is no second facility to prioritise against and
+    nothing for a sweep to do, so PMT() over the loan terms is the whole debt block.
+    """
+    wb = Workbook()
+    sheet = _new_sheet(wb, model, spec, first=True)
+    write_statement(sheet, model, spec)
+    a = sheet.assumption
+    noi_row = sheet.rows["noi"]
+    b = col(FIRST_DATA_COL)
+
+    sheet.blank()
+    sheet.ws.cell(sheet.cursor, LABEL_COL, "VALUATION").font = SECTION_FONT
+    sheet.cursor += 1
+    r_value = sheet.label_row("Property value (NOI / cap rate)", TOTAL_FONT)
+    for c in sheet.data_cols():
+        _put(sheet, r_value, c, f"={col(c)}{noi_row}/{a('cap_rate')}")
+        sheet.ws.cell(r_value, c).font = TOTAL_FONT
+
+    loan, rate, years = a("loan_amount"), a("interest_rate"), a("amortization_years")
+    if loan and rate and years:
+        sheet.blank()
+        sheet.ws.cell(sheet.cursor, LABEL_COL, "DEBT SERVICE").font = SECTION_FONT
+        sheet.cursor += 1
+        # PMT returns a negative number for a positive loan balance (Excel's outflow
+        # convention), so the leading minus turns it into the positive amount actually paid.
+        r_service = _kv(sheet, "Annual debt service (level payment)",
+                        f"=-PMT({rate},{years},{loan})", bold=True)
+        r_dscr = sheet.label_row("Debt service coverage ratio (NOI / debt service)")
+        r_cf = sheet.label_row("Cash flow after debt service")
+        for c in sheet.data_cols():
+            cl = col(c)
+            _put(sheet, r_dscr, c,
+                _guarded(f"{cl}{noi_row}/{b}{r_service}", f"{b}{r_service}"), fmt=FMT["x"])
+            _put(sheet, r_cf, c, f"={cl}{noi_row}-{b}{r_service}")
+
+        r_equity = _kv(sheet, "Equity invested (entry value less loan)",
+                       f"={b}{r_value}-{loan}", bold=True)
+        r_coc = sheet.label_row("Cash-on-cash return (cash flow after debt service / equity)")
+        for c in sheet.data_cols():
+            _put(sheet, r_coc, c,
+                _guarded(f"{col(c)}{r_cf}/{b}{r_equity}", f"{b}{r_equity}"), fmt=FMT["pct"])
+
+    _footer(sheet)
+    finish(wb)
+    return wb
+
+
+# --- FX hedge analysis ---------------------------------------------------------------------
+
+_FX_LABEL, _FX_CCY, _FX_DIR, _FX_NOTIONAL = 1, 2, 3, 4
+_FX_HEDGE_RATIO, _FX_FWD_RATE = 5, 6
+_FX_UNHEDGED_VAL, _FX_HEDGED_VAL, _FX_BENEFIT = 7, 8, 9
+_FX_HEADERS = ["Exposure", "Currency", "Direction", "Notional (FX)", "Hedge ratio",
+               "Forward rate", "Value if unhedged (at spot)", "Value as hedged",
+               "Hedge benefit / (cost)"]
+
+
+def build_fx_hedge(model: schema.ModelType, spec: dict) -> Workbook:
+    """Each FX exposure valued twice -- once entirely at spot, once blended across whatever
+    share was locked in at a forward rate -- so the hedge's benefit or cost is the difference
+    between two figures the caller supplied, never typed directly.
+
+    A receivable and a payable carry OPPOSITE signs: a receivable is money coming in (a
+    stronger foreign currency helps), a payable is money going out (a stronger foreign currency
+    hurts). Summing them unsigned would net two exposures that move in opposite directions as
+    if they moved together.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    exposures = spec.get("exposures") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _FX_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _FX_LABEL, spec)
+    if units:
+        ws.cell(2, _FX_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _FX_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _FX_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _FX_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    # Hand-built sheet, so it opts into cases explicitly -- see builder.Cases. A spot-rate
+    # scenario is the natural stress test here: toggle the case and every exposure's unhedged
+    # and hedged value, and the benefit between them, recomputes off the one cell.
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    assumptions = spec.get("assumptions") or {}
+    ws.cell(r, _FX_LABEL, "Spot rate")
+    cases.put(r, "spot_rate", assumptions["spot_rate"], FMT["num"])
+    spot_row = r
+    spot = f"${col(2)}${spot_row}"
+    r += 2
+
+    head = r
+    for i, h in enumerate(_FX_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(
+            horizontal="left" if i in (_FX_LABEL, _FX_CCY, _FX_DIR) else "right")
+
+    first = head + 1
+    for i, e in enumerate(exposures):
+        rr = first + i
+        direction = str(e.get("direction") or "")
+        sign = "1" if direction == "receivable" else "-1"
+        hedge_ratio = e.get("hedge_ratio") or 0
+        fwd_rate = e.get("forward_rate")
+
+        ws.cell(rr, _FX_LABEL, str(e.get("label") or ""))
+        ws.cell(rr, _FX_CCY, str(e.get("currency") or ""))
+        ws.cell(rr, _FX_DIR, direction)
+        ws.cell(rr, _FX_NOTIONAL, e.get("notional")).number_format = MONEY
+        ws.cell(rr, _FX_HEDGE_RATIO, hedge_ratio).number_format = FMT["pct"]
+        if hedge_ratio and fwd_rate is not None:
+            ws.cell(rr, _FX_FWD_RATE, fwd_rate).number_format = "#,##0.0000"
+
+        notional_c, ratio_c, fwd_c = col(_FX_NOTIONAL), col(_FX_HEDGE_RATIO), col(_FX_FWD_RATE)
+        ws.cell(rr, _FX_UNHEDGED_VAL,
+                f"={sign}*{notional_c}{rr}*{spot}").number_format = MONEY
+        if hedge_ratio and fwd_rate is not None:
+            hedged_formula = (f"={sign}*{notional_c}{rr}*"
+                              f"({ratio_c}{rr}*{fwd_c}{rr}+(1-{ratio_c}{rr})*{spot})")
+        else:
+            hedged_formula = f"={col(_FX_UNHEDGED_VAL)}{rr}"
+        ws.cell(rr, _FX_HEDGED_VAL, hedged_formula).number_format = MONEY
+        ws.cell(rr, _FX_BENEFIT,
+                f"={col(_FX_HEDGED_VAL)}{rr}-{col(_FX_UNHEDGED_VAL)}{rr}").number_format = MONEY
+
+    last = first + len(exposures) - 1
+    r = last + 1
+    ws.cell(r, _FX_LABEL, "Total net FX exposure").font = TOTAL_FONT
+    for c in (_FX_UNHEDGED_VAL, _FX_HEDGED_VAL, _FX_BENEFIT):
+        cell = ws.cell(r, c, f"=SUM({col(c)}{first}:{col(c)}{last})")
+        cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    ws.cell(r + 2, _FX_LABEL, DISCLAIMER).font = SUB_FONT
+    ws.cell(r + 3, _FX_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    return wb
+
+
+# --- bond pricing ---------------------------------------------------------------------------
+
+_BOND_LABEL = 1
+
+# (assumption key, row label, number format) -- written in this order, and only for a key that
+# is actually in the spec, so the optional credit-risk pair only appears when both are given.
+_BOND_ASSUMPTION_ROWS = (
+    ("face_value", "Face value", MONEY),
+    ("coupon_rate", "Coupon rate (annual)", FMT["pct"]),
+    ("coupons_per_year", "Coupons per year", FMT["num"]),
+    ("years_to_maturity", "Years to maturity", FMT["num"]),
+    ("discount_rate", "Discount rate (yield to maturity, annual)", FMT["pct"]),
+    ("credit_spread", "Credit spread over the risk-free curve", FMT["pct"]),
+    ("recovery_rate", "Assumed recovery rate in default", FMT["pct"]),
+)
+
+
+def build_bond_pricing(model: schema.ModelType, spec: dict) -> Workbook:
+    """Price = the PV of every coupon plus the final principal, discounted at the given yield.
+
+    The coupon schedule is generated, not supplied: face value, coupon rate, coupons per year
+    and years to maturity are the bond's whole chart of cash flows, so asking the caller to
+    also hand over a period-by-period schedule would be pure friction. Each period's principal
+    repayment is a hand-written 0 except the last, which is the same "the arm not taken is
+    written as a literal 0 formula" convention build_lbo uses for the equity cash-flow row in
+    every hold year but the exit.
+
+    Prices FROM a yield; does not solve FOR one. Reproducing Excel's YIELD() would need an
+    iterative search over rates to match a given price, which is exactly the kind of solve
+    CLAUDE.md rule 5 rules out of this engine.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    a = spec.get("assumptions") or {}
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _BOND_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _BOND_LABEL, spec)
+    if units:
+        ws.cell(2, _BOND_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _BOND_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _BOND_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _BOND_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    rows: dict[str, int] = {}
+    for key, label, fmt in _BOND_ASSUMPTION_ROWS:
+        if key not in a:
+            continue
+        ws.cell(r, _BOND_LABEL, label)
+        cases.put(r, key, a[key], fmt)
+        rows[key] = r
+        r += 1
+    r += 1
+
+    b = col(2)
+    face = f"${b}${rows['face_value']}"
+    coupon_rate = f"${b}${rows['coupon_rate']}"
+    cpy = f"${b}${rows['coupons_per_year']}"
+    ytm = f"${b}${rows['discount_rate']}"
+    n_periods = round(a["coupons_per_year"] * a["years_to_maturity"])
+
+    head = r
+    ws.cell(head, _BOND_LABEL, "Period").font = HEAD_FONT
+    ws.cell(head, _BOND_LABEL).fill = HEAD_FILL
+    for i in range(n_periods):
+        c = FIRST_DATA_COL + i
+        cell = ws.cell(head, c, 1 if i == 0 else f"={col(c - 1)}{head}+1")
+        cell.font, cell.fill, cell.number_format = HEAD_FONT, HEAD_FILL, "0"
+
+    r_coupon = head + 1
+    r_principal = r_coupon + 1
+    r_cf = r_principal + 1
+    r_df = r_cf + 1
+    r_pv = r_df + 1
+    ws.cell(r_coupon, _BOND_LABEL, "Coupon payment")
+    ws.cell(r_principal, _BOND_LABEL, "Principal repayment")
+    ws.cell(r_cf, _BOND_LABEL, "Total cash flow").font = TOTAL_FONT
+    ws.cell(r_df, _BOND_LABEL, "Discount factor")
+    ws.cell(r_pv, _BOND_LABEL, "PV of cash flow")
+
+    for i in range(n_periods):
+        c = FIRST_DATA_COL + i
+        cl = col(c)
+        is_last = i == n_periods - 1
+        ws.cell(r_coupon, c, f"={face}*{coupon_rate}/{cpy}").number_format = MONEY
+        ws.cell(r_principal, c, f"={face}" if is_last else "=0").number_format = MONEY
+        cf_cell = ws.cell(r_cf, c, f"={cl}{r_coupon}+{cl}{r_principal}")
+        cf_cell.number_format, cf_cell.font = MONEY, TOTAL_FONT
+        df_cell = ws.cell(r_df, c, f"=1/(1+{ytm}/{cpy})^{cl}{head}")
+        df_cell.number_format = "0.0000"
+        ws.cell(r_pv, c, f"={cl}{r_cf}*{cl}{r_df}").number_format = MONEY
+
+    last_col = col(FIRST_DATA_COL + n_periods - 1)
+    r = r_pv + 2
+    ws.cell(r, _BOND_LABEL, "Bond price (PV of all cash flows)").font = TOTAL_FONT
+    cell = ws.cell(r, 2, f"=SUM({b}{r_pv}:{last_col}{r_pv})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+    r_price = r
+    r += 1
+    ws.cell(r, _BOND_LABEL, "Price as % of face value")
+    ws.cell(r, 2, f"={b}{r_price}/{face}").number_format = FMT["pct"]
+
+    if "credit_spread" in rows and "recovery_rate" in rows:
+        spread_ref = f"${b}${rows['credit_spread']}"
+        recovery_ref = f"${b}${rows['recovery_rate']}"
+        years_ref = f"${b}${rows['years_to_maturity']}"
+        r += 2
+        ws.cell(r, _BOND_LABEL, "CREDIT RISK").font = SECTION_FONT
+        r += 1
+        r_hazard = r
+        ws.cell(r_hazard, _BOND_LABEL,
+                "Implied hazard rate (credit spread / (1 - recovery))")
+        ws.cell(r_hazard, 2, f"={spread_ref}/(1-{recovery_ref})").number_format = FMT["pct"]
+        r += 1
+        r_pd1 = r
+        ws.cell(r_pd1, _BOND_LABEL, "Implied 1-year default probability")
+        ws.cell(r_pd1, 2, f"=1-EXP(-{b}{r_hazard})").number_format = FMT["pct"]
+        r += 1
+        r_surv = r
+        ws.cell(r_surv, _BOND_LABEL, "Cumulative survival probability to maturity")
+        ws.cell(r_surv, 2, f"=EXP(-{b}{r_hazard}*{years_ref})").number_format = FMT["pct"]
+        r += 1
+        ws.cell(r, _BOND_LABEL, "Cumulative default probability to maturity")
+        ws.cell(r, 2, f"=1-{b}{r_surv}").number_format = FMT["pct"]
+        r += 1
+
+    ws.cell(r + 1, _BOND_LABEL, DISCLAIMER_NO_PERIODS).font = SUB_FONT
+    ws.cell(r + 2, _BOND_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    return wb
+
+
+# --- portfolio value-at-risk ------------------------------------------------------------------
+
+# A calendar convention, not caller data -- the same role 252 trading days/year plays in
+# server/risk_analytics.py's own annualisation of daily volatility.
+_VAR_TRADING_DAYS_PER_YEAR = 252
+
+_PVAR_LABEL, _PVAR_VALUE, _PVAR_VOL, _PVAR_UNDIV = 1, 2, 3, 4
+_PVAR_HEADERS = ["Position", "Value", "Volatility (annualised)", "Undiversified VaR"]
+
+
+def build_portfolio_var(model: schema.ModelType, spec: dict) -> Workbook:
+    """Parametric (variance-covariance) VaR, deliberately the undiversified special case unless
+    the caller supplies the portfolio's own volatility.
+
+    Summing each position's own VaR is only correct if every position moves in lockstep --
+    correlation 1 -- which is the one correlation assumption that needs no input, because it is
+    the assumption of NO diversification. A genuinely diversified figure needs either a full
+    correlation matrix (N positions need N(N-1)/2 pairwise correlations, and asking for that
+    does not scale past a handful of names) or the portfolio's own measured volatility, which is
+    exactly what `portfolio_volatility` is for.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = model.sheet[:31]
+    positions = spec.get("positions") or []
+    company = spec.get("company") or "Model"
+    units = spec.get("units") or ""
+
+    ws.cell(1, _PVAR_LABEL, f"{company} -- {model.title}").font = TITLE_FONT
+    _units_row(ws, _PVAR_LABEL, spec)
+    if units:
+        ws.cell(2, _PVAR_LABEL, f"Units: {units}").font = SUB_FONT
+    ws.cell(4, _PVAR_LABEL, model.note).font = SUB_FONT
+
+    r = 5
+    ws.cell(r, _PVAR_LABEL, "ASSUMPTIONS").font = HEAD_FONT
+    ws.cell(r, _PVAR_LABEL).fill = HEAD_FILL
+    ws.cell(r, 2).fill = HEAD_FILL
+    cases = Cases(ws, spec.get("scenarios"))
+    cases.header(r)
+    r += 1
+    if cases.on:
+        cases.selector_row(r)
+        r += 1
+    a = spec.get("assumptions") or {}
+    rows: dict[str, int] = {}
+    for key, label, fmt in (
+        ("confidence_level", "Confidence level", FMT["pct"]),
+        ("time_horizon_days", "Time horizon (days)", FMT["num"]),
+        ("portfolio_volatility", "Portfolio volatility (annualised)", FMT["pct"]),
+    ):
+        if key not in a:
+            continue
+        ws.cell(r, _PVAR_LABEL, label)
+        cases.put(r, key, a[key], fmt)
+        rows[key] = r
+        r += 1
+    r += 1
+
+    b = col(2)
+    conf = f"${b}${rows['confidence_level']}"
+    horizon = f"${b}${rows['time_horizon_days']}"
+    z_score = f"NORMSINV({conf})"
+    scale = f"SQRT({horizon}/{_VAR_TRADING_DAYS_PER_YEAR})"
+
+    head = r
+    for i, h in enumerate(_PVAR_HEADERS, start=1):
+        cell = ws.cell(head, i, h)
+        cell.font, cell.fill = HEAD_FONT, HEAD_FILL
+        cell.alignment = Alignment(horizontal="left" if i == _PVAR_LABEL else "right")
+
+    first = head + 1
+    for i, p in enumerate(positions):
+        rr = first + i
+        ws.cell(rr, _PVAR_LABEL, str(p.get("label") or ""))
+        ws.cell(rr, _PVAR_VALUE, p.get("value")).number_format = MONEY
+        ws.cell(rr, _PVAR_VOL, p.get("volatility")).number_format = FMT["pct"]
+        value_c, vol_c = col(_PVAR_VALUE), col(_PVAR_VOL)
+        ws.cell(rr, _PVAR_UNDIV,
+                f"={value_c}{rr}*{vol_c}{rr}*{z_score}*{scale}").number_format = MONEY
+    last = first + len(positions) - 1
+
+    r = last + 1
+    ws.cell(r, _PVAR_LABEL, "Total value").font = TOTAL_FONT
+    r_total_value = r
+    cell = ws.cell(r, _PVAR_VALUE, f"=SUM({col(_PVAR_VALUE)}{first}:{col(_PVAR_VALUE)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+    r += 1
+    ws.cell(r, _PVAR_LABEL,
+            "Undiversified portfolio VaR (assumes every position moves together)").font = TOTAL_FONT
+    r_undiv_total = r
+    cell = ws.cell(r, _PVAR_UNDIV,
+                   f"=SUM({col(_PVAR_UNDIV)}{first}:{col(_PVAR_UNDIV)}{last})")
+    cell.number_format, cell.font, cell.border = MONEY, TOTAL_FONT, TOP_BORDER
+
+    if "portfolio_volatility" in rows:
+        port_vol = f"${b}${rows['portfolio_volatility']}"
+        r += 2
+        ws.cell(r, _PVAR_LABEL, "DIVERSIFIED PORTFOLIO RISK").font = SECTION_FONT
+        r += 1
+        r_div = r
+        ws.cell(r_div, _PVAR_LABEL,
+                "Diversified portfolio VaR (at the portfolio's own volatility)").font = TOTAL_FONT
+        cell = ws.cell(r_div, _PVAR_VALUE,
+                       f"={col(_PVAR_VALUE)}{r_total_value}*{port_vol}*{z_score}*{scale}")
+        cell.number_format, cell.font = MONEY, TOTAL_FONT
+        r += 1
+        ws.cell(r, _PVAR_LABEL, "Diversification benefit (undiversified less diversified)")
+        ws.cell(r, _PVAR_VALUE,
+                f"={col(_PVAR_UNDIV)}{r_undiv_total}-{col(_PVAR_VALUE)}{r_div}").number_format = MONEY
+        r += 1
+
+    ws.cell(r + 1, _PVAR_LABEL, DISCLAIMER_NO_PERIODS).font = SUB_FONT
+    ws.cell(r + 2, _PVAR_LABEL, FONT_LEGEND).font = SUB_FONT
+    finish(wb)
+    return wb
+
+
 BUILDERS = {
     "income_statement": build_statement,
     "balance_sheet": build_statement,
@@ -2874,4 +3322,8 @@ BUILDERS = {
     "credit_capacity": build_credit_capacity,
     "cash_13week": build_cash_13week,
     "variance": build_variance,
+    "real_estate": build_real_estate,
+    "fx_hedge": build_fx_hedge,
+    "bond_pricing": build_bond_pricing,
+    "portfolio_var": build_portfolio_var,
 }

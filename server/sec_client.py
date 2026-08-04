@@ -198,6 +198,16 @@ _PPE_TAGS = ("PropertyPlantAndEquipmentNet",)
 _CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment",
                "PaymentsToAcquireProductiveAssets")
 
+# The three cash-flow sections, for the spreading agent's cash_flow statement. The
+# "ContinuingOperations" variants are the filer's alternate tag when there is a discontinued
+# operation to strip out; either way the number is the section total the 10-K itself reports.
+_CFO_TAGS = ("NetCashProvidedByUsedInOperatingActivities",
+             "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations")
+_CFI_TAGS = ("NetCashProvidedByUsedInInvestingActivities",
+             "NetCashProvidedByUsedInInvestingActivitiesContinuingOperations")
+_CFF_TAGS = ("NetCashProvidedByUsedInFinancingActivities",
+             "NetCashProvidedByUsedInFinancingActivitiesContinuingOperations")
+
 # The maturity ladder: how much principal falls due in each of the next five years, and beyond.
 # These are NOT dimensional -- unlike per-tranche debt detail, which lives on a DebtInstrumentAxis
 # and is therefore absent from companyfacts entirely -- so they read through the ordinary _pick
@@ -221,7 +231,9 @@ def _filing_index_url(accn: str | None) -> str | None:
     return f"{_WWW}/Archives/edgar/data/{int(accn[:10])}/{accn.replace('-', '')}/"
 
 
-def _prov(p: dict | None, tag: str, *, basis: str | None = None) -> dict | None:
+# `tag` is `str | None` because _flow_prov already declares it that way and passes it straight
+# through -- the narrower annotation here described the other callers, not this one.
+def _prov(p: dict | None, tag: str | None, *, basis: str | None = None) -> dict | None:
     """Filing provenance for one fact point, so a comps driver traces to its source line.
 
     `basis` is `annual`, `quarterly` or `instant` -- see _pick for why a flow driver has to say
@@ -521,12 +533,15 @@ def _dur_days(p: dict) -> int | None:
         return None
 
 
+# `(_dur_days(p) or 0) and ...` called _dur_days twice, so the None check could not narrow the
+# second call. Bound once with a walrus: `d` falsy covers both None (unparseable or missing
+# dates) and 0 (a zero-length period), which is exactly what `or 0` covered before.
 def _quarterly(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 80 <= _dur_days(p) <= 100]
+    return [p for p in points if (d := _dur_days(p)) and 80 <= d <= 100]
 
 
 def _annual(points: list[dict]) -> list[dict]:
-    return [p for p in points if (_dur_days(p) or 0) and 340 <= _dur_days(p) <= 380]
+    return [p for p in points if (d := _dur_days(p)) and 340 <= d <= 380]
 
 
 def _latest_flow(points: list[dict]):
@@ -826,6 +841,9 @@ def fetch_company_facts(ticker: str) -> dict:
     payables, payables_src = _pick(facts, _AP_TAGS, instant=True)
     ppe, ppe_src = _pick(facts, _PPE_TAGS, instant=True)
     capex, capex_src = _pick(facts, _CAPEX_TAGS, instant=False)
+    cfo, cfo_src = _pick(facts, _CFO_TAGS, instant=False)
+    cfi, cfi_src = _pick(facts, _CFI_TAGS, instant=False)
+    cff, cff_src = _pick(facts, _CFF_TAGS, instant=False)
     maturities, maturity_src = {}, {}
     for rung, tags in _MATURITY_TAGS.items():
         val, src = _pick(facts, tags, instant=True)
@@ -892,6 +910,9 @@ def fetch_company_facts(ticker: str) -> dict:
         "payables": payables_src,
         "ppe": ppe_src,
         "capex": capex_src,
+        "cfo": cfo_src,
+        "cfi": cfi_src,
+        "cff": cff_src,
         "ebitda": (_derived_prov(("operatingIncome", "da"), "operating income + D&A")
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
@@ -945,6 +966,9 @@ def fetch_company_facts(ticker: str) -> dict:
         "payables": payables,
         "ppe": ppe,
         "capex": capex,
+        "cfo": cfo,
+        "cfi": cfi,
+        "cff": cff,
         "asOf": rev["end"] if rev else (eps["end"] if eps else None),
         "trend": trend,
         "sources": sources,

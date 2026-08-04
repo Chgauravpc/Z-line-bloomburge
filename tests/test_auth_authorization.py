@@ -1,0 +1,203 @@
+"""O8: does every route that reads live data actually require a session?
+
+This is the only test file in the repo that imports `server.main.app` -- everything else in
+`tests/` mounts a bare router (`app = FastAPI(); app.include_router(x.router)`), which is why a
+dependency added at `include_router()` in server/main.py reaches nothing else. Importing the
+real app is what pins production wiring rather than a router in isolation.
+
+Shaped as a table, not one test per route, so a newly added router that forgets the auth
+dependency fails loudly here -- the same device tests/test_modeling_no_fabrication.py uses for
+`test_the_audit_covers_every_model_type`.
+
+Two traps, both worth naming because they make the test lie if missed:
+  - **422 is not 401.** Every POST/PUT below gets a body that would pass Pydantic validation,
+    so a 422 can never be mistaken for "the auth dependency didn't run yet, but this would
+    have been refused anyway." A test that let a 422 through would prove nothing.
+  - **200 is not the property being pinned.** Several protected routes legitimately answer
+    with a 404 (unknown ticker), an in-band "OFFLINE"/"BUSY" string, or an empty list once a
+    session exists -- the property here is "not refused for lack of a session", not "succeeds".
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server import db
+
+
+@pytest.fixture(autouse=True)
+def _db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "authz.db")
+    db.init_db()
+
+
+@pytest.fixture
+def app():
+    # Imported here, after DB_PATH is monkeypatched, so nothing in server.main's import-time
+    # code touches the real zlcg.db.
+    from server.main import app as real_app
+    return real_app
+
+
+@pytest.fixture
+def client(app):
+    return TestClient(app)
+
+
+@pytest.fixture
+def authed_client(app):
+    c = TestClient(app)
+    c.post("/api/auth/register", json={"username": "authztest", "password": "correct-horse-1"})
+    return c
+
+
+# (method, path) -> every anonymously-reachable route the terminal serves. These are the
+# templated paths as FastAPI's own schema reports them (e.g. "/api/history/{ticker}"), which
+# is the form needed to compare against app.openapi() below. PROTECTED further down carries a
+# SECOND, concrete path (AAPL, not {ticker}) for making actual requests -- conflating the two
+# was the first version of this file's own bug: the coverage test needs the template, the
+# request tests need something a route can actually match.
+PUBLIC = [
+    ("POST", "/api/auth/register"),
+    ("POST", "/api/auth/login"),
+    ("POST", "/api/auth/logout"),
+    # A frontend crash can happen before login (e.g. on the login page itself); the sink
+    # must not require a session to reach it.
+    ("POST", "/api/errors/frontend"),
+]
+
+# (method, template_path, concrete_path, kwargs-for-requests). `template_path` is the form
+# FastAPI's schema reports ("/api/history/{ticker}"), used only by the coverage test below;
+# `concrete_path` is what an actual request is made against. kwargs supply a body/files that
+# would pass Pydantic validation, so a 401 can never be masked by a 422.
+PROTECTED = [
+    ("GET", "/api/alerts", "/api/alerts", {}),
+    ("GET", "/api/analysis/{ticker}", "/api/analysis/AAPL",
+     {"params": {"capital": 1000, "horizonMonths": 12}}),
+    ("GET", "/api/auth/me", "/api/auth/me", {}),
+    ("GET", "/api/econ", "/api/econ", {}),
+    ("GET", "/api/eia/state/{state}", "/api/eia/state/TX", {}),
+    ("GET", "/api/feed", "/api/feed", {}),
+    ("GET", "/api/ferc/{ticker}", "/api/ferc/AAPL", {}),
+    ("GET", "/api/history/{ticker}", "/api/history/AAPL", {}),
+    ("GET", "/api/keys/claim/{username}", "/api/keys/claim/someone", {}),
+    ("GET", "/api/keys/count", "/api/keys/count", {}),
+    ("GET", "/api/messages/history/{username}", "/api/messages/history/someone", {}),
+    ("GET", "/api/model/download/{token}", "/api/model/download/whatever", {}),
+    ("GET", "/api/news", "/api/news", {}),
+    ("GET", "/api/options/inputs/{ticker}", "/api/options/inputs/AAPL", {}),
+    ("GET", "/api/profile", "/api/profile", {}),
+    ("GET", "/api/puc/states", "/api/puc/states", {}),
+    ("GET", "/api/puc/{state}/search", "/api/puc/CA/search", {}),
+    ("GET", "/api/puc/{state}/{docket_id}", "/api/puc/CA/DOCKET-1", {}),
+    ("GET", "/api/sec/{ticker}", "/api/sec/AAPL", {}),
+    ("GET", "/api/stream/health", "/api/stream/health", {}),
+    ("GET", "/api/universe", "/api/universe", {}),
+    ("GET", "/api/users", "/api/users", {}),
+    ("GET", "/api/world", "/api/world", {}),
+    ("POST", "/api/analysis/{ticker}/ask", "/api/analysis/AAPL/ask",
+     {"json": {"capital": 1000, "horizonMonths": 12, "question": "why"}}),
+    ("POST", "/api/copilot", "/api/copilot", {"json": {"question": "why"}}),
+    ("POST", "/api/keys/publish", "/api/keys/publish",
+     {"json": {"identityCurve25519": "x", "identityEd25519": "y", "oneTimeKeys": []}}),
+    ("POST", "/api/messages/send", "/api/messages/send",
+     {"json": {"recipientUsername": "someone", "msgType": 0, "ciphertext": "x"}}),
+    ("POST", "/api/model/chat", "/api/model/chat", {"json": {"question": "why"}}),
+    ("POST", "/api/model/upload", "/api/model/upload",
+     {"files": {"file": ("x.csv", b"a,b\n1,2\n", "text/csv")}}),
+    ("POST", "/api/options/price", "/api/options/price",
+     {"json": {"strike": 100, "expiry": "2030-01-01", "volatility": 0.2}}),
+    ("POST", "/api/profile/suggestions", "/api/profile/suggestions", {"json": {}}),
+    ("PUT", "/api/profile", "/api/profile", {"json": {}}),
+    ("POST", "/api/admin/invites", "/api/admin/invites", {"json": {}}),
+    ("GET", "/api/admin/invites", "/api/admin/invites", {}),
+    ("GET", "/api/admin/audit", "/api/admin/audit", {}),
+    ("GET", "/api/admin/metrics", "/api/admin/metrics", {}),
+    ("PUT", "/api/admin/users/{username}/role", "/api/admin/users/someone/role",
+     {"json": {"appRole": "user"}}),
+    # currentPassword matches authed_client's real registered password (see that fixture) --
+    # a wrong one would 401 for a business reason, indistinguishable here from "no session".
+    ("POST", "/api/auth/password", "/api/auth/password",
+     {"json": {"currentPassword": "correct-horse-1", "newPassword": "correct-horse-2"}}),
+    ("POST", "/api/auth/logout-all", "/api/auth/logout-all", {}),
+    ("GET", "/api/auth/sessions", "/api/auth/sessions", {}),
+]
+
+
+@pytest.mark.parametrize("method,path", PUBLIC)
+def test_public_routes_do_not_require_a_cookie(client, method, path):
+    """logout with no cookie and register both answer without a 401 today; login is exercised
+    against real, just-registered credentials, since a made-up username legitimately 401s on
+    its own (wrong password) regardless of whether any auth GATE exists."""
+    if path == "/api/auth/login":
+        client.post("/api/auth/register", json={"username": "publictest", "password": "correct-horse-1"})
+        res = client.post(path, json={"username": "publictest", "password": "correct-horse-1"})
+    elif path == "/api/auth/register":
+        res = client.post(path, json={"username": "publictest2", "password": "correct-horse-1"})
+    else:
+        res = client.request(method, path)
+    assert res.status_code != 401
+
+
+@pytest.mark.parametrize("method,_t,path,kwargs", PROTECTED, ids=[p for _, p, _, _ in PROTECTED])
+def test_every_protected_route_401s_without_a_cookie(client, method, _t, path, kwargs):
+    res = client.request(method, path, **kwargs)
+    assert res.status_code != 422, (
+        f"{method} {path} returned 422 -- the test body does not pass validation, so this "
+        "proves nothing about whether the auth dependency ran")
+    assert res.status_code == 401
+
+
+@pytest.mark.parametrize("method,_t,path,kwargs", PROTECTED, ids=[p for _, p, _, _ in PROTECTED])
+def test_every_protected_route_answers_with_a_cookie(authed_client, method, _t, path, kwargs):
+    res = authed_client.request(method, path, **kwargs)
+    assert res.status_code != 401, f"{method} {path} refused a signed-in caller"
+
+
+def test_the_route_table_covers_every_route_the_app_serves(app):
+    """Walks the OpenAPI schema (every APIRoute the app builds, regardless of which router it
+    came from) and asserts the result is EXACTLY PUBLIC | PROTECTED. A new router that forgets
+    `dependencies=AUTHENTICATED` fails here, naming the path -- it does not slip through.
+
+    WebSocket routes (/ws/quotes, /ws/messages) never appear in an OpenAPI schema and are
+    pinned by their own dedicated tests below instead.
+    """
+    schema = app.openapi()
+    found = {
+        (method.upper(), path)
+        for path, methods in schema["paths"].items()
+        for method in methods
+        if method.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH")
+    }
+    expected = {(m, p) for m, p in PUBLIC} | {(m, t) for m, t, _, _ in PROTECTED}
+    assert found == expected
+
+
+# --- /ws/quotes (O2) -------------------------------------------------------------------
+
+def test_ws_quotes_refuses_an_anonymous_client(client):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/quotes"):
+            pass
+
+
+def test_ws_quotes_accepts_a_signed_in_client_and_sends_a_snapshot(authed_client):
+    with authed_client.websocket_connect("/ws/quotes") as ws:
+        frame = ws.receive_json()
+        assert frame["type"] == "snapshot"
+
+
+def test_ws_quotes_refuses_past_the_client_cap(authed_client, monkeypatch):
+    from server.routers import stream as stream_router
+    monkeypatch.setattr(stream_router.config, "STREAM_MAX_CLIENTS", 0)
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with authed_client.websocket_connect("/ws/quotes"):
+            pass
+
+
+# --- the docs gate (A11), belt and braces with test_security_headers.py ----------------
+
+def test_docs_are_not_reachable_anonymously(client):
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404, path

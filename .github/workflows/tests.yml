@@ -8,10 +8,26 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    # Catches a newly-published advisory against a pinned dependency even on a week with
+    # no push -- exact pins (see requirements.txt) buy reproducibility, not safety.
+    - cron: "0 6 * * 1"
+
+# Least privilege: nothing in this workflow needs more than read access to the checkout.
+permissions:
+  contents: read
+
+# Cancel a superseded PR run, but never a push to main -- that would erase the pass/fail
+# record of the commit that's about to be the deployed one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -20,9 +36,9 @@ jobs:
         python-version: ["3.10", "3.13"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -33,21 +49,239 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  # O1. The default `pytest` job above runs with no REDIS_URL set, so every _RedisKV-
+  # parametrized test in tests/test_state_backend.py and tests/test_modeling_store_backends.py
+  # skips there (by design -- local dev without Redis running still gets full coverage of the
+  # default `memory` path). This job is what actually exercises _RedisKV, against a real
+  # redis:7-alpine service container -- verified locally against a real Redis instance while
+  # writing this, not assumed correct from reading the client's docstring (that's how the
+  # sub-second-TTL rounding bug in _RedisKV.set was actually found).
+  redis-backend-tests:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Run Redis-backed tests
+        env:
+          REDIS_URL: "redis://localhost:6379/0"
+        run: |
+          pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py \
+            tests/test_pubsub.py tests/test_stream_broadcast.py tests/test_messages_pubsub.py -v
+
+  # Backend quality gate. BLOCKING as of the commit that cleared the backlog: the baseline
+  # under ruff.toml's pinned E4/E7/E9/F selection (see that file for why it is pinned) is now
+  # 0, so continue-on-error has been removed and a new violation fails the job.
+  #
+  # It was advisory while 9 pre-existing violations stood, because a gate nobody can pass is
+  # just noise. Four of those nine could not be taken at face value -- two were calls whose
+  # return value was unused but whose side effect was load bearing, and two were E741 on
+  # Pydantic wire field names the frontend reads -- so see docs/CI-HARDENING-PLAN.md before
+  # assuming the next batch is mechanical.
+  #
+  # --output-format=github emits inline PR annotations, which is what makes a failure
+  # actionable in the diff rather than only in the log.
+  #
+  # Honest scope: with no branch protection (S1, unavailable on this plan) a red check does
+  # not physically prevent a merge. This makes the signal unambiguous, not enforced.
+  lint-python:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install ruff
+        run: pip install -r requirements-ci.txt
+
+      - name: Ruff check
+        run: ruff check --output-format=github server/
+
+  # Type checking (S6). BLOCKING from the start, which is only defensible because the baseline
+  # was driven to zero before the job existed: 47 errors at the outset, now `Success: no issues
+  # found in 61 source files`. Same measure-then-gate order as ruff, bandit and gitleaks.
+  #
+  # --ignore-missing-imports because yfinance, openpyxl and lxml ship partial or no stubs. Without
+  # it the real findings drown in missing-import noise and the check gets ignored.
+  #
+  # Worth knowing what this does and does not prove. Roughly 88% of the backend's functions were
+  # already annotated; none of it had ever been checked, so those annotations were unverified
+  # claims. This makes them checked. It does not make the code safe -- the suite is offline, and
+  # a type checker cannot see a live upstream any better than a mock can.
+  #
+  # Not one error was silenced: there is no `# type: ignore` anywhere in server/. Where an
+  # invariant was real but unprovable to the checker it is stated as an assert with the
+  # implication written out, because a None reaching an f-string formats as "None" rather than
+  # raising -- see tests/test_modeling_no_none_in_formulas.py.
+  typecheck:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install mypy
+        run: pip install -r requirements-ci.txt
+
+      - name: Mypy
+        run: mypy server/ --ignore-missing-imports
+
+  # Dependency vulnerability scanning (O7, S7). pip-audit resolves and checks the pinned
+  # versions itself -- it does not need the packages actually installed, so this only
+  # installs the audit tool, not requirements-dev.txt's full tree. Blocking on push/schedule
+  # (a real advisory should stop a merge to main); non-blocking on pull_request, because an
+  # advisory against a pinned transitive can land mid-review for a reason the PR didn't
+  # cause, and Dependabot (.github/dependabot.yml) is what actually resolves it.
+  python-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install pip-audit
+        run: pip install -r requirements-ci.txt
+
+      # All three requirements files, so the CI tooling itself (ruff, pip-audit) is in
+      # scope, not just the runtime and test deps. Note this resolves each dependency
+      # freshly against PyPI rather than checking a frozen set (there's no hash lock here),
+      # so a green run is a statement about today's transitive resolution, not a guarantee
+      # that tomorrow's identical command stays green.
+      - name: Audit Python dependencies
+        run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-ci.txt
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+
+  # SAST (O7). CodeQL is the obvious tool and cannot run here: Code Security is organization-only
+  # (Team or Enterprise) and this is a private repo under a personal account, so codeql.yml is
+  # parked at workflow_dispatch. bandit needs none of that -- it is an ordinary pip package.
+  #
+  # Measured baseline on main before this job existed: 13 findings -- 1 HIGH, 6 MEDIUM, 6 LOW.
+  # The single HIGH was B324, SHA1 in news_client._make_id, which is a story dedupe key and not a
+  # security hash; it is fixed in this same change with usedforsecurity=False (the digest is
+  # unchanged, so existing story ids stay stable). HIGH is therefore 0, which is what makes the
+  # first step below safe to block on -- the same rule the ruff job followed: measure, drive to
+  # zero, then gate.
+  #
+  # The remaining 12 are MEDIUM/LOW and largely false positives of the kind bandit is known for:
+  # 6x B608 (SQL built by generating `?` placeholders, values still parameterised) and 6x
+  # B112/B110 (deliberate try/except/continue around optional upstreams). They are reported, not
+  # gated, so they can be triaged without holding up unrelated work.
+  sast:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install bandit
+        run: pip install -r requirements-ci.txt
+
+      # Blocking: baseline is 0 and a new HIGH should stop the line.
+      - name: Bandit (high severity)
+        run: bandit -r server/ -lll
+
+      # Advisory: the MEDIUM/LOW backlog, visible for triage without gating.
+      - name: Bandit (full report)
+        run: bandit -r server/
+        continue-on-error: true
+
+  # Secret scanning (O7). GitHub's native secret scanning is gated behind the same
+  # organization-only plan as CodeQL, so this runs gitleaks directly instead.
+  #
+  # Deliberately NOT the gitleaks action: its v2 action requires a licence key for organizations,
+  # which is a dependency on a billing arrangement this repo may not keep. A pinned release
+  # tarball has no such condition.
+  #
+  # Pinned by version AND sha256. Downloading a binary at CI time inside a workflow that exists
+  # to harden the supply chain would be self-defeating otherwise -- this is the same reasoning
+  # that put commit SHAs on the actions above.
+  #
+  # `--no-git` scans the WORKING TREE only, and that stays a deliberate limit rather than an
+  # oversight. History is where a committed-then-rotated key would show, and this repo has had
+  # live OpenRouter and FERC keys -- a hit there is a rotation decision for a human watching the
+  # output, not something to discover incidentally in a retained CI log on every PR. The history
+  # sweep is a one-off someone should run and act on, not a per-PR gate; this job guards the
+  # thing a PR can actually introduce, which is a secret in the tree it is adding.
+  secret-scan:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Fetch gitleaks (pinned, checksum-verified)
+        run: |
+          curl -sSLo gitleaks.tar.gz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" \
+            | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks
+
+      # Blocking. The baseline was measured on a runner first, exactly as the ruff and bandit
+      # gates were: the initial run of this job reported "no leaks found" over 2.57 MB, so the
+      # gated baseline is 0 and a new secret in the working tree stops the line.
+      #
+      # --redact so a hit names the file and rule without reprinting the secret into a log that
+      # is then retained. If a legitimate fixture ever trips a rule, add it to .gitleaksignore
+      # with a reason rather than dropping the gate.
+      - name: Gitleaks (working tree)
+        run: ./gitleaks detect --no-git --redact --verbose --source .
+
   # The frontend is no longer decorative to the backend: server/spa.py serves
   # zentinel-ai/dist/client, so `uvicorn server.main:app` alone is the deploy path and a
   # frontend that does not build is a deployment that does not work. pytest cannot see any
   # of that -- tests/test_spa.py proves FastAPI serves whatever is in dist/client, not that
   # anything got built. This job is what proves it did.
   frontend:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: zentinel-ai
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           # Node, not bun: bun's net.Socket shim has no destroySoon(), which the dev proxy
           # calls -- see run-dev.sh. Only the dev server is affected, but there is no reason
@@ -76,3 +310,106 @@ jobs:
       # only, with `/` reporting "frontend not built" in production.
       - name: Verify the build output
         run: test -f dist/client/_shell.html && test -d dist/client/assets
+
+      # Advisory only (O7, S7): `npm ci --no-audit` above disabled the install-time check
+      # because npm audit fails on transitive advisories with no available fix -- confirmed
+      # live, brace-expansion via eslint's own dependency chain, fixable only by an eslint
+      # major bump. continue-on-error keeps that from blocking every unrelated PR; Dependabot
+      # is the mechanism that actually clears it once an eslint major is taken deliberately.
+      - name: Audit npm dependencies
+        run: npm audit --audit-level=high
+        continue-on-error: true
+
+  # O4/B6. "A frontend that does not build is a deployment that does not work" (§2 above)
+  # applies just as much to the container image: `server/spa.py` and `main.py`'s unguarded
+  # static/vendor/ mount both raise at import if their directory is missing from whatever
+  # actually gets shipped, and `docker build .` is the one check that proves the Dockerfile
+  # still produces a working image rather than trusting it stayed in sync with the app by hand.
+  # Path-filtered so an unrelated PR doesn't pay a multi-minute image build for nothing.
+  docker-build:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check whether anything image-relevant changed
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            base="${{ github.event.before }}"
+          else
+            base="${{ github.event.pull_request.base.sha }}"
+          fi
+          if git diff --name-only "$base" HEAD -- Dockerfile .dockerignore requirements.txt \
+              zentinel-ai/package.json zentinel-ai/package-lock.json | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the image
+        if: steps.filter.outputs.changed == 'true'
+        run: docker build --build-arg GIT_SHA="${{ github.sha }}" -t zlcg-terminal:ci .
+
+      # Proves the two things CLAUDE.md's own conventions would otherwise only find in
+      # production: the unguarded static/vendor/ mount and the SPA shell both have to exist
+      # in the built image, or the container starts broken in a way `docker build` alone
+      # (which only proves the LAYERS built, not that the app boots) would miss.
+      - name: Smoke-test the built image actually starts and serves /api/healthz
+        if: steps.filter.outputs.changed == 'true'
+        run: |
+          docker run -d --name zlcg-smoke -p 18000:8000 \
+            -e ZLCG_SEC_ENABLED=false -e ZLCG_FERC_ENABLED=false -e ZLCG_EIA_ENABLED=false \
+            -e ZLCG_PUC_ENABLED=false -e ZLCG_EMBEDDINGS_ENABLED=false \
+            zlcg-terminal:ci
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18000/api/healthz && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:18000/api/healthz
+          docker logs zlcg-smoke
+
+      - name: Clean up
+        if: always()
+        run: docker rm -f zlcg-smoke 2>/dev/null || true
+
+  # Coverage measurement (S6). MEASUREMENT, not a gate -- there is deliberately no --cov-fail-under.
+  #
+  # Measured baseline on main before this job existed: 74% of 7,810 statements, 2,043 uncovered.
+  # A threshold is a separate decision and a worse one to take blind: set it at today's number and
+  # it ratchets on noise, set it lower and it certifies nothing. The number needs to be visible for
+  # a while before anyone can say what it should be, which is what this job is for.
+  #
+  # Its own job rather than a flag on the pytest matrix, for two reasons. Coverage costs about 50%
+  # wall clock here (42s -> 62s locally) and there is no reason to pay that twice across the matrix
+  # or to slow the gate that actually blocks. And a coverage plugin failing should never be able to
+  # turn the real test signal red.
+  #
+  # 3.13 only: coverage of the same code on two interpreters measures the same lines twice.
+  coverage:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Measure coverage
+        run: pytest -q --cov=server --cov-report=term-missing:skip-covered
+
+      # Reuses the .coverage written by the step above -- no second test run. Puts the table on
+      # the run summary page so the trend is readable without opening logs.
+      - name: Coverage total to the job summary
+        if: always()
+        run: |
+          echo "### Coverage" >> "$GITHUB_STEP_SUMMARY"
+          coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" \
+            || echo "(no coverage data -- the run above did not complete)" >> "$GITHUB_STEP_SUMMARY"

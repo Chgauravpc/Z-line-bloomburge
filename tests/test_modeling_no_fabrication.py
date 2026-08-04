@@ -36,6 +36,9 @@ _COUNTER_SEED = {
     ("three_statement", "Period of the asset's life", 1.0),
     ("three_statement", "Depreciation method (1=straight line 2=declining balance)", 1.0),
     ("three_statement", "Depreciation method (1=straight line 2=declining balance)", 2.0),
+    # The bond's coupon-period counter -- distinct label from the DCF's so the exemption
+    # stays as narrow as the DCF's own.
+    ("bond_pricing", "Period", 1.0),
 }
 
 

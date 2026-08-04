@@ -93,4 +93,26 @@ SPECS = {
         {"label":"Revenue","actual":1050,"budget":1000},
         {"label":"Payroll","actual":520,"budget":500,"is_cost":True},
         {"label":"Marketing","actual":80,"budget":100,"is_cost":True}]),
+ # Loan terms included (not just cap_rate) so the audit actually BUILDS the debt-service
+ # block -- same reasoning as three_statement's capex driver above.
+ "real_estate": dict(periods=P, sections={
+        "gross_potential_rent":[{"label":"Rent","values":[1200]}],
+        "vacancy_credit_loss":[{"label":"Vacancy","values":[60]}],
+        "other_income":[{"label":"Parking","values":[30]}],
+        "operating_expenses":[{"label":"Opex","values":[450]}]},
+        assumptions={"cap_rate":0.06,"loan_amount":8000,"interest_rate":0.055,
+                     "amortization_years":25}),
+ # hedge_ratio > 0 on one exposure so the audit actually exercises the hedged-value formula,
+ # not just the unhedged fallback.
+ "fx_hedge": dict(assumptions={"spot_rate":1.08},
+        exposures=[{"label":"EUR receivable","currency":"EUR","direction":"receivable",
+                    "notional":5000000,"hedge_ratio":0.75,"forward_rate":1.075}]),
+ # credit_spread/recovery_rate included so the audit exercises the credit-risk block too.
+ "bond_pricing": dict(assumptions={"face_value":1000,"coupon_rate":0.05,"coupons_per_year":2,
+        "years_to_maturity":3,"discount_rate":0.06,"credit_spread":0.02,"recovery_rate":0.4}),
+ # portfolio_volatility included so the audit exercises the diversified-risk block too.
+ "portfolio_var": dict(
+        assumptions={"confidence_level":0.95,"time_horizon_days":10,"portfolio_volatility":0.18},
+        positions=[{"label":"AAPL","value":5000000,"volatility":0.28},
+                   {"label":"TLT","value":3000000,"volatility":0.12}]),
 }

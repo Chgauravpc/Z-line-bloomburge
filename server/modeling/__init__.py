@@ -25,6 +25,11 @@ def build(spec: dict) -> tuple[bytes, dict]:
     if problems:
         raise SpecIncomplete(problems)
 
+    # validate() returns model=None only alongside a problem -- an unknown model_type is
+    # reported, not returned silently -- so an empty problem list means there is a model. The
+    # contract is not expressible in the return type, so it is stated here.
+    assert model is not None
+
     wb = templates.BUILDERS[model.key](model, spec)
     buf = io.BytesIO()
     wb.save(buf)
@@ -140,6 +145,14 @@ def omitted_blocks(model, spec: dict) -> list[dict]:
                  "two can disagree with nothing on the page to say so")):
             if role not in tagged:
                 miss(f"capex schedule link to role='{role}'", f"role='{role}' on {where}", cost)
+
+    if model.key == "real_estate":
+        loan_keys = ("loan_amount", "interest_rate", "amortization_years")
+        if not any(_num(assumptions.get(k)) for k in loan_keys):
+            miss("debt service coverage and cash-on-cash",
+                 "assumptions.loan_amount, interest_rate and amortization_years",
+                 "the sheet shows NOI and the cap-rate valuation only -- no way to tell whether "
+                 "the property services its debt or what the levered return looks like")
 
     if model.key in ("income_statement", "three_statement"):
         rows = (spec.get("sections") or {}).get("operating_expenses") or []

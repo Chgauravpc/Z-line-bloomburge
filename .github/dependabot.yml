@@ -1,0 +1,81 @@
+version: 2
+
+# github-actions ONLY, deliberately. `pip` and `npm` were configured here first and are now
+# removed -- that is a decision, not an oversight, and the reasoning is below so nobody
+# re-adds them expecting a free win.
+#
+# What the first week actually produced (PRs #69-#74, all opened within 8 minutes of the
+# config landing on main): six PRs, three of them permanently red. Every npm PR failed at
+# `npm ci` in under 10 seconds, and none of those failures was fixable by configuration.
+updates:
+  # KEPT. This is the one ecosystem whose pins rot invisibly: a SHA pin carries no version
+  # range for anything to resolve past, so `actions/checkout@11d5960a` stays on v4.4.0
+  # forever and silently, even as GitHub deprecates the Node 20 runtime that version targets
+  # -- the frontend job already logs that warning on every run. Nothing but this moves it.
+  #
+  # It is also the quietest ecosystem here (a handful of PRs a year) and the only one
+  # Dependabot updates reliably, because there is no lockfile for it to regenerate.
+  #
+  # Grouped with patterns ["*"] so github/codeql-action/init and /analyze move in ONE PR.
+  # They arrived as two (#69 and #70) under the previous config, and CodeQL requires both
+  # steps at the same version: merging one without the other yields a workflow that fails at
+  # runtime rather than a visible conflict. A group is the only thing that prevents that.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # ADDED (O4/B6). Same reasoning as github-actions above, not pip/npm below: `Dockerfile`
+  # pins both base images by DIGEST (docs/RUNBOOK.md §9), which is the same "a pin carries no
+  # version range for anything to resolve past" problem -- nothing bumps `node:22-slim@sha256:...`
+  # or `python:3.13-slim@sha256:...` on its own. There is no lockfile here for Dependabot to
+  # regenerate incorrectly (the failure mode that got npm dropped below), so this ecosystem
+  # doesn't carry that risk.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 2
+
+# DROPPED: pip.
+#
+# The property weekly version PRs were bought for -- "stop a merge when a dependency has a
+# known advisory" -- is already held by the `python-audit` job in tests.yml, which runs
+# pip-audit across all three requirements files and is BLOCKING on push-to-main and on the
+# weekly cron. That job is the safety net; the version PRs were churn layered on top of it.
+#
+# requirements.txt already states the intended policy in its own header: "Bump deliberately,
+# one PR at a time, not by floating the version back open." A weekly bot PR is the opposite
+# of deliberate. The one it opened (#71 -- fastapi, uvicorn, yfinance) was green on both
+# matrix legs, so this is not being dropped because it broke anything; it is being dropped
+# because a green PR nobody asked for still costs a review.
+#
+# Cost of dropping, stated plainly: an advisory now surfaces as a red python-audit run
+# instead of as a ready-made PR, and someone bumps the pin by hand. Slower to fix, not
+# missed.
+
+# DROPPED: npm.
+#
+# Dependabot cannot update this lockfile correctly, and no amount of grouping or rescheduling
+# changes that. It patches package-lock.json surgically rather than running a full install,
+# so it omits transitives the new tree requires -- every npm PR it opened died at `npm ci`
+# with "Missing: lru-cache@11.5.2 from lock file" (#72 bumps
+# @lovable.dev/vite-tanstack-config 2.7.7 -> 2.8.1, whose nitro chain needs it). Fixing each
+# one means running `npm install` on the branch by hand, which is more work than doing the
+# bump yourself.
+#
+# It also mis-sorted risk: #72 was labelled minor/patch and grouped as "safe" while carrying
+# eslint-plugin-react-refresh 0.4.20 -> 0.5.3, which is breaking under the declared ^0.4.20
+# range, because for 0.x releases the breaking bump lives in the minor position.
+#
+# Cost of dropping: `npm audit --audit-level=high` in the frontend job still surfaces npm
+# advisories (advisory-only by design -- see that step's comment). The one high-severity
+# finding it reports today, brace-expansion via eslint's own dependency chain, needs eslint
+# 10, which needs eslint-plugin-react-hooks >= 7.1.0 bumped in the SAME commit -- 7.1.0 is
+# the first release whose peer range accepts eslint ^10, and 5.2.0/6.0.0/7.0.0 all stop at
+# 9. Dependabot opened eslint alone (#74) and could not resolve the peer tree. That is a
+# one-off hand-made PR whenever it is wanted, not recurring bot work.

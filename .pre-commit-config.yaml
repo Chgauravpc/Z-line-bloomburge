@@ -1,0 +1,22 @@
+# Optional local hook mirroring the lint-python CI job, so a ruff violation is caught before the
+# push rather than after it. Not installed automatically and nothing in CI depends on it:
+#
+#   pip install pre-commit && pre-commit install
+#
+# The rev is pinned to the SAME ruff version as requirements-ci.txt (0.16.0). That matters more
+# than it looks: ruff.toml deliberately pins its [lint] select because ruff's default rule set is
+# 414 rules across 38 prefixes and moves between releases. A hook on a different ruff than CI would
+# disagree with the gate in one direction or the other, which is worse than having no hook -- it
+# teaches people the check is unreliable. Bump the two together or not at all.
+#
+# ruff-format is deliberately absent. `line-length = 120` in ruff.toml currently bounds only the
+# formatter, CI does not run it, and 28 lines in server/ exceed it -- so adding a formatting hook
+# here would reformat files on the next commit that touches them, producing large diffs nobody
+# asked for. That is a decision to take deliberately, not a side effect of installing a hook.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.0
+    hooks:
+      - id: ruff
+        args: [--output-format=concise]
+        files: ^server/

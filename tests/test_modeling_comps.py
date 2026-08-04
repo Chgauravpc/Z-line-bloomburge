@@ -301,7 +301,7 @@ def test_build_comps_assembles_from_tickers_alone_and_sets_a_download(seeded):
     assert out["status"].startswith("comps workbook built")
     assert out["peers"] == ["MSFT", "NVDA", "JPM"]
     assert out["driversMissingShownAsNM"]["JPM"] == ["operatingIncome", "da"]
-    entry = store.workbooks.get(session.download["token"])
+    entry = store.workbooks.get(session.download["token"], owner=session.owner_id)
     assert entry["data"][:2] == b"PK"
 
 

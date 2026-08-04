@@ -1,0 +1,155 @@
+"""The admin-only surface: invites, the audit trail, and role management.
+
+Every route here sits behind `require_admin` (403 for a signed-in non-admin, 401 for
+nobody) -- see server/auth.py. It is ALSO registered with the router-level AUTHENTICATED
+dependency in server/main.py, the same as every other router, so the enforcement matrix in
+tests/test_auth_authorization.py has no exceptions to remember; require_admin is what
+actually restricts it to admins.
+"""
+
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
+
+from server import audit, config, llm_budget, metrics, stream_client
+from server.auth import require_admin
+from server.cache import cache
+from server.db import get_db
+from server.routers import messages as messages_router
+from server.routers import stream as stream_router
+
+router = APIRouter()
+
+# O3/OBS4. The ticker-keyed sweep caches worth reporting coverage for -- the fixed key set
+# main.py's own BACKGROUND_TASKS/SEC_TASKS sweep into, not user input.
+_TICKER_CACHE_KEYS = ("quotes", "fundamentals", "earnings", "sec:facts", "sec:filings")
+_OTHER_CACHE_KEYS = ("news:ticker", "news:wire", "world", "ferc:coverage")
+
+
+class MintInviteRequest(BaseModel):
+    uses: int = 1
+    days: int | None = None
+    note: str | None = None
+
+
+@router.post("/api/admin/invites")
+def mint_invite(body: MintInviteRequest, user=Depends(require_admin)):
+    code = secrets.token_urlsafe(12)
+    now = datetime.now(timezone.utc)
+    expires = (now + timedelta(days=body.days)).isoformat() if body.days else None
+    with get_db() as db:
+        db.execute(
+            """INSERT INTO invite_codes (code, created_at, created_by, expires_at, max_uses, note)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (code, now.isoformat(), user["id"], expires, body.uses, body.note),
+        )
+    audit.record("invite_minted", user_id=user["id"], username=user["username"],
+                 detail=f"uses={body.uses} days={body.days}")
+    # Returned exactly once -- this response is the only place the code is ever readable again.
+    return {"code": code, "uses": body.uses, "expiresAt": expires, "note": body.note}
+
+
+@router.get("/api/admin/invites")
+def list_invites(user=Depends(require_admin)):
+    with get_db() as db:
+        rows = db.execute(
+            """SELECT code, created_at, expires_at, max_uses, used_count, note
+               FROM invite_codes ORDER BY created_at DESC"""
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/api/admin/audit")
+def read_audit(limit: int = 100, event: str | None = None, user=Depends(require_admin)):
+    return audit.recent(limit=limit, event=event)
+
+
+def _cache_summary(key: str, *, with_coverage: bool) -> dict:
+    value = cache.get(key)
+    age = cache.age_seconds(key)
+    out = {
+        "present": cache.has(key),
+        "ageSec": round(age, 1) if age is not None else None,
+        "sweepDurationSec": metrics.SWEEP_DURATIONS_SEC.get(key),
+    }
+    if with_coverage:
+        count = len(value) if isinstance(value, dict) else 0
+        out["tickersCovered"] = count
+        out["tickersTotal"] = len(config.TICKERS)
+    return out
+
+
+@router.get("/api/admin/metrics")
+def read_metrics(username: str | None = None, user=Depends(require_admin)):
+    """O3/OBS4. Operational data -- sweep coverage, request/LLM-budget counts, WebSocket
+    registry sizes -- gated behind require_admin like the rest of this router, not something
+    to hand an anonymous or even a signed-in non-admin caller."""
+    cache_report = {k: _cache_summary(k, with_coverage=True) for k in _TICKER_CACHE_KEYS}
+    cache_report.update({k: _cache_summary(k, with_coverage=False) for k in _OTHER_CACHE_KEYS})
+
+    llm_report: dict[str, object] = {
+        "accountUsed": llm_budget.used(),
+        "accountLimit": config.LLM_DAILY_REQUEST_BUDGET,
+        "accountRemaining": llm_budget.remaining(),
+        "perUserLimit": config.LLM_DAILY_REQUEST_BUDGET_PER_USER,
+    }
+    if username:
+        with get_db() as db:
+            row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if row is not None:
+            subject = f"user:{row['id']}"
+            llm_report["queriedUser"] = {
+                "username": username,
+                "used": llm_budget.used(subject),
+                "remaining": llm_budget.remaining(subject),
+            }
+
+    return {
+        "release": {"gitSha": config.GIT_SHA, "env": config.ZLCG_ENV},
+        "stream": {
+            **stream_client.stats(),
+            "clients": len(stream_router.CLIENTS),
+            "maxClients": config.STREAM_MAX_CLIENTS,
+        },
+        "messages": {"connections": len(messages_router.CONNECTIONS)},
+        "cache": cache_report,
+        "llmBudget": llm_report,
+        "loginAttempts": {
+            "perIpLimit": config.RL_LOGIN_PER_IP[0],
+            "perIpWindowSec": config.RL_LOGIN_PER_IP[1],
+        },
+    }
+
+
+class RoleBody(BaseModel):
+    appRole: str
+
+
+@router.put("/api/admin/users/{username}/role")
+def set_role(username: str, body: RoleBody, user=Depends(require_admin)):
+    if body.appRole not in ("user", "admin"):
+        raise HTTPException(400, "appRole must be 'user' or 'admin'")
+
+    with get_db() as db:
+        target = db.execute(
+            "SELECT id, app_role FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if target is None:
+            raise HTTPException(404, "no such user")
+
+        if target["app_role"] == "admin" and body.appRole == "user":
+            remaining = db.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE app_role = 'admin' AND id != ?",
+                (target["id"],),
+            ).fetchone()["n"]
+            if remaining == 0:
+                raise HTTPException(
+                    400, "cannot remove the last admin -- promote someone else first")
+
+        db.execute("UPDATE users SET app_role = ? WHERE id = ?", (body.appRole, target["id"]))
+
+    audit.record("role_changed", user_id=user["id"], username=user["username"],
+                 detail=f"{username} -> {body.appRole}")
+    return {"username": username, "appRole": body.appRole}

@@ -1,3 +1,39 @@
+import os
+from pathlib import Path
+
+# The only environment reads in this file. Everything else here is a constant, and that is
+# deliberate: a value that can differ between two deployments is a value that can differ
+# between a bug report and a reproduction. These are the exceptions -- deployment-shaped
+# settings (which model, what quota, is there TLS) that must change without a code change.
+#
+# Read at IMPORT, not at call time, unlike the API keys in llm.py and ferc_client.py. That
+# is a real difference and RUNBOOK section 1 must say so: nothing loads .env for you, so an
+# env var set after uvicorn started has no effect until a restart.
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _env_str(name: str, default: str) -> str:
+    raw = os.environ.get(name)
+    return raw.strip() if raw and raw.strip() else default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        # Loud, not silent. A typo'd quota that quietly reverts to the default is how a
+        # deployment ends up with a limit nobody chose.
+        raise RuntimeError(f"{name}={raw!r} is not an integer")
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name, "").strip().lower()
+    return raw in _TRUE if raw else default
+
+
 # (rank, symbol, name, GICS sector)
 UNIVERSE = [
     (1, 'AAPL', 'Apple Inc', 'Information Technology'),
@@ -1513,6 +1549,42 @@ UNIVERSE = [
     (1511, 'YOU', 'Clear Secure, Inc.', 'Information Technology'),
     (1512, 'ZD', 'Ziff Davis', 'Communication Services'),
     (1513, 'ZWS', 'Zurn Elkay Water Solutions Corp.', 'Industrials'),
+    (1514, 'BIRK', 'Birkenstock Holding plc', 'Consumer Discretionary'),
+    (1515, 'KVYO', 'Klaviyo Inc', 'Information Technology'),
+    (1516, 'RDDT', 'Reddit Inc', 'Communication Services'),
+    (1517, 'ALAB', 'Astera Labs Inc', 'Information Technology'),
+    (1518, 'RBRK', 'Rubrik Inc', 'Information Technology'),
+    (1519, 'LOAR', 'Loar Holdings Inc', 'Industrials'),
+    (1520, 'SFD', 'Smithfield Foods Inc', 'Consumer Staples'),
+    (1521, 'VG', 'Venture Global Inc', 'Energy'),
+    (1522, 'IOT', 'Samsara Inc', 'Information Technology'),
+    (1523, 'SPT', 'Sprout Social Inc', 'Information Technology'),
+    (1524, 'AS', 'Amer Sports Inc', 'Consumer Discretionary'),
+    (1525, 'MSTR', 'Strategy Inc', 'Information Technology'),
+    (1526, 'CRWV', 'CoreWeave Inc', 'Information Technology'),
+    (1527, 'SOFI', 'SoFi Technologies Inc', 'Financials'),
+    (1528, 'AFRM', 'Affirm Holdings Inc', 'Financials'),
+    (1529, 'UPST', 'Upstart Holdings Inc', 'Financials'),
+    (1530, 'GTLB', 'GitLab Inc', 'Information Technology'),
+    (1531, 'S', 'SentinelOne Inc', 'Information Technology'),
+    (1532, 'MDB', 'MongoDB Inc', 'Information Technology'),
+    (1533, 'TEAM', 'Atlassian Corp', 'Information Technology'),
+    (1534, 'ESTC', 'Elastic N.V.', 'Information Technology'),
+    (1535, 'FROG', 'JFrog Ltd', 'Information Technology'),
+    (1536, 'PCOR', 'Procore Technologies Inc', 'Information Technology'),
+    (1537, 'FRSH', 'Freshworks Inc', 'Information Technology'),
+    (1538, 'ASAN', 'Asana Inc', 'Information Technology'),
+    (1539, 'MNDY', 'monday.com Ltd', 'Information Technology'),
+    (1540, 'WIX', 'Wix.com Ltd', 'Information Technology'),
+    (1541, 'U', 'Unity Software Inc', 'Information Technology'),
+    (1542, 'DKNG', 'DraftKings Inc', 'Consumer Discretionary'),
+    (1543, 'W', 'Wayfair Inc', 'Consumer Discretionary'),
+    (1544, 'SFIX', 'Stitch Fix Inc', 'Consumer Discretionary'),
+    (1545, 'FIGS', 'FIGS Inc', 'Consumer Discretionary'),
+    (1546, 'WOOF', 'Petco Health and Wellness Company Inc', 'Consumer Discretionary'),
+    (1547, 'LEVI', 'Levi Strauss & Co', 'Consumer Discretionary'),
+    (1548, 'PLAY', "Dave & Buster's Entertainment Inc", 'Consumer Discretionary'),
+    (1549, 'YUMC', 'Yum China Holdings Inc', 'Consumer Discretionary'),
 ]
 
 TICKERS = [row[1] for row in UNIVERSE]
@@ -1545,6 +1617,10 @@ WORLD_FX = [
     ('USD/TRY', 'USDTRY=X'), ('USD/SEK', 'USDSEK=X'), ('USD/NOK', 'USDNOK=X'),
     ('USD/DKK', 'USDDKK=X'), ('USD/PLN', 'USDPLN=X'), ('USD/KRW', 'USDKRW=X'),
     ('USD/THB', 'USDTHB=X'), ('USD/TWD', 'USDTWD=X'), ('USD/CNY', 'USDCNY=X'),
+    ('AUD/CAD', 'AUDCAD=X'), ('AUD/NZD', 'AUDNZD=X'), ('CAD/CHF', 'CADCHF=X'),
+    ('EUR/NZD', 'EURNZD=X'), ('GBP/NZD', 'GBPNZD=X'), ('EUR/DKK', 'EURDKK=X'),
+    ('EUR/SEK', 'EURSEK=X'), ('EUR/NOK', 'EURNOK=X'), ('USD/CZK', 'USDCZK=X'),
+    ('USD/HUF', 'USDHUF=X'),
     ('Dollar Index', 'DX-Y.NYB'),
 ]
 WORLD_COMMODITIES = [
@@ -1555,6 +1631,7 @@ WORLD_COMMODITIES = [
     ('Soybean Meal', 'ZM=F'), ('Oats', 'ZO=F'), ('Rough Rice', 'ZR=F'), ('Coffee', 'KC=F'),
     ('Cocoa', 'CC=F'), ('Sugar', 'SB=F'), ('Cotton', 'CT=F'), ('Orange Juice', 'OJ=F'),
     ('Live Cattle', 'LE=F'), ('Feeder Cattle', 'GF=F'), ('Lean Hogs', 'HE=F'),
+    ('Lumber', 'LBR=F'), ('Aluminum', 'ALI=F'), ('Class III Milk', 'DC=F'),
 ]
 WORLD_CRYPTO = [
     ('BTC-USD', 'BTC-USD'), ('ETH-USD', 'ETH-USD'), ('SOL-USD', 'SOL-USD'),
@@ -1641,25 +1718,28 @@ ECON_REFRESH_SEC = 60 * 60
 
 HISTORY_CACHE_TTL_SEC = 60
 
-STREAM_ENABLED = True
+STREAM_ENABLED = _env_bool("ZLCG_STREAM_ENABLED", True)
 STREAM_SHARD_SIZE = 90
 STREAM_RECONNECT_MAX_SEC = 60
 
 STREAM_PUSH_MS = 250
 
-SEC_ENABLED = True
-SEC_USER_AGENT = "ZLCG Terminal zlinecapital@gmail.com"
+SEC_ENABLED = _env_bool("ZLCG_SEC_ENABLED", True)
+# SEC mandates a real, monitored contact in this header and 403s a request without one
+# (sec_client.py) -- env-driven (O4/B1) so a fork or a different deployment can point 403s
+# at whoever actually operates it, rather than editing source to change a contact address.
+SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "ZLCG Terminal zlinecapital@gmail.com")
 SEC_REFRESH_SEC = 24 * 60 * 60
 SEC_INSIDER_MAX = 15
 
-FERC_ENABLED = True
+FERC_ENABLED = _env_bool("ZLCG_FERC_ENABLED", True)
 FERC_API_BASE = "https://api.data.ferc.gov/v1"
 FERC_REFRESH_SEC = 24 * 60 * 60
 FERC_MAX_DATASET_ROWS = 500_000
 FERC_TIMEOUT_SEC = (10, 120)
 FERC_RATE_LIMIT_PER_HOUR = 1000
 
-EIA_ENABLED = True
+EIA_ENABLED = _env_bool("ZLCG_EIA_ENABLED", True)
 EIA_API_BASE = "https://api.eia.gov/v2"
 EIA_REFRESH_SEC = 24 * 60 * 60
 EIA_TIMEOUT_SEC = 20
@@ -1683,12 +1763,12 @@ EIA_ROUTES = [
     },
 ]
 
-PUC_ENABLED = True
+PUC_ENABLED = _env_bool("ZLCG_PUC_ENABLED", True)
 PUC_REFRESH_SEC = 24 * 60 * 60
 PUC_SYNC_LIMIT = 200
 PUC_STATE_SOCRATA_CONFIGS: dict[str, dict] = {}
 
-LLM_ENABLED = True
+LLM_ENABLED = _env_bool("ZLCG_LLM_ENABLED", True)
 # gpt-oss-20b leads because it actually emits tool calls. Nemotron does so for a single
 # trivial tool, but with this codebase's real tool sets it writes an imitation of a call --
 # {"tool": "get_financial_data", ...} as message TEXT, naming a tool that does not exist --
@@ -1696,17 +1776,23 @@ LLM_ENABLED = True
 # gpt-oss-20b called build_comps once and returned a workbook; nemotron produced no tool call
 # and no file. It stays as the fallback rather than being dropped, since a wrong-shaped answer
 # still beats no answer when the first model is unavailable.
-LLM_MODEL = "openai/gpt-oss-20b:free"
-LLM_MODEL_FALLBACK = "nvidia/nemotron-3-super-120b-a12b:free"
-LLM_MAX_TOKENS = 4000
+LLM_MODEL = _env_str("ZLCG_LLM_MODEL", "openai/gpt-oss-20b:free")
+LLM_MODEL_FALLBACK = _env_str("ZLCG_LLM_MODEL_FALLBACK", "nvidia/nemotron-3-super-120b-a12b:free")
+LLM_MAX_TOKENS = _env_int("ZLCG_LLM_MAX_TOKENS", 4000)
 LLM_TIMEOUT_SEC = (10, 60)
 LLM_MAX_TOOL_ROUNDS = 6
 LLM_APP_URL = "https://github.com/zlinecapital/zlcg"
 LLM_APP_TITLE = "ZLCG Terminal"
 COPILOT_HISTORY_MAX_MSGS = 20
 
-LLM_DAILY_REQUEST_BUDGET = 50
+LLM_DAILY_REQUEST_BUDGET = _env_int("ZLCG_LLM_DAILY_REQUEST_BUDGET", 50)
 LLM_DAILY_SOFT_STOP_HEADROOM = LLM_MAX_TOOL_ROUNDS
+# Per-user ceiling, enforced alongside the account-wide one. On the free tier the account
+# gets 50/day, so a single caller must not be able to spend all of it: 12 is two full
+# LLM_MAX_TOOL_ROUNDS tool loops, enough for real work, and leaves room for at least three
+# other people to do the same. Raise it with the env var when the key goes paid -- see
+# RUNBOOK section 9.
+LLM_DAILY_REQUEST_BUDGET_PER_USER = _env_int("ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER", 12)
 
 NEWS_TOOL_MAX = 15
 MOVERS_TOOL_MAX = 10
@@ -1728,7 +1814,7 @@ FERC_SQL_TIMEOUT_SEC = 3.0
 DOCS_TOOL_MAX_SECTIONS = 3
 DOCS_TOOL_MAX_CHARS = 1200
 
-EMBEDDINGS_ENABLED = True
+EMBEDDINGS_ENABLED = _env_bool("ZLCG_EMBEDDINGS_ENABLED", True)
 EMBEDDINGS_API_URL = "https://api.voyageai.com/v1/embeddings"
 EMBEDDINGS_MODEL = "voyage-3.5-lite"
 EMBEDDINGS_INPUT_TYPE = True
@@ -1746,7 +1832,7 @@ SEC_RAG_FORMS = ("10-K", "10-Q")
 # Report generation is one metered LLM request (see llm.run_tools with no tools), cached
 # per (ticker, capital, horizon) so switching tabs never re-spends it. Gated the same way
 # SEC/MODELING are -- a Python constant, not an env var, checked at router-registration time.
-ANALYSIS_ENABLED = True
+ANALYSIS_ENABLED = _env_bool("ZLCG_ANALYSIS_ENABLED", True)
 ANALYSIS_HISTORY_PERIOD = "1Y"  # key into PERIOD_MAP; the lookback for vol/VaR/drawdown/scenarios
 ANALYSIS_RISK_FREE_RATE_ANNUAL = 0.04  # Sharpe ratio; not read live off the yield curve yet
 ANALYSIS_CACHE_TTL_SEC = 15 * 60
@@ -1772,7 +1858,7 @@ ANALYSIS_VALUATION_MIN_PEERS = 3
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.
-MODELING_ENABLED = True
+MODELING_ENABLED = _env_bool("ZLCG_MODELING_ENABLED", True)
 MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
 MODELING_UPLOAD_MAX_ROWS = 400
@@ -1797,13 +1883,75 @@ MODELING_HISTORY_MAX_MSGS = COPILOT_HISTORY_MAX_MSGS
 
 # Built React client (server/spa.py). Produced by `npm run build` in zentinel-ai/;
 # absent in a dev checkout, where Vite serves the frontend and proxies the API here instead.
-SPA_CLIENT_DIR = "zentinel-ai/dist/client"
+# Env-driven (O4/B1) only so an unusual deploy layout can relocate it; the default matches
+# what `npm run build` actually produces and should not need changing in the common case.
+SPA_CLIENT_DIR = _env_str("ZLCG_SPA_CLIENT_DIR", "zentinel-ai/dist/client")
 SPA_SHELL_NAME = "_shell.html"
 
 # Marks the session cookie Secure, so the browser withholds it from plain HTTP. Off by
 # default because dev runs on http://127.0.0.1 and a Secure cookie there would silently
 # never come back. **Set it True for any deployment behind TLS** -- see RUNBOOK §9.
-SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_SECURE = _env_bool("ZLCG_SESSION_COOKIE_SECURE", False)
+
+# --- Sessions (A9) ---------------------------------------------------------------------
+# SESSION_TTL_DAYS stays in auth.py where it already lives (30).
+SESSION_IDLE_TIMEOUT_DAYS = _env_int("ZLCG_SESSION_IDLE_TIMEOUT_DAYS", 7)
+# A write per request would be a write per grid poll. 300s means a live session is touched
+# at most twelve times an hour, which is far below the idle timeout's resolution.
+SESSION_TOUCH_INTERVAL_SEC = 300
+
+# --- Registration (A5) -----------------------------------------------------------------
+# 'invite' | 'closed' | 'open'. Defaults to invite: an open endpoint on a pre-launch
+# product is an account-creation surface with no owner.
+REGISTRATION_MODE = _env_str("ZLCG_REGISTRATION_MODE", "invite")
+
+# --- Authorization ---------------------------------------------------------------------
+# Deliberately absent: there is no env var that disables authentication. A kill switch for
+# auth is a switch that will be found flipped.
+
+# --- Rate limits (A6). Each is (limit, window_seconds). -------------------------------
+RL_LOGIN_PER_IP = (_env_int("ZLCG_RL_LOGIN_PER_IP", 10), 15 * 60)
+RL_LOGIN_FAILS_PER_USERNAME = (_env_int("ZLCG_RL_LOGIN_FAILS_PER_USERNAME", 5), 15 * 60)
+RL_LOGIN_LOCKOUT_SEC = _env_int("ZLCG_RL_LOGIN_LOCKOUT_SEC", 15 * 60)
+RL_REGISTER_PER_IP = (_env_int("ZLCG_RL_REGISTER_PER_IP", 5), 60 * 60)
+RL_KEYS_PUBLISH_PER_USER = (12, 60 * 60)
+RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
+RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
+# Trusting X-Forwarded-For unconditionally makes every per-IP limit above bypassable with
+# one header. Off by default; turn it on only when a reverse proxy you control sets it.
+TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
+
+# --- One-time keys (D8) ----------------------------------------------------------------
+KEYS_MAX_PER_PUBLISH = 100
+KEYS_MAX_UNCLAIMED_PER_USER = 200
+
+# --- User directory (D5) ---------------------------------------------------------------
+USER_DIRECTORY_MIN_QUERY = 2
+USER_DIRECTORY_MAX_RESULTS = 25
+
+# --- Live quote socket (O2) ------------------------------------------------------------
+STREAM_MAX_CLIENTS = _env_int("ZLCG_STREAM_MAX_CLIENTS", 64)
+
+# --- Housekeeping ----------------------------------------------------------------------
+HOUSEKEEPING_REFRESH_SEC = 6 * 60 * 60
+AUTH_EVENT_RETENTION_DAYS = _env_int("ZLCG_AUTH_EVENT_RETENTION_DAYS", 90)
+USAGE_COUNTER_RETENTION_SEC = 3 * 24 * 60 * 60
+
+# --- Interactive API docs (A11) --------------------------------------------------------
+# Default OFF. FastAPI's defaults were publicly reachable, and a flag that defaults on
+# leaves production insecure until somebody remembers. When on, the docs are additionally
+# behind require_admin -- see server/main.py.
+DOCS_ENABLED = _env_bool("ZLCG_DOCS_ENABLED", False)
+
+# --- Security headers (A7) -------------------------------------------------------------
+# 'off' | 'report' | 'enforce'. Report-only by default because the CSP that this SPA needs
+# was derived from the built shell and has not been verified in a browser yet; enforcing an
+# untested CSP breaks the terminal in a way that looks like a backend outage.
+CSP_MODE = _env_str("ZLCG_CSP_MODE", "report")
+# HSTS gets its own flag rather than riding SESSION_COOKIE_SECURE: a max-age sent from a
+# dev server pins http://localhost to HTTPS for every other project on that host.
+HSTS_ENABLED = _env_bool("ZLCG_HSTS_ENABLED", False)
+HSTS_MAX_AGE_SEC = 63072000
 
 NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
@@ -1817,3 +1965,56 @@ WIRE_FEEDS = [
     ('Investing.com', 'https://www.investing.com/rss/news_25.rss'),
     ('Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml'),
 ]
+
+# --- Deployment (O4/B1) -----------------------------------------------------------------
+# 'development' | 'production'. Nothing in this codebase currently branches on it directly --
+# DOCS_ENABLED, SESSION_COOKIE_SECURE, HSTS_ENABLED and CSP_MODE above are each their own
+# explicit flag, on the belief a single "prod mode" switch that silently toggles five
+# unrelated behaviours is itself an operational hazard (the exact thing a deploy checklist
+# should catch instead). Kept as a plain label: it's what /api/healthz reports (O3) and what
+# a deploy pipeline (O4) or a future per-environment default can key off explicitly.
+ZLCG_ENV = _env_str("ZLCG_ENV", "development")
+
+# Where the five SQLite files (zlcg.db, ferc.db, eia.db, puc.db, rag.db) live. Empty string
+# (the default) preserves today's behaviour exactly -- each store keeps resolving its path
+# relative to the repo root, same as before this existed. Set for a container deploy so the
+# data directory is a mounted volume rather than baked into the image layer. zlcg.db is the
+# one of the five that is NOT safely disposable (see server/db.py's module docstring) --
+# pointing this at ephemeral container storage for that file specifically still depends on
+# the Supabase migration tracked in docs/plans/DATA-PROTECTION-SUPABASE.md; the other four are
+# rebuildable caches and only need a persistent volume, not a different backing store.
+ZLCG_DATA_DIR = _env_str("ZLCG_DATA_DIR", "")
+
+
+def data_dir(default: Path) -> Path:
+    """O4/B2. Where a store module's SQLite file should live: `ZLCG_DATA_DIR` if set, else
+    `default` (each store's own repo-root-relative path, so behaviour is byte-identical to
+    before this existed when the env var is unset). One function so all five stores resolve
+    it the same way rather than five copies that can drift."""
+    return Path(ZLCG_DATA_DIR) if ZLCG_DATA_DIR else default
+
+# --- Observability (O3) -----------------------------------------------------------------
+LOG_LEVEL = _env_str("ZLCG_LOG_LEVEL", "INFO")
+# OBS7. Cheap (six age_seconds() lookups against an in-memory dict), so a short interval costs
+# nothing; short enough that a stalled loop is caught well within its own staleness threshold.
+STALENESS_CHECK_REFRESH_SEC = 5 * 60
+
+# PLAT8. A shutdown grace period for the RAG doc-embedding background task, not a promise --
+# `asyncio.to_thread` cannot be interrupted mid-thread, so this only bounds how long shutdown
+# waits before giving up and abandoning it, never how long the thread itself keeps running.
+RAG_SHUTDOWN_GRACE_SEC = _env_int("ZLCG_RAG_SHUTDOWN_GRACE_SEC", 10)
+
+# --- Shared state backend (O1) ----------------------------------------------------------
+# 'memory' (default, today's behaviour) | 'redis'. See server/state_backend.py. Flipping this
+# is a deliberate, separate decision from everything else in this file -- it only matters once
+# more than one process/replica serves traffic, which nothing here does by default
+# (DEPLOYMENT-READINESS-SHEET.md's PLAT2 pins replicas to exactly one until this is live).
+STATE_BACKEND = _env_str("ZLCG_STATE_BACKEND", "memory")
+REDIS_URL = _env_str("ZLCG_REDIS_URL", "")
+
+# --- Release identity (O4/REL1) ---------------------------------------------------------
+# No version existed anywhere in this repo before this (package.json's `name` is still the
+# scaffold default; no __version__; no pyproject.toml). Baked into the container image as a
+# build arg (see Dockerfile) and surfaced on /api/healthz, so "what is running?" is one HTTP
+# request instead of a guess. "dev" is the honest answer outside a built image.
+GIT_SHA = _env_str("ZLCG_GIT_SHA", "dev")

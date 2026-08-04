@@ -7,7 +7,9 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-PUC_DB_PATH = Path(__file__).resolve().parent.parent / "puc.db"
+from server import config
+
+PUC_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "puc.db"
 
 MIGRATIONS = [
     """
@@ -249,8 +251,8 @@ OVERVIEW_MAX_ROWS = 200
 
 def docket_overview(state: str, docket_id: str, max_rows: int = OVERVIEW_MAX_ROWS, db_path=None) -> dict:
     s = state.upper()
-    empty = {"state": s, "docketId": docket_id, "docket": None, "parties": [],
-             "documents": [], "proceduralEvents": [], "disclaimer": DISCLAIMER, "asOf": None}
+    empty: dict = {"state": s, "docketId": docket_id, "docket": None, "parties": [],
+                   "documents": [], "proceduralEvents": [], "disclaimer": DISCLAIMER, "asOf": None}
 
     with get_puc_db_readonly(db_path) as conn:
         docket = conn.execute(

@@ -38,14 +38,14 @@ def _headers() -> dict:
     }
 
 
-def _post(payload: dict, _retrying: bool = False):
-    llm_budget.note_request()
+def _post(payload: dict, subject: str, _retrying: bool = False):
+    llm_budget.note_request(subject)
     try:
         resp = _session.post(API_URL, headers=_headers(), json=payload,
                              timeout=config.LLM_TIMEOUT_SEC)
     except (requests.ConnectionError, requests.Timeout) as exc:
         log.warning("openrouter %s -- retrying once", type(exc).__name__)
-        llm_budget.note_request()
+        llm_budget.note_request(subject)
         try:
             resp = _session.post(API_URL, headers=_headers(), json=payload,
                                  timeout=config.LLM_TIMEOUT_SEC)
@@ -78,7 +78,7 @@ def _post(payload: dict, _retrying: bool = False):
         log.warning("openrouter upstream error (code=%s): %s", code, str(err)[:300])
         if code in (502, 503) and not _retrying:
             log.info("retrying once after a transient upstream %s", code)
-            return _post(payload, _retrying=True)
+            return _post(payload, subject, _retrying=True)
         return None
     return body
 
@@ -105,7 +105,7 @@ def choice_finish(body: dict) -> str | None:
         return None
 
 
-def run_tools(messages: list, tools: list, tool_fns: dict, *,
+def run_tools(messages: list, tools: list, tool_fns: dict, *, subject: str,
               model: str | None = None, max_rounds: int | None = None) -> str | None:
     # The assistant message carrying tool_calls must be appended to the transcript
     # verbatim (tool_calls array included) before the tool results, and each result must
@@ -141,7 +141,7 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
             for candidate in _model_chain(model):
                 payload["model"] = candidate
                 try:
-                    body = _post(payload)
+                    body = _post(payload, subject)
                 except LLMModelUnavailableError:
                     log.warning("model %s unavailable -- trying next in the chain", candidate)
                     continue
@@ -170,6 +170,12 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *,
                         model, round_no, attempt + 1, _EMPTY_ROUND_RETRIES + 1,
                         choice_finish(body), usage.get("completion_tokens"),
                         config.LLM_MAX_TOKENS)
+
+        # _EMPTY_ROUND_RETRIES is a module constant of 3, so range(4) always runs at least once
+        # and msg is always assigned before here -- every path that leaves it None returns from
+        # inside the loop. mypy cannot see that across the loop, and the invariant is worth
+        # stating anyway: it is the thing that would break if the constant ever became 0.
+        assert msg is not None
 
         calls = msg.get("tool_calls") or []
         if not calls:

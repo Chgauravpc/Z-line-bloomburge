@@ -5,6 +5,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from server import audit, config, pubsub, ratelimit
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
 from server.db import get_db
 
@@ -12,7 +13,7 @@ log = logging.getLogger("zlcg.messages")
 
 router = APIRouter()
 
-CONNECTIONS: dict = {}
+CONNECTIONS: dict[int, WebSocket] = {}
 
 
 class SendRequest(BaseModel):
@@ -31,16 +32,45 @@ class MessageOut(BaseModel):
 
 
 @router.get("/api/users", response_model=List[str])
-def list_users(user=Depends(get_current_user)):
+def list_users(q: str | None = None, user=Depends(get_current_user)):
+    """D5. Used to return every username in the deployment to any authenticated caller --
+    a full user-enumeration surface. Now: no `q` returns only people this caller has actually
+    exchanged messages with (the contact list the MSG tab wants), and `q` searches by
+    username prefix, capped and gated behind a minimum query length so it cannot be used to
+    enumerate the directory a page at a time."""
     with get_db() as db:
-        rows = db.execute(
-            "SELECT username FROM users WHERE id != ? ORDER BY username", (user["id"],)
-        ).fetchall()
+        if q is None:
+            rows = db.execute(
+                """SELECT DISTINCT u.username FROM messages m
+                   JOIN users u ON u.id = (
+                       CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END)
+                   WHERE m.sender_id = ? OR m.recipient_id = ?
+                   ORDER BY u.username""",
+                (user["id"], user["id"], user["id"]),
+            ).fetchall()
+        else:
+            if len(q) < config.USER_DIRECTORY_MIN_QUERY:
+                raise HTTPException(
+                    400, f"q must be at least {config.USER_DIRECTORY_MIN_QUERY} characters")
+            rows = db.execute(
+                """SELECT username FROM users WHERE id != ? AND username LIKE ? ESCAPE '\\'
+                   ORDER BY username LIMIT ?""",
+                (user["id"], q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
+                 config.USER_DIRECTORY_MAX_RESULTS),
+            ).fetchall()
     return [r["username"] for r in rows]
 
 
 @router.post("/api/messages/send", response_model=MessageOut)
 async def send_message(body: SendRequest, user=Depends(get_current_user)):
+    limit, window = config.RL_MESSAGE_SEND_PER_USER
+    decision = ratelimit.take(f"message_send:user:{user['id']}", limit=limit, window_sec=window)
+    if not decision.allowed:
+        audit.record("rate_limited", user_id=user["id"], username=user["username"],
+                     detail="message_send")
+        raise HTTPException(429, "too many messages sent -- slow down",
+                            headers={"Retry-After": str(decision.retry_after_sec)})
+
     with get_db() as db:
         recipient = db.execute(
             "SELECT id FROM users WHERE username = ?", (body.recipientUsername,)
@@ -55,17 +85,23 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
         )
         msg_id = cur.lastrowid
 
+    # Sender, recipient and message id -- NEVER the ciphertext. The server cannot read it,
+    # and an audit log is not the place to start keeping a copy.
+    audit.record("message_sent", user_id=user["id"], username=user["username"],
+                 detail=f"to={recipient['id']} id={msg_id}")
+
     out = MessageOut(
         id=msg_id, senderUsername=user["username"], recipientUsername=body.recipientUsername,
         msgType=body.msgType, ciphertext=body.ciphertext, createdAt=now,
     )
 
-    ws = CONNECTIONS.get(recipient["id"])
-    if ws is not None:
-        try:
-            await ws.send_json({"type": "message", **out.model_dump()})
-        except Exception:
-            log.warning("failed to push message to connected recipient", exc_info=True)
+    # O1 step 3: publish rather than look up CONNECTIONS and send directly. Under the default
+    # memory bus this reaches the exact same socket, the exact same way, in the exact same
+    # process -- see _deliver_if_still_connected below. Under STATE_BACKEND=redis, the
+    # recipient's live socket may be held by a DIFFERENT worker than the one handling this
+    # request; publishing to messages:<user_id> is what lets that worker's own subscription
+    # (registered in ws_messages) deliver it.
+    await pubsub.bus().publish(f"messages:{recipient['id']}", {"type": "message", **out.model_dump()})
 
     return out
 
@@ -100,6 +136,28 @@ def message_history(username: str, user=Depends(get_current_user)):
     ]
 
 
+async def _deliver_if_still_connected(websocket: WebSocket, user_id: int, payload: dict) -> None:
+    """The pubsub handler ws_messages subscribes below. Guards against a second connection
+    from the same user having replaced this one in CONNECTIONS (a race the original code
+    already handled the same way in ws_messages's own `finally` block) -- delivering to a
+    stale handle both the memory and redis bus would otherwise still be subscribed to."""
+    if CONNECTIONS.get(user_id) is not websocket:
+        return
+    # `websocket` cannot be None here (it's a required, non-Optional parameter) -- the assert
+    # is for a mypy quirk, not a real runtime possibility: CI's typecheck job runs mypy with
+    # neither fastapi nor starlette installed (--ignore-missing-imports, requirements-ci.txt
+    # only), so `WebSocket` itself resolves to `Any` there, and mypy 2.3.0 then infers
+    # `websocket`'s type as `Any | None` after the `is not` guard above -- confirmed with a
+    # minimal repro under that exact environment; the same guard written with a positive `is`
+    # into a bool variable, or flipping the comparison's operand order, still trips it, but an
+    # assert right here does not.
+    assert websocket is not None
+    try:
+        await websocket.send_json(payload)
+    except Exception:
+        log.warning("failed to push message to connected recipient", exc_info=True)
+
+
 @router.websocket("/ws/messages")
 async def ws_messages(websocket: WebSocket):
     token = websocket.cookies.get(SESSION_COOKIE)
@@ -110,11 +168,24 @@ async def ws_messages(websocket: WebSocket):
 
     await websocket.accept()
     CONNECTIONS[user["id"]] = websocket
+
+    # O1 step 3: subscribed for exactly this connection's lifetime -- unlike stream.py's one
+    # process-lifetime channel, a message's recipient is dynamic (a new user connecting
+    # subscribes to a channel nobody else on this worker cares about), so this subscribes on
+    # connect and MUST unsubscribe on disconnect, or a long-running process leaks one
+    # handler per connection ever made.
+    channel = f"messages:{user['id']}"
+
+    async def _deliver(payload: dict) -> None:
+        await _deliver_if_still_connected(websocket, user["id"], payload)
+
+    await pubsub.bus().subscribe(channel, _deliver)
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         pass
     finally:
+        await pubsub.bus().unsubscribe(channel, _deliver)
         if CONNECTIONS.get(user["id"]) is websocket:
             del CONNECTIONS[user["id"]]

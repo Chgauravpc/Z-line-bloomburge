@@ -521,18 +521,26 @@ def test_search_filings_reports_when_no_text(monkeypatch):
 
 # --- multi-turn conversation ----------------------------------------------------------------
 
+class _FakeRequest:
+    """copilot.ask() is called directly here rather than over HTTP, so it needs a stand-in
+    for the `request: Request` parameter llm_budget.subject_for() reads when `user` is not a
+    real row (see `server.ratelimit.client_ip`)."""
+    client = type("C", (), {"host": "test-client"})()
+    headers: dict = {}
+
+
 def _run_ask(monkeypatch, body):
     """Drive copilot.ask with the LLM stubbed, returning the messages list run_tools saw."""
     monkeypatch.setattr(copilot.llm, "available", lambda: True)
-    monkeypatch.setattr(copilot.llm_budget, "soft_limit_reached", lambda: False)
+    monkeypatch.setattr(copilot.llm_budget, "decline_reason", lambda subject: None)
     captured = {}
 
-    def fake_run_tools(messages, schemas, fns):
+    def fake_run_tools(messages, schemas, fns, **kw):
         captured["messages"] = messages
         return "ok"
 
     monkeypatch.setattr(copilot.llm, "run_tools", fake_run_tools)
-    result = copilot.ask(copilot.AskBody(**body))
+    result = copilot.ask(copilot.AskBody(**body), _FakeRequest())
     return result, captured["messages"]
 
 

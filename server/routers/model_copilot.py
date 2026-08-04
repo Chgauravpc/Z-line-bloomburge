@@ -19,13 +19,13 @@ process-local TTL buffer. Nothing here writes to disk.
 import json
 import logging
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from server.auth import get_current_user_optional
+from server.auth import get_current_user, get_current_user_optional
 from server.routers import profile as profile_router
-from server import config, llm, llm_budget, modeling, peers, sec_client, yf_client
+from server import audit, config, llm, llm_budget, modeling, peers, sec_client, yf_client
 from server.cache import cache
 from server.config import UNIVERSE
 from server.modeling import schema, store, templates, uploads
@@ -39,16 +39,18 @@ _UNIVERSE_BY_TICKER = {t: (n, s) for _, t, n, s in UNIVERSE}
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 SYSTEM_PROMPT = (
-    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly fifteen "
-    "kinds: an income statement, a balance sheet, a cash-flow statement, a linked three-statement "
-    "model, an IB comparable-company analysis (comps), a DCF valuation, a tranched debt schedule "
-    "with a cash sweep, a ratio analysis, a leveraged buyout, a precedent-transactions analysis, "
-    "a merger model, a sum-of-the-parts, a debt-capacity and covenant-headroom analysis, a "
-    "13-week cash flow, and a budget variance. That is all you build.\n\n"
+    "You are the Z-Line Modeling Copilot. You build auditable Excel models, and exactly "
+    "nineteen kinds: an income statement, a balance sheet, a cash-flow statement, a linked "
+    "three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a "
+    "tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a "
+    "precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and "
+    "covenant-headroom analysis, a 13-week cash flow, a budget variance, a real estate pro "
+    "forma, an FX hedge analysis, a bond pricing model, and a portfolio value-at-risk analysis. "
+    "That is all you build.\n\n"
 
     "OUT OF SCOPE. You do not answer general market or finance questions here -- prices, "
     "news, macro, 'what is a good WACC', 'how did the stock do'. For anything outside those "
-    "fifteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
+    "nineteen models, tell the user to ask the terminal AI Console (the Cmd/Ctrl-J slide-over), "
     "which has the live-data tools, and stop. Do not answer it from memory.\n\n"
 
     "STATEMENTS. income_statement, balance_sheet and cash_flow each stand alone; "
@@ -97,6 +99,17 @@ SYSTEM_PROMPT = (
     "no cost of revenue and no classified balance sheet, so its margins, liquidity and "
     "working-capital ratios genuinely cannot be computed and are absent rather than zero.\n\n"
 
+    "SPREADING. When the user wants a company's own historical statements rather than a model "
+    "built on figures they type in, call build_spread(ticker) -- it reads income statement, "
+    "balance sheet and cash flow straight from the filing and links them as one three_statement "
+    "workbook, one historical period. Pass statement_type to get just one of the three. It "
+    "returns a tie-out (does assets = liabilities + equity, does beginning cash plus the three "
+    "cash-flow sections equal ending cash) -- always tell the user what it found, even a section "
+    "the filing could not support or a tie-out that does not tie. That is a property of the filer's "
+    "tags, not a bug to paper over. A row labelled 'Other ...' is a residual between two filed "
+    "totals; say so if asked what it means. This is a single period -- if the user wants multiple "
+    "years side by side, say plainly that is not yet supported rather than approximating it.\n\n"
+
     "MERGER. build_model with model_type 'merger' answers whether a deal is accretive or dilutive to "
     "the acquirer's EPS. Ask for both sides' net income, pre-tax income, share count and share "
     "price, the offer price per target share, and how the deal is funded -- the cash, stock and debt "
@@ -123,6 +136,57 @@ SYSTEM_PROMPT = (
     "still miss payroll in week nine. variance is actual against budget: ALWAYS set is_cost on "
     "expense rows, because without it, spending over budget reads as favourable on every cost "
     "line.\n\n"
+
+    "REAL ESTATE. build_model with model_type 'real_estate' rolls a rent roll up to net "
+    "operating income (NOI) and strikes a property value off it at a capitalisation rate -- "
+    "never ask the user for the value directly, since the whole point is that it is DERIVED from "
+    "the NOI, and a typed value could disagree with the NOI beside it. Ask for the gross "
+    "potential rent line items, vacancy/credit loss and any other income if they have them, and "
+    "the operating expense lines, plus the cap rate. Debt service coverage and cash-on-cash "
+    "appear ONLY when the user gives you all three of a loan amount, an interest rate and an "
+    "amortisation period -- a level-payment mortgage, computed with PMT, not the tranched "
+    "cash-sweep debt schedule the LBO uses. A partial set of loan terms is refused rather than "
+    "silently producing a sheet with no debt service section; ask for whichever is missing. "
+    "Never state the property value, the DSCR or the cash-on-cash return yourself -- they are "
+    "formulas over the NOI and the loan terms, and Excel computes them on open.\n\n"
+
+    "FX HEDGE. build_model with model_type 'fx_hedge' values a book of foreign-currency "
+    "exposures at spot and, for whatever share is hedged, blended with a forward rate -- the "
+    "hedge benefit or cost is the DIFFERENCE the sheet computes between those two, never a "
+    "number you state. Ask for each exposure's currency, direction ('receivable' for money "
+    "coming in, 'payable' for money going out -- get this right, since the two carry OPPOSITE "
+    "signs and reverse which way a stronger foreign currency cuts), notional, and only for the "
+    "hedged share, a forward rate the user actually has (from their bank or dealer -- never "
+    "invent one, and never estimate it from spot plus a guessed rate differential). "
+    "hedge_ratio defaults to 0 -- an exposure the user has not hedged needs nothing beyond its "
+    "notional. Use 'scenarios' on the spot_rate assumption for a stress test (e.g. a stronger "
+    "or weaker dollar case) rather than asking for a separate sensitivity table -- the ordinary "
+    "scenario machinery already recomputes every exposure's value on the toggle.\n\n"
+
+    "BOND PRICING. build_model with model_type 'bond_pricing' prices a bond from its own terms "
+    "-- face value, coupon rate, coupons per year, years to maturity, and the discount rate "
+    "(the yield to maturity) -- and generates the coupon schedule itself, so do NOT ask the user "
+    "for a period-by-period cash flow; the four bond terms are all it needs. This engine PRICES "
+    "from a yield, it does NOT solve for one: if the user gives you a market price and wants the "
+    "implied yield, say plainly that this tool cannot reverse-solve for it (that needs an "
+    "iterative search this engine deliberately does not support) rather than guessing a yield "
+    "yourself. years_to_maturity x coupons_per_year must be a whole number of coupon periods. "
+    "The optional credit-risk block (an implied default probability) appears only when the user "
+    "gives you BOTH a credit_spread and a recovery_rate -- ask for both together or neither; "
+    "never estimate either one. Never state the price, the hazard rate, or the default "
+    "probability yourself.\n\n"
+
+    "PORTFOLIO VaR. build_model with model_type 'portfolio_var' computes parametric "
+    "value-at-risk from each position's value and its own volatility, at a confidence level and "
+    "time horizon. Ask for every position's value and annualised volatility (as a decimal), the "
+    "confidence level (a probability -- 95% is 0.95, not 95), and the horizon in days. Summing "
+    "each position's own VaR gives the UNDIVERSIFIED total, and that is all the sheet shows "
+    "unless the user also gives you the PORTFOLIO'S OWN volatility -- do not ask them to supply "
+    "a correlation matrix between positions, since beyond a handful of names that does not "
+    "scale, and do not estimate correlations or a portfolio volatility yourself. With one, the "
+    "sheet also shows a diversified figure and the benefit between the two. Never state a VaR "
+    "number, a z-score, or a diversification benefit yourself -- NORMSINV derives the z-score "
+    "from the confidence level on the sheet itself.\n\n"
 
     "SUM OF THE PARTS. build_model with model_type 'sotp' values each business on its own metric "
     "and multiple and adds them up. Ask for the segments, what each is worth a multiple OF, and "
@@ -220,8 +284,9 @@ class ChatBody(BaseModel):
 class Session:
     """Per-request state the tools close over: what was attached, and what got built."""
 
-    def __init__(self, upload_token: str | None, ticker: str | None = None):
+    def __init__(self, upload_token: str | None, ticker: str | None = None, owner_id: int | None = None):
         self.upload_token = upload_token
+        self.owner_id = owner_id
         # The ticker the page is showing, if any. A fallback for tools the model calls without
         # one, so a missing argument becomes a build rather than a question the user has
         # already answered.
@@ -282,7 +347,8 @@ def _get_sec_financials(ticker: str) -> str:
 
 
 def _get_uploaded_inputs(session: Session) -> str:
-    parsed = store.uploads.get(session.upload_token) if session.upload_token else None
+    parsed = (store.uploads.get(session.upload_token, owner=session.owner_id)
+              if session.upload_token else None)
     if not parsed:
         return ("no file is attached to this conversation -- ask the user to drag one in, or "
                 "ask them for the figures directly")
@@ -546,7 +612,8 @@ def _build_model(session: Session, spec) -> str:
         return f"error building the workbook: {exc}"
 
     filename = modeling.filename_for(spec, summary["modelType"])
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail=summary["modelType"])
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
     log.info("built %s for %s (%d bytes)", summary["modelType"],
@@ -630,7 +697,8 @@ def _build_comps(session: Session, target, tickers) -> str:
         return f"error building the comps workbook: {exc}"
 
     filename = modeling.filename_for(spec, "comps")
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail="comps")
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
 
@@ -713,7 +781,8 @@ def _system_prompt_for(user) -> str:
 
 _ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statement",
                "dcf", "debt_schedule", "lbo", "precedents", "merger", "sotp",
-               "credit_capacity", "cash_13week", "variance")
+               "credit_capacity", "cash_13week", "variance", "real_estate", "fx_hedge",
+               "bond_pricing", "portfolio_var")
 
 
 def _build_ratios(session: Session, ticker) -> str:
@@ -782,7 +851,8 @@ def _build_ratios(session: Session, ticker) -> str:
         return f"error building the ratio sheet: {exc}"
 
     filename = modeling.filename_for(spec, "ratios")
-    token = store.workbooks.put({"filename": filename, "data": data})
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail="ratios")
     session.download = {"token": token, "filename": filename,
                         "url": f"/api/model/download/{token}"}
     missing = [k for k in schema.RATIO_DRIVERS if k not in drivers]
@@ -799,6 +869,305 @@ def _build_ratios(session: Session, ticker) -> str:
                  "and no classified balance sheet, so its margins, liquidity and working-capital "
                  "ratios genuinely cannot be computed. Never state a ratio value yourself."),
         "sourcesAvailableFor": sorted(k for k in src if k in schema.RATIO_DRIVERS),
+    })
+
+
+def _mm(x) -> float | None:
+    """USD -> USD millions, the same unit `_build_ratios` reports in."""
+    return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def _residual(total, part) -> float | None:
+    """total - part, only when both sides are real filed figures. Used for the "everything else"
+    plug rows below (e.g. non-current assets = total assets - current assets) -- these are
+    arithmetic between two independently-tagged SEC facts, not an invented figure, and every one
+    is labelled as a residual so a reader can tell it apart from a line the filer actually named.
+    """
+    if not isinstance(total, (int, float)) or not isinstance(part, (int, float)):
+        return None
+    return total - part
+
+
+def _income_statement_sections(facts: dict) -> dict:
+    """Revenue down through operating expenses, built from whichever real figures the filing
+    provides. Nothing here is guessed: cost_of_revenue and operating_expenses are each either a
+    directly-tagged figure or a subtraction between two other directly-tagged ones (gross profit
+    less operating income), and a row born that way says so in its own label.
+    """
+    sections: dict[str, list[dict]] = {}
+    rev = facts.get("revAnnual")
+    if rev is None:
+        return sections
+    sections["revenue"] = [{"label": "Total revenue", "values": [rev]}]
+
+    cogs = facts.get("cogs")
+    if cogs is not None:
+        sections["cost_of_revenue"] = [{"label": "Cost of revenue", "values": [cogs]}]
+
+    gross_profit, op_inc, da = facts.get("grossProfit"), facts.get("operatingIncome"), facts.get("da")
+    # EBIT is struck two ways depending on whether a cost-of-revenue split exists (schema.py's
+    # two `ebit` Derived rows, disambiguated by whether gross_profit is present) -- so the base
+    # this section has to reconcile against is gross profit when there is a COGS line, and
+    # revenue itself when there is not.
+    opex_base = gross_profit if cogs is not None else rev
+    total_opex = _residual(opex_base, op_inc)
+    if total_opex is not None:
+        if da is not None and da <= total_opex:
+            other = total_opex - da
+            sections["operating_expenses"] = [
+                {"label": "Depreciation and amortisation", "values": [da], "role": "da"},
+                {"label": "Other operating expenses (SG&A, R&D, etc. -- not broken out "
+                          "separately by the filer)", "values": [other]},
+            ]
+        else:
+            sections["operating_expenses"] = [
+                {"label": "Operating expenses (SG&A, R&D, D&A, etc. -- not broken out "
+                          "separately by the filer)", "values": [total_opex]},
+            ]
+
+    interest = facts.get("interestExpense")
+    if interest is not None:
+        sections["other_income_expense"] = [
+            {"label": "Interest expense", "values": [-abs(interest)]},
+        ]
+    return sections
+
+
+def _income_statement_tax_rate(facts: dict) -> float | None:
+    """The effective rate the filing itself supports (tax expense / pre-tax income), not a
+    statutory rate someone typed -- same reasoning _get_cost_of_capital applies to cost of debt.
+    Refused outside 0-65%: a loss year or an unusual credit makes the ratio meaningless as a
+    forward rate, and passing it through would silently produce a net income nobody's filing
+    reported.
+    """
+    tax, pretax = facts.get("taxExpense"), facts.get("pretaxIncome")
+    if not isinstance(tax, (int, float)) or not isinstance(pretax, (int, float)) or pretax <= 0:
+        return None
+    rate = round(tax / pretax, 4)
+    return rate if 0 <= rate <= 0.65 else None
+
+
+def _balance_sheet_sections(facts: dict) -> dict:
+    """Assets, liabilities and equity, granular where the filer's tags support it and a single
+    total where they do not (a bank's unclassified balance sheet has no current/non-current
+    split -- see the same caveat in build_ratios). Every "Other ..." row is total-minus-parts
+    over real filed figures, and the arithmetic is what the balance tie-out below re-derives
+    independently.
+    """
+    sections: dict[str, list[dict]] = {}
+    assets, cur_assets = facts.get("assets"), facts.get("currentAssets")
+    if assets is not None:
+        if cur_assets is not None:
+            rows = []
+            cash, ar, inv = facts.get("cash"), facts.get("receivables"), facts.get("inventory")
+            named = sum(v for v in (cash, ar, inv) if isinstance(v, (int, float)))
+            if cash is not None:
+                rows.append({"label": "Cash and equivalents", "values": [cash]})
+            if ar is not None:
+                rows.append({"label": "Accounts receivable", "values": [ar]})
+            if inv is not None:
+                rows.append({"label": "Inventory", "values": [inv]})
+            other_current = _residual(cur_assets, named)
+            if other_current is not None:
+                rows.append({"label": "Other current assets", "values": [other_current]})
+            ppe = facts.get("ppe")
+            non_current = _residual(assets, cur_assets)
+            if ppe is not None and non_current is not None:
+                rows.append({"label": "Property, plant & equipment, net", "values": [ppe]})
+                other_nc = _residual(non_current, ppe)
+                if other_nc is not None:
+                    rows.append({"label": "Other non-current assets, incl. goodwill "
+                                          "and intangibles", "values": [other_nc]})
+            elif non_current is not None:
+                rows.append({"label": "Non-current assets, incl. PP&E, goodwill and "
+                                      "intangibles", "values": [non_current]})
+            sections["assets"] = rows
+        else:
+            sections["assets"] = [{"label": "Total assets", "values": [assets]}]
+
+    liab, cur_liab = facts.get("liabilities"), facts.get("currentLiabilities")
+    if liab is not None:
+        if cur_liab is not None:
+            rows = []
+            ap = facts.get("payables")
+            if ap is not None:
+                rows.append({"label": "Accounts payable", "values": [ap]})
+            other_cur = _residual(cur_liab, ap if ap is not None else 0)
+            if other_cur is not None:
+                rows.append({"label": "Other current liabilities", "values": [other_cur]})
+            non_current = _residual(liab, cur_liab)
+            if non_current is not None:
+                rows.append({"label": "Long-term debt and other non-current liabilities",
+                             "values": [non_current]})
+            sections["liabilities"] = rows
+        else:
+            sections["liabilities"] = [{"label": "Total liabilities", "values": [liab]}]
+
+    equity = facts.get("equity")
+    if equity is not None:
+        rows = [{"label": "Total stockholders' equity", "values": [equity]}]
+        nci = facts.get("minorityInterest")
+        if nci is not None:
+            rows.append({"label": "Noncontrolling interests", "values": [nci]})
+        preferred = facts.get("preferredStock")
+        if preferred is not None:
+            rows.append({"label": "Preferred stock", "values": [preferred]})
+        sections["equity"] = rows
+    return sections
+
+
+def _cash_flow_sections(facts: dict) -> dict:
+    sections: dict[str, list[dict]] = {}
+    cfo = facts.get("cfo")
+    if cfo is not None:
+        sections["operating"] = [{"label": "Net cash from operations", "values": [cfo]}]
+    cfi = facts.get("cfi")
+    if cfi is not None:
+        sections["investing"] = [{"label": "Net cash from investing", "values": [cfi]}]
+    cff = facts.get("cff")
+    if cff is not None:
+        sections["financing"] = [{"label": "Net cash from financing", "values": [cff]}]
+    return sections
+
+
+_SPREAD_SECTION_KEYS = {
+    "income_statement": ("revenue", "cost_of_revenue", "operating_expenses", "other_income_expense"),
+    "balance_sheet": ("assets", "liabilities", "equity"),
+    "cash_flow": ("operating", "investing", "financing"),
+}
+_SPREAD_SECTION_KEYS["three_statement"] = (
+    _SPREAD_SECTION_KEYS["income_statement"] + _SPREAD_SECTION_KEYS["balance_sheet"]
+    + _SPREAD_SECTION_KEYS["cash_flow"])
+
+
+def _spread_tie_out(facts: dict) -> dict:
+    """Two checks independent of anything build_spread derives itself, because a mismatch here
+    means the EXTRACTION is off (wrong period, wrong tag, a restatement), not that a figure is
+    missing. Neither is fabricated to pass: absent inputs mean the check is reported as
+    unavailable rather than silently skipped.
+    """
+    out: dict = {}
+    assets, liab, equity = facts.get("assets"), facts.get("liabilities"), facts.get("equity")
+    nci = facts.get("minorityInterest") or 0
+    preferred = facts.get("preferredStock") or 0
+    # Individual isinstance checks chained with `and`, not all(...) over a tuple: mypy narrows
+    # each variable's type from the former, not the latter.
+    if (isinstance(assets, (int, float)) and isinstance(liab, (int, float))
+            and isinstance(equity, (int, float))):
+        diff = assets - liab - equity - nci - preferred
+        pct = abs(diff) / assets if assets else None
+        out["balanceSheet"] = {
+            "assetsLessLiabilitiesAndEquityUSD": round(diff, 0),
+            "pctOfAssets": round(pct, 4) if pct is not None else None,
+            "status": ("ties" if pct is not None and pct < 0.01
+                       else "does not tie -- check for a noncontrolling interest, preferred "
+                            "stock, or basis mismatch not captured above"),
+        }
+    else:
+        out["balanceSheet"] = {"status": "not checked -- assets, liabilities or equity missing"}
+
+    cash_prior, cfo, cfi, cff, cash = (facts.get("cashPrior"), facts.get("cfo"), facts.get("cfi"),
+                                       facts.get("cff"), facts.get("cash"))
+    if (isinstance(cash_prior, (int, float)) and isinstance(cfo, (int, float))
+            and isinstance(cfi, (int, float)) and isinstance(cff, (int, float))
+            and isinstance(cash, (int, float))):
+        implied = cash_prior + cfo + cfi + cff
+        diff = implied - cash
+        pct = abs(diff) / cash if cash else None
+        out["cashFlow"] = {
+            "impliedLessReportedEndingCashUSD": round(diff, 0),
+            "status": ("ties" if pct is not None and pct < 0.02
+                       else "does not tie exactly -- often FX translation or a discontinued "
+                            "operation the three flows above do not carry"),
+        }
+    else:
+        out["cashFlow"] = {"status": "not checked -- beginning cash, ending cash, or one of "
+                                      "the three cash-flow sections is missing"}
+    return out
+
+
+def _build_spread(session: Session, ticker, statement_type: str = "three_statement") -> str:
+    """Spread a company's own filed IS/BS/CF into a model, tied out against itself.
+
+    Same contract as build_ratios: pass a ticker and nothing else, every figure is read from SEC
+    filings server-side, and a figure the filing does not provide leaves the corresponding row --
+    or the whole section -- out rather than guessed. This is a SINGLE historical period (the
+    latest the filer's tags support), not a multi-year spread: extending it is future work, not a
+    silent limitation.
+    """
+    t = (ticker or "").upper().strip()
+    st = (statement_type or "three_statement").strip().lower()
+    if st not in _SPREAD_SECTION_KEYS:
+        return (f"unknown statement_type '{statement_type}' -- valid values are "
+                f"{', '.join(_SPREAD_SECTION_KEYS)}")
+    if not t:
+        return "error: a ticker is required"
+    facts = ((cache.get("sec:facts") or {}).get(t)
+             or sec_client.memoized("sec:facts", t, sec_client.fetch_company_facts) or {})
+    if not facts:
+        return f"no SEC financial data for {t} -- ask the user for the figures, do not supply your own"
+    meta = _UNIVERSE_BY_TICKER.get(t)
+
+    all_sections = {
+        **_income_statement_sections(facts),
+        **_balance_sheet_sections(facts),
+        **_cash_flow_sections(facts),
+    }
+    wanted = _SPREAD_SECTION_KEYS[st]
+    sections = {k: [{**row, "values": [_mm(row["values"][0])]} for row in rows]
+                for k, rows in all_sections.items() if k in wanted}
+
+    annual_src = (facts.get("sources") or {}).get("revAnnual") or {}
+    period = annual_src.get("end") or facts.get("asOf") or "latest"
+    assumptions: dict = {}
+    if st in ("income_statement", "three_statement") and "revenue" in sections:
+        rate = _income_statement_tax_rate(facts)
+        if rate is not None:
+            assumptions["tax_rate"] = rate
+    if st in ("cash_flow", "three_statement") and "operating" in sections:
+        opening = _mm(facts.get("cashPrior"))
+        if opening is not None:
+            assumptions["opening_cash"] = opening
+
+    spec = {"model_type": st, "company": meta[0] if meta else t, "units": "USD millions",
+            "periods": [period], "sections": sections}
+    if assumptions:
+        spec["assumptions"] = assumptions
+
+    try:
+        data, _summary = modeling.build(spec)
+    except modeling.SpecIncomplete as exc:
+        return json.dumps({
+            "status": "cannot build yet",
+            "ticker": t,
+            "problems": exc.problems,
+            "note": ("Each item above is either not tagged by this filer or excluded because "
+                     "the tie-out inputs for it were incomplete. Ask the user for it directly, "
+                     "or try a narrower statement_type if only one statement is missing data."),
+        })
+    except Exception as exc:
+        log.warning("spread build failed: %s", exc, exc_info=True)
+        return f"error building the spread: {exc}"
+
+    filename = modeling.filename_for(spec, st)
+    token = store.workbooks.put({"filename": filename, "data": data}, owner=session.owner_id)
+    audit.record("model_built", user_id=session.owner_id, detail=f"spread:{st}")
+    session.download = {"token": token, "filename": filename,
+                        "url": f"/api/model/download/{token}"}
+    log.info("built spread for %s (%s, %d bytes)", t, st, len(data))
+    return json.dumps({
+        "status": f"{st} spread built and ready to download",
+        "ticker": t,
+        "asOf": period,
+        "sectionsBuilt": sorted(sections),
+        "tieOut": _spread_tie_out(facts),
+        "note": ("Every figure is read from this filer's own SEC tags for a single historical "
+                 "period; rows labelled 'Other ...' are a residual between two filed totals, "
+                 "not a line the filer named. tieOut checks the balance sheet and cash flow "
+                 "independently of anything build_spread derived, so a mismatch there points at "
+                 "the underlying filing, not at this tool. Tell the user about any section the "
+                 "filing could not support and about a tie-out that does not tie -- never present "
+                 "this as a complete substitute for the actual 10-K."),
     })
 
 
@@ -1100,6 +1469,39 @@ TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
+            "name": "build_spread",
+            "description": (
+                "Spread a company's own filed income statement, balance sheet and cash flow "
+                "statement into a model, sourced entirely from its SEC filings. You supply ONLY "
+                "the ticker and, optionally, statement_type ('income_statement', "
+                "'balance_sheet', 'cash_flow', or the default 'three_statement' for all three "
+                "linked). This is a single historical period, not a multi-year spread. The "
+                "result reports a TIE-OUT: whether assets equal liabilities plus equity, and "
+                "whether beginning cash plus the three cash-flow sections equals ending cash, "
+                "checked independently of anything the tool itself derived. Report a tie-out "
+                "that does not tie to the user rather than presenting the workbook as clean -- it "
+                "means the underlying filing does not reconcile the way this tool read it, not "
+                "that the tool is wrong. A row labelled 'Other ...' is a residual between two "
+                "filed totals, never an invented figure. Do NOT pass any numbers yourself."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "The company's ticker, e.g. AAPL"},
+                    "statement_type": {
+                        "type": "string",
+                        "enum": ["income_statement", "balance_sheet", "cash_flow",
+                                 "three_statement"],
+                        "description": "Which statement(s) to spread. Defaults to three_statement.",
+                    },
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "build_comps",
             "description": (
                 "Build a trading-comparables workbook: EV/Revenue, EV/EBITDA, EV/EBIT, P/E, "
@@ -1148,6 +1550,7 @@ TOOL_IMPLS = {
     "build_model": _build_model,
     "build_comps": _build_comps,
     "build_ratios": _build_ratios,
+    "build_spread": _build_spread,
     "get_cost_of_capital": _get_cost_of_capital,
 }
 
@@ -1163,12 +1566,14 @@ def _tools(session: Session) -> dict:
         "build_comps": lambda target=None, tickers=None, **_: _build_comps(session, target,
                                                                            tickers),
         "build_ratios": lambda ticker=None, **_: _build_ratios(session, ticker),
+        "build_spread": lambda ticker=None, statement_type="three_statement", **_: _build_spread(
+            session, ticker, statement_type),
         "get_cost_of_capital": lambda ticker=None, **_: _get_cost_of_capital(ticker),
     }
 
 
 @router.post("/api/model/upload")
-async def upload(file: UploadFile = File(...)):
+async def upload(file: UploadFile = File(...), user=Depends(get_current_user)):
     """Parse a dragged .xlsx/.csv in memory and hand back a token. HTTP 200 either way --
     a rejected upload is a normal outcome the user needs to read, not an error state."""
     if not config.MODELING_ENABLED:
@@ -1182,7 +1587,7 @@ async def upload(file: UploadFile = File(...)):
     except uploads.UploadRejected as exc:
         return {"error": str(exc)}
 
-    token = store.uploads.put(parsed)
+    token = store.uploads.put(parsed, owner=user["id"])
     return {
         "uploadToken": token,
         "filename": parsed["filename"],
@@ -1193,11 +1598,17 @@ async def upload(file: UploadFile = File(...)):
 
 
 @router.get("/api/model/download/{token}")
-def download(token: str):
-    entry = store.workbooks.get(token)
+def download(token: str, user=Depends(get_current_user)):
+    """A3. The token was never guessable (secrets.token_urlsafe(16), 128 bits) -- what this
+    fixes is a SHARED url, a far more likely leak than a brute force. A token owned by
+    someone else must return the identical 404 body an expired token gets: a distinguishable
+    response would be an oracle telling an attacker which tokens exist."""
+    entry = store.workbooks.get(token, owner=user["id"])
     if not entry:
         return Response("This download has expired -- rebuild the model to get a fresh link.",
                         status_code=404, media_type="text/plain")
+    audit.record("model_downloaded", user_id=user["id"], username=user["username"],
+                 detail=entry["filename"])
     return Response(
         entry["data"], media_type=XLSX_MEDIA,
         headers={"Content-Disposition": f'attachment; filename="{entry["filename"]}"'},
@@ -1205,7 +1616,7 @@ def download(token: str):
 
 
 @router.post("/api/model/chat")
-def chat(body: ChatBody, user=Depends(get_current_user_optional)):
+def chat(body: ChatBody, request: Request, user=Depends(get_current_user_optional)):
     """One conversational turn. Always HTTP 200 with {answer, download?} -- like /api/copilot,
     failures are reported in-band because the frontend renders whatever comes back."""
     if not config.MODELING_ENABLED:
@@ -1213,12 +1624,12 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     if not llm.available():
         return {"answer": "MODELING OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
-    if llm_budget.soft_limit_reached():
-        return {"answer": "MODELING BUSY: near today's request quota "
-                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
-                          "Resets at midnight UTC, or add OpenRouter credit to raise it."}
+    subject = llm_budget.subject_for(user, request)
+    decline = llm_budget.decline_reason(subject)
+    if decline:
+        return {"answer": f"MODELING BUSY: {decline}"}
 
-    session = Session(body.uploadToken, body.ticker)
+    session = Session(body.uploadToken, body.ticker, owner_id=user["id"] if user is not None else None)
 
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
@@ -1227,10 +1638,11 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     context = []
     if body.ticker:
         context.append(f"The user is looking at {body.ticker.upper()}.")
-    if session.upload_token and store.uploads.get(session.upload_token):
-        parsed = store.uploads.get(session.upload_token)
-        context.append(f"A file is attached: {parsed['filename']} -- "
-                       f"{uploads.summarize(parsed)}. Call get_uploaded_inputs to read it.")
+    uploaded = (store.uploads.get(session.upload_token, owner=session.owner_id)
+                if session.upload_token else None)
+    if uploaded:
+        context.append(f"A file is attached: {uploaded['filename']} -- "
+                       f"{uploads.summarize(uploaded)}. Call get_uploaded_inputs to read it.")
 
     question = body.question
     if context:
@@ -1243,7 +1655,7 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
     ]
 
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session), subject=subject)
         # A turn that produces neither text nor a workbook is a failure, not an answer, and it
         # reached the user as a blank chat bubble. Measured against the live model it happened on
         # roughly two first attempts in five, and a single retry cleared every one of them -- so
@@ -1251,7 +1663,7 @@ def chat(body: ChatBody, user=Depends(get_current_user_optional)):
         # fires on the unambiguous nothing-at-all case, so it costs nothing on a normal turn.
         if not (answer or "").strip() and not session.download:
             log.info("model returned nothing and built nothing -- retrying once")
-            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session))
+            answer = llm.run_tools(messages, TOOL_SCHEMAS, _tools(session), subject=subject)
     except llm.LLMRateLimitError:
         return {"answer": "MODELING BUSY: rate limited upstream. Try again shortly."}
 

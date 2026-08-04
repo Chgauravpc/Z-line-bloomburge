@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
@@ -108,6 +108,7 @@ class Turn(BaseModel):
 class AskBody(BaseModel):
     question: str
     history: list[Turn] = []
+    context: str | None = None
 
 
 def get_quote(ticker: str) -> str:
@@ -231,8 +232,11 @@ def get_news(ticker: str | None = None) -> str:
 
     if not ticker:
         quotes = stream_client.merged_quotes() or {}
-        movers = [(t, q.get("chg")) for t, q in quotes.items()
-                  if q.get("chg") is not None and abs(q["chg"]) >= config.ALERT_THRESHOLD_PCT]
+        # Bound once with a walrus rather than three lookups of the same key. Identical values
+        # and identical filtering -- it also lets the None check narrow the type, which two
+        # separate .get() calls cannot do.
+        movers = [(t, chg) for t, q in quotes.items()
+                  if (chg := q.get("chg")) is not None and abs(chg) >= config.ALERT_THRESHOLD_PCT]
         movers.sort(key=lambda x: abs(x[1]), reverse=True)
         if movers:
             out["biggestMoversPct"] = {t: chg for t, chg in movers[:config.MOVERS_TOOL_MAX]}
@@ -688,7 +692,7 @@ if _FILINGS_TOOL_ENABLED:
 
 
 @router.post("/api/copilot")
-def ask(body: AskBody, user=Depends(get_current_user_optional)):
+def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)):
     """One question, one answer.
 
     `user` selects the profile context appended to the system prompt (§6.4). Resolving to
@@ -704,23 +708,31 @@ def ask(body: AskBody, user=Depends(get_current_user_optional)):
         return {"answer": "COPILOT OFFLINE: no API key configured yet. "
                           "Set OPENROUTER_API_KEY and restart the server."}
 
-    if llm_budget.soft_limit_reached():
-        return {"answer": "COPILOT BUSY: near today's request quota "
-                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
-                          "Resets at midnight UTC, or add OpenRouter credit to raise it."}
+    subject = llm_budget.subject_for(user, request)
+    decline = llm_budget.decline_reason(subject)
+    if decline:
+        return {"answer": f"COPILOT BUSY: {decline}"}
 
     prior = [{"role": t.role, "content": t.content} for t in body.history
              if t.role in ("user", "assistant") and t.content]
     prior = prior[-config.COPILOT_HISTORY_MAX_MSGS:]
+    system_prompt = _build_system_prompt(profile_router.prompt_lines_for(user))
+    if body.context:
+        system_prompt += (
+            f"\n\nThe user is currently looking at the '{body.context}' panel of the "
+            "terminal. When they ask a vague question ('explain this', 'what does this "
+            "mean'), resolve it against that panel and call the matching tool "
+            "(get_macro for Econ/Macro, get_quote for a ticker detail page, get_world for "
+            "World Markets, etc.) rather than asking what they mean."
+        )
     messages = [
-        {"role": "system", "content": _build_system_prompt(
-            profile_router.prompt_lines_for(user))},
+        {"role": "system", "content": system_prompt},
         *prior,
         {"role": "user", "content": body.question},
     ]
 
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS)
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject)
     except llm.LLMRateLimitError:
         return {"answer": "COPILOT BUSY: rate limited upstream. Try again shortly."}
 

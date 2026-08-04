@@ -3,13 +3,14 @@
 A second copilot, separate from the AI console. That one answers questions about live data;
 this one collects figures and hands back a downloadable Excel workbook.
 
-**The agent builds fifteen things:** an income statement, a balance sheet, a cash-flow statement, a
+**The agent builds nineteen things:** an income statement, a balance sheet, a cash-flow statement, a
 linked three-statement model, an IB comparable-company analysis (comps), a DCF valuation, a
 tranched debt schedule with a cash sweep, a ratio analysis, a leveraged buyout, a
 precedent-transactions analysis, a merger model, a sum-of-the-parts, a debt-capacity and
-covenant-headroom analysis, a 13-week cash flow, and a budget variance. General market/finance
-questions are out of scope here and are redirected to the terminal AI console (⌘/Ctrl-J), which
-has the live-data tools.
+covenant-headroom analysis, a 13-week cash flow, a budget variance, a real estate pro forma, an
+FX hedge analysis, a bond pricing model, and a portfolio value-at-risk analysis. General
+market/finance questions are out of scope here and are redirected to the terminal AI console
+(⌘/Ctrl-J), which has the live-data tools.
 
 The advertised list was widened one entry at a time as each model type was finished and tested
 (`model_copilot._ADVERTISED`), rather than exposing everything in `schema.MODEL_TYPES` — which would
@@ -352,6 +353,51 @@ on a column of full-year drivers.
 Verified live: Apple's cash conversion cycle comes out at **−57 days** (it collects before it pays
 suppliers), Coca-Cola's gross margin at 62% with 94 days of inventory, and JPMorgan's ROE at 16%
 with every bank-incompatible ratio absent.
+
+### 3c′. Spreading a company's own statements
+
+`build_spread(ticker, statement_type?)` is the same "pass a ticker, nothing else" contract as
+`build_ratios`, but it lays out `sec:facts` as an actual `income_statement` / `balance_sheet` /
+`cash_flow`, linked as one `three_statement` workbook by default (`statement_type` narrows it to
+just one). One historical period — the latest the filer's own tags support — not a multi-year
+spread.
+
+**Deriving a row from two filed figures is not the same as inventing one.** `operating_expenses`
+has no XBRL tag most filers use; the sheet derives it as `grossProfit − operatingIncome` (or
+`revenue − operatingIncome` when there is no cost-of-revenue split), the same arithmetic
+`fetch_company_facts` already uses server-side to compute `ebitda = operatingIncome + da`. Every
+such row is labelled `Other …` or names its derivation, so a reader can tell a filed figure from a
+residual between two filed figures at a glance — the same distinction the font convention (§1.1)
+draws inside a single cell, made explicit in the label when two real numbers, not zero, produced
+the row.
+
+**The balance-sheet and cash-flow breakdowns are granular where the tags support it, and a single
+total where they do not** (a bank's unclassified balance sheet has no current/non-current split —
+same caveat as ratios). Cash, receivables, inventory, PP&E and payables each get their own row when
+tagged; whatever is left over becomes an honestly-labelled `Other current assets` /
+`Other non-current assets, incl. goodwill and intangibles` / `Other current liabilities` row rather
+than a line pretending to a precision the filing does not have.
+
+**Tax is an effective rate, not a typed assumption.** `taxExpense ÷ pretaxIncome`, both filed,
+refused outside 0–65% (a loss year makes the ratio meaningless as a forward rate) — same reasoning
+`get_cost_of_capital` applies to an implied cost of debt.
+
+**The tie-out is two checks independent of anything the tool derived itself:**
+
+| Check | What it compares | Why it can fail without a bug |
+| --- | --- | --- |
+| Balance sheet | `assets − liabilities − equity − NCI − preferred` | A noncontrolling interest or preferred tranche the filer tags separately from `StockholdersEquity` |
+| Cash flow | `cashPrior + cfo + cfi + cff` vs reported ending `cash` | FX translation, or a discontinued operation the three flows do not carry |
+
+Neither check is fabricated to pass: an input missing on either side reports the check as **"not
+checked"**, never a false "ties". A mismatch means the *extraction* — the period, the tag, a
+restatement — is off, not that a number is missing; §3c's ratio tie-out has no equivalent because
+ratios never assert that two independently-sourced totals reconcile.
+
+**What this is not:** a multi-year spread (one column only), a substitute for reading the actual
+10-K, or an input path the way `get_comps_financials` explicitly is not one for comps — the model
+must report the tie-out and any section the filing could not support, not present the workbook as
+a clean completed statement.
 
 ### 3d. Leveraged buyout
 
@@ -767,10 +813,135 @@ Three things are deliberate:
 their own assumption block. Had the machinery lived inside `Sheet`, those templates would have
 accepted a validated scenario spec and then shipped a file with no cases in it — the same class of
 failure as a wrong figure, since the reader cannot tell. `test_every_model_type_either_takes_a_case_or_says_why_not`
-walks all fifteen types and requires each to either emit a `CHOOSE` or refuse the spec.
+walks all nineteen types and requires each to either emit a `CHOOSE` or refuse the spec.
 
 The case index itself is the one number in the block nobody supplied. It is a selector, like a
 column heading, not financial data, and the no-fabrication audit exempts it by label.
+
+### 3n. Real estate pro forma
+
+`build_model` with `model_type: "real_estate"` rolls a rent roll up to net operating income
+(NOI), the way an income statement rolls revenue up to EBIT: sections are the caller's own rows
+(`gross_potential_rent`, an optional `vacancy_credit_loss` and `other_income`, and
+`operating_expenses`), and the engine writes only the subtotals and the two relationships —
+`EGI = gross potential rent − vacancy/credit loss + other income` and `NOI = EGI − operating
+expenses`.
+
+**Property value is struck off NOI, never supplied.** `Property value = NOI / cap_rate` is a
+formula, not an input field — the schema has no place to put a typed value, so a value and the
+NOI beside it can never disagree. This is the same discipline the DCF applies to enterprise
+value and comps applies to the implied share price: a valuation this engine can compute, it
+computes, and never accepts as a literal.
+
+**Debt service coverage and cash-on-cash are all-or-nothing.** They appear only when the caller
+gives `loan_amount`, `interest_rate` and `amortization_years` together; a partial set is refused
+in `validate()` with the same reasoning the DCF's `WACC_COMPONENTS` check uses — a loan amount
+with no rate is not a partial mortgage, it is a debt-service row the reader cannot check.
+Omitting all three builds happily (a cap-rate valuation needs no debt at all) and
+`omitted_blocks()` reports the block as skipped, the same way a three-statement spec with no
+capex driver reports its own missing schedule.
+
+**The mortgage is a level payment, computed with `PMT`, deliberately NOT the tranched
+cash-sweep debt schedule the LBO and `debt_schedule` model types share.** A single real-estate
+loan amortises on its own fixed schedule with a constant annual payment; there is no second
+facility to prioritise against and nothing for a sweep to do, so `=-PMT(rate, years, loan)` is
+the whole debt block. DSCR and cash-on-cash are guarded the same way every ratio in this engine
+is (`_guarded`): an all-cash purchase (`loan_amount: 0`) is a real input, debt service is
+genuinely zero, and the sheet reads `n/m` rather than `#DIV/0!`.
+
+Forecasting works exactly like every other section-based model: `gross_potential_rent`,
+`vacancy_credit_loss` and `other_income` grow on `rent_growth`, `operating_expenses` on
+`expense_growth`, and NOI, valuation, DSCR and cash-on-cash all project into the forecast
+columns for free, because `write_statement` already drives any section carrying a `growth=` key.
+
+### 3o. FX hedge analysis
+
+`build_model` with `model_type: "fx_hedge"` is cross-sectional like comps and SOTP — rows are
+`exposures`, not periods — and each row is valued **twice**: once entirely at the spot rate, as
+if unhedged, and once blended across whatever share was locked in at a forward rate. The hedge
+benefit or cost the sheet reports is the *difference* between those two computed values, never a
+number the caller supplies directly.
+
+**Receivables and payables carry opposite signs.** A receivable is money coming in — a stronger
+foreign currency helps. A payable is money going out — a stronger foreign currency hurts. The
+sign lives in the `direction` field (`"receivable"` → `+1`, `"payable"` → `-1`) and both the
+unhedged and hedged formulas apply it, so the `Total net FX exposure` row is a genuine net
+figure across the book rather than a sum that treats the two as if they moved together.
+
+**A forward rate is required only for the hedged share of an exposure.** `hedge_ratio` defaults
+to 0, and an exposure at 0 needs no forward rate at all — the hedged-value formula falls back to
+the unhedged one, so an unhedged exposure's "benefit" is exactly 0 rather than undefined. The
+moment `hedge_ratio` is above 0, `validate()` requires a `forward_rate`, for the same reason the
+real-estate loan terms are all-or-nothing: a hedge the reader cannot see the rate for is not
+auditable.
+
+**The stress test is the ordinary scenario machinery, not a new sensitivity grid.** `spot_rate`
+is declared as an assumption like any other, so `scenarios: {"stronger_dollar": {"spot_rate":
+0.95}}` gets a `CASE` selector for free and every exposure's unhedged value, hedged value and
+benefit recomputes on the toggle — the same mechanism §3m describes, reused rather than
+reimplemented. This is also why the model type carries no dedicated two-variable sensitivity
+table the way the DCF does: one variable (the spot rate) is the entire question a treasury
+hedge analysis asks, and the existing case toggle already answers it.
+
+### 3p. Bond pricing
+
+`build_model` with `model_type: "bond_pricing"` prices a bond as the PV of a coupon schedule the
+engine GENERATES from the bond's own terms — face value, coupon rate, coupons per year, years to
+maturity — rather than a schedule the caller supplies row by row. There is nothing beyond those
+four terms for a caller to hand the engine here, so asking for one would be pure friction; the
+same reasoning that lets the DCF derive its discount-period counter rather than ask for it.
+
+**It prices FROM a yield; it does not solve FOR one.** Reproducing Excel's `YIELD()` — given a
+market price, find the rate that reproduces it — needs an iterative search, and rule 5 (§3 of
+`CLAUDE.md`) rules out anything in this engine that needs one. `discount_rate` is always an
+input, never a derived output; if a user has a price and wants the implied yield, that is
+explicitly out of scope, not silently approximated.
+
+**`years_to_maturity x coupons_per_year` must land on a whole number of coupon periods.** A
+fractional period has no coupon date to attach to, so `validate()` refuses it rather than
+rounding — the same reasoning the DCF applies to Gordon growth exceeding WACC: silently making
+up a number that doesn't fit is worse than asking again.
+
+**The credit-risk block is a reduced-form (hazard-rate) model, all-or-nothing on its two
+inputs.** Given `credit_spread` and `recovery_rate` together, the sheet computes an implied
+hazard rate (`spread / (1 − recovery)`), a one-year default probability (`1 − e^(−hazard)`), and
+cumulative survival/default probabilities to maturity (`e^(−hazard × years)`) — closed-form, not
+iterative, so it needs no goal-seek either. Neither assumption alone builds a partial version of
+this block; both or neither, same reasoning as the real-estate loan terms and the DCF's
+`WACC_COMPONENTS`. `EXP` was added to the formula test harness for this — the first model type in
+this engine whose arithmetic needed it, added the same way `PMT`/`IPMT`/`PPMT` were: because a
+genuine new formula pattern needed it, not preemptively.
+
+### 3q. Portfolio value-at-risk
+
+`build_model` with `model_type: "portfolio_var"` is parametric (variance-covariance) VaR,
+cross-sectional like fx_hedge/SOTP — rows are `positions`, each with its own `value` and
+`volatility`. Deliberately NOT historical-simulation VaR (this engine has nowhere to source raw
+return history) and NOT Monte Carlo VaR (a random draw cannot be a deterministic Excel formula
+that reproduces the same number on every open, which every other cell in this engine is built to
+do).
+
+**The z-score comes from `NORMSINV(confidence_level)`, never a hardcoded lookup.** A table of
+"1.645 for 95%, 2.326 for 99%" would be exactly the kind of number nobody supplied that the
+no-fabrication audit exists to catch, and it would silently stop working the moment a user asked
+for a confidence level not in the table. Deriving it from the confidence level as a formula means
+any probability strictly between 0 and 1 works, and the workbook shows its own working.
+
+**Summing every position's own VaR gives the UNDIVERSIFIED total, and that is the whole sheet
+unless the caller also supplies the portfolio's own volatility.** This is the one correlation
+assumption that needs no input at all: assuming every position moves in lockstep (correlation 1)
+is the conservative, assumption-free case, not a simplification hiding as a real figure — and the
+row label says so. A genuinely diversified number needs either a full pairwise correlation
+matrix (N positions need N(N−1)/2 correlations, which stops being askable past a handful of
+names) or the portfolio's own measured volatility; given the second, the sheet also computes a
+diversified VaR and the benefit between the two. Neither is invented if the caller does not have
+it — the sheet simply stops at the undiversified figure and the tool description says so.
+
+`SQRT` was added to the formula test harness alongside `EXP` and `NORMSINV` for the
+square-root-of-time scaling from an annualised volatility to the given horizon
+(`SQRT(time_horizon_days / 252)`) — the same 252-trading-day convention
+`server/risk_analytics.py` already uses to annualise the Stock Analyser's own volatility figures,
+reused here rather than a second calendar constant invented for this one sheet.
 
 ## 4. Conventions — what basis every figure is on
 

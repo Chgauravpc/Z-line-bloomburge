@@ -3,9 +3,11 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from server import config
+
 log = logging.getLogger("zlcg.ferc.store")
 
-FERC_DB_PATH = Path(__file__).resolve().parent.parent / "ferc.db"
+FERC_DB_PATH = config.data_dir(Path(__file__).resolve().parent.parent) / "ferc.db"
 
 
 # Migration N moves the schema from user_version N-1 to N. Append only.
@@ -338,7 +340,7 @@ OVERVIEW_MAX_ROWS = 200
 def company_overview(ticker: str, max_rows: int = OVERVIEW_MAX_ROWS) -> dict:
     """FERC identity, affiliates, rate authority, generation fleet and Form 1 for one ticker."""
     t = ticker.upper()
-    empty = {
+    empty: dict = {
         "ticker": t, "entities": [], "affiliates": [], "authorizations": [],
         "genAssets": [], "form1": [], "totalCapacityMw": None,
         "disclaimer": DISCLAIMER, "form1Note": FORM1_NOTE, "asOf": None,

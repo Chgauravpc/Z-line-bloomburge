@@ -14,10 +14,11 @@ import json
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from server import analysis_store, config, llm, llm_budget, rag_index, risk_analytics
+from server.auth import get_current_user
 from server.cache import cache
 from server.config import UNIVERSE
 from server.routers.copilot import TOOL_FNS, TOOL_SCHEMAS
@@ -103,7 +104,11 @@ def _filing_passages(ticker: str) -> list[dict]:
             log.warning("search_filings failed for %s / %r", ticker, query, exc_info=True)
             continue
         passages.extend(results)
-    seen: set[str] = set()
+    # `str | None` because a passage without a "source" puts None in here. That is existing
+    # behaviour and this only documents it -- worth knowing, though, that two sourceless
+    # passages therefore dedupe against each other. Changing that is a behaviour decision, not
+    # a typing one.
+    seen: set[str | None] = set()
     out = []
     for p in passages:
         src = p.get("source")
@@ -114,14 +119,19 @@ def _filing_passages(ticker: str) -> list[dict]:
     return out
 
 
-def _narrate(ticker, quant, ratios, news, filings) -> dict | None:
+def _narrate(ticker, quant, ratios, news, filings, subject: str) -> dict | None:
     """One metered LLM request (no tools, so it is exactly one round-trip). On any
     failure -- offline, over budget, unparseable response -- this returns None and the
     caller still serves the full report with every server-computed number intact; only
     the narrative layer degrades, same as every other 'missing key disables the feature,
     not the terminal' subsystem here.
+
+    Note: `analysis_store.reports` caches the finished report (including this narrative) per
+    TICKER, so the first requester of a ticker pays for this call and every later reader of
+    the same ticker gets it free. Per-user LLM-budget accounting for the analyser is therefore
+    approximate by construction, not by accident -- it charges whoever happened to be first.
     """
-    if not llm.available() or llm_budget.soft_limit_reached():
+    if not llm.available() or llm_budget.decline_reason(subject):
         return None
 
     payload = {
@@ -136,7 +146,7 @@ def _narrate(ticker, quant, ratios, news, filings) -> dict | None:
         {"role": "user", "content": json.dumps(payload)},
     ]
     try:
-        raw = llm.run_tools(messages, [], {})
+        raw = llm.run_tools(messages, [], {}, subject=subject)
     except llm.LLMRateLimitError:
         return None
     if not raw:
@@ -174,7 +184,7 @@ def _ai_confidence(quant: list[dict], ratios: list[dict], narration_ok: bool) ->
     }
 
 
-def _build_report(ticker: str) -> dict:
+def _build_report(ticker: str, subject: str) -> dict:
     """The per-ticker, capital/horizon-independent half of a report. Cached by the caller."""
     quant = risk_analytics.compute_quant_risk(ticker)
     ratios, period = risk_analytics.compute_ratios(ticker)
@@ -184,7 +194,7 @@ def _build_report(ticker: str) -> dict:
     news = _news_for(ticker)
     filings = _filing_passages(ticker)
 
-    narration = _narrate(ticker, quant, ratios, news, filings)
+    narration = _narrate(ticker, quant, ratios, news, filings, subject)
 
     risk_factors = []
     news_factors = []
@@ -236,8 +246,9 @@ def _build_report(ticker: str) -> dict:
 
 
 @router.get("/api/analysis/{ticker}")
-def get_analysis(ticker: str, capital: float = Query(..., gt=0),
-                  horizonMonths: int = Query(..., ge=1, le=120)):
+def get_analysis(ticker: str, request: Request, capital: float = Query(..., gt=0),
+                  horizonMonths: int = Query(..., ge=1, le=120),
+                  user=Depends(get_current_user)):
     if not config.ANALYSIS_ENABLED:
         raise HTTPException(404, "analysis is disabled on this deployment")
     t = ticker.upper().strip()
@@ -246,7 +257,8 @@ def get_analysis(ticker: str, capital: float = Query(..., gt=0),
 
     report = analysis_store.reports.get(t)
     if report is None:
-        report = _build_report(t)
+        subject = llm_budget.subject_for(user, request)
+        report = _build_report(t, subject)
         analysis_store.reports.set(t, report)
 
     scenarios = risk_analytics.compute_scenarios(t, capital, horizonMonths)
@@ -260,15 +272,15 @@ def get_analysis(ticker: str, capital: float = Query(..., gt=0),
 
 
 @router.post("/api/analysis/{ticker}/ask")
-def ask(ticker: str, body: AskBody):
+def ask(ticker: str, body: AskBody, request: Request, user=Depends(get_current_user)):
     if not config.ANALYSIS_ENABLED:
         raise HTTPException(404, "analysis is disabled on this deployment")
     if not llm.available():
         return {"answer": "ANALYSER OFFLINE: no API key configured yet."}
-    if llm_budget.soft_limit_reached():
-        return {"answer": "ANALYSER BUSY: near today's request quota "
-                          f"({llm_budget.used()}/{config.LLM_DAILY_REQUEST_BUDGET} used). "
-                          "Resets at midnight UTC."}
+    subject = llm_budget.subject_for(user, request)
+    decline = llm_budget.decline_reason(subject)
+    if decline:
+        return {"answer": f"ANALYSER BUSY: {decline}"}
 
     t = ticker.upper().strip()
     report = analysis_store.reports.get(t)
@@ -294,7 +306,7 @@ def ask(ticker: str, body: AskBody):
         {"role": "user", "content": body.question},
     ]
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS)
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject)
     except llm.LLMRateLimitError:
         return {"answer": "ANALYSER BUSY: rate limited upstream. Try again shortly."}
     if answer is None:

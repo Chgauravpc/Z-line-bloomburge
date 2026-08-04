@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { useWorld } from "@/hooks/use-world";
 import { fmtNum, fmtPct } from "@/lib/format";
@@ -17,16 +17,23 @@ export const Route = createFileRoute("/world")({
 
 function WorldPage() {
   const { data, isLoading, isError, error, refetch } = useWorld();
+  const total = data ? data.idx.length + data.fx.length + data.cmd.length + data.cry.length : 0;
 
   return (
     <AppShell aiContext="World Markets">
-      <div className="mb-5">
-        <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-          World
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
+            World
+          </div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">World markets</h1>
+          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+            {total} instruments · indices, FX, commodities &amp; crypto · click a row for chart
+            &amp; AI analysis
+          </p>
         </div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">World markets</h1>
         {data?.asOf && (
-          <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {data.asOf}</p>
+          <p className="mono text-[11.5px] text-muted-foreground">as of {data.asOf}</p>
         )}
       </div>
 
@@ -62,36 +69,51 @@ function fmtWorldVal(v: number): string {
 }
 
 function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
+  const navigate = useNavigate();
+  const gainers = rows.filter((r) => r.c >= 0).length;
+
   return (
     <section className="rounded-lg border border-hairline bg-card">
-      <div className="hairline-b px-4 py-3">
+      <div className="hairline-b flex items-center justify-between px-4 py-3">
         <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
+        <span className="mono text-[10px] text-muted-foreground">
+          <span className="text-up">{gainers}↑</span>{" "}
+          <span className="text-down">{rows.length - gainers}↓</span>
+        </span>
       </div>
-      <table className="w-full">
-        <tbody>
-          {rows.map((r) => {
-            const up = r.c >= 0;
-            return (
-              <tr key={r.n} className="hairline-t">
-                <td className="px-3 py-1.5 text-[11.5px] text-foreground">{r.n}</td>
-                <td className="mono px-3 py-1.5 text-right text-[12px] text-foreground">
-                  {fmtWorldVal(r.v)}
-                </td>
-                <td
-                  className={`mono px-3 py-1.5 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}
+      <div className="max-h-[420px] overflow-y-auto">
+        <table className="w-full">
+          <tbody>
+            {rows.map((r) => {
+              const up = r.c >= 0;
+              return (
+                <tr
+                  key={r.sym}
+                  onClick={() => navigate({ to: "/instrument/$symbol", params: { symbol: r.sym } })}
+                  className="hairline-t cursor-pointer transition hover:bg-surface"
                 >
-                  {fmtPct(r.c)}
+                  <td className="px-3 py-1.5 text-[11.5px] text-foreground">{r.n}</td>
+                  <td className="mono px-3 py-1.5 text-right text-[12px] text-foreground">
+                    {fmtWorldVal(r.v)}
+                  </td>
+                  <td
+                    className={`mono px-3 py-1.5 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}
+                  >
+                    {fmtPct(r.c)}
+                  </td>
+                </tr>
+              );
+            })}
+            {rows.length === 0 && (
+              <tr>
+                <td className="px-3 py-4 text-center text-[11px] text-muted-foreground">
+                  No data.
                 </td>
               </tr>
-            );
-          })}
-          {rows.length === 0 && (
-            <tr>
-              <td className="px-3 py-4 text-center text-[11px] text-muted-foreground">No data.</td>
-            </tr>
-          )}
-        </tbody>
-      </table>
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
