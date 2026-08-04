@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server import config, db
-from server.auth import SESSION_COOKIE
+from server.auth import SESSION_COOKIE, _hash_token
 from server.routers import auth as auth_router
 
 CREDS = {"username": "session_probe", "password": "correct-horse-1"}
@@ -87,7 +87,9 @@ def test_sessions_endpoint_lists_only_the_callers_own_and_no_token(registered):
 
 def test_a_session_idle_past_the_timeout_is_rejected_and_deleted(registered, monkeypatch):
     monkeypatch.setattr(config, "SESSION_IDLE_TIMEOUT_DAYS", 7)
-    token = registered.cookies.get(SESSION_COOKIE)
+    # sessions.token stores sha256(token), not the raw cookie value (tracker D1) -- every direct
+    # SQL touch in this file has to hash it the same way auth.py does before comparing.
+    token = _hash_token(registered.cookies.get(SESSION_COOKIE))
     stale = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     with db.get_db() as conn:
         conn.execute("UPDATE sessions SET last_seen_at = ? WHERE token = ?", (stale, token))
@@ -102,7 +104,7 @@ def test_a_session_idle_past_the_timeout_is_rejected_and_deleted(registered, mon
 
 def test_last_seen_at_advances_after_the_touch_interval_but_not_before(registered, monkeypatch):
     monkeypatch.setattr(config, "SESSION_TOUCH_INTERVAL_SEC", 300)
-    token = registered.cookies.get(SESSION_COOKIE)
+    token = _hash_token(registered.cookies.get(SESSION_COOKIE))
 
     recent = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
     with db.get_db() as conn:

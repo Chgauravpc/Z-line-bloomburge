@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import db
+from server import config, db
 from server.routers import auth, keys
 
 ALICE = {"username": "alice_d3", "password": "alice-password-123"}
@@ -19,6 +19,11 @@ BOB = {"username": "bob_d3", "password": "bob-password-123"}
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    # Post-merge with origin/main's A5 (closed registration): the first account on an empty
+    # database bootstraps as admin regardless of mode, but every registration after that
+    # needs an invite code under the "invite" default -- these tests just want two ordinary
+    # accounts, the same way tests/test_user_directory.py opts out of the gate.
+    monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
     db.init_db()
     application = FastAPI()
     application.include_router(auth.router)
