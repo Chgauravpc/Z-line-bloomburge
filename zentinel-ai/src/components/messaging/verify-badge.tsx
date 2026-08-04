@@ -31,11 +31,12 @@ export function VerifyBadge({ peer }: { peer: string }) {
       try {
         const own = olmMessenger.getOwnIdentityKeys();
         const theirs = await keysRepository.identity(peer);
-        const fingerprint = await computeFingerprint(theirs.identityCurve25519, theirs.identityEd25519);
-        if (cancelled) return;
-        setOwnFingerprint(
-          own ? await computeFingerprint(own.curve25519, own.ed25519) : null,
+        const fingerprint = await computeFingerprint(
+          theirs.identityCurve25519,
+          theirs.identityEd25519,
         );
+        if (cancelled) return;
+        setOwnFingerprint(own ? await computeFingerprint(own.curve25519, own.ed25519) : null);
         setPeerFingerprint(fingerprint);
         setStatus(await getVerificationStatus(peer, fingerprint));
       } catch (e) {
@@ -110,8 +111,8 @@ export function VerifyBadge({ peer }: { peer: string }) {
             <div className="mono break-all">{peerFingerprint ?? "—"}</div>
           </div>
           <p className="mb-2 text-muted-foreground">
-            Compare both codes with {peer} over a channel this server does not control (in
-            person, a phone call). Only mark verified if they match exactly.
+            Compare both codes with {peer} over a channel this server does not control (in person, a
+            phone call). Only mark verified if they match exactly.
           </p>
           <button
             onClick={confirm}
