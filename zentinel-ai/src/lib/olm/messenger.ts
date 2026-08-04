@@ -13,6 +13,67 @@ function b64ToBytes(b64: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return arr;
 }
+function hexToBytes(hex: string): Uint8Array {
+  const arr = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < arr.length; i++) arr[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return arr;
+}
+
+/**
+ * The message log used to be written to IndexedDB as plain `text` (tracker D2): the server
+ * only ever holds ciphertext, so the browser ended up the one place a permanent, readable
+ * transcript existed -- anyone with access to the device's browser storage (devtools, a
+ * malicious extension, another local user profile) could read every message without touching
+ * Olm at all. The rest of this file already encrypts everything else that reaches IndexedDB --
+ * `account.pickle(pickleKey)` and `session.pickle(pickleKey)` -- so the fix is to bring the
+ * message log in line with that, not to invent a new pattern.
+ *
+ * Deriving a *separate* key via HKDF, rather than reusing `pickleKey` directly as an AES key,
+ * keeps the two uses domain-separated: Olm's own pickle cipher and this file's AES-GCM layer
+ * never share key material, so a weakness or bug in either can't leak into the other.
+ */
+async function deriveMessageLogKey(pickleKeyHex: string): Promise<CryptoKey> {
+  const ikm = await crypto.subtle.importKey(
+    "raw",
+    hexToBytes(pickleKeyHex) as BufferSource,
+    "HKDF",
+    false,
+    ["deriveKey"],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: new Uint8Array(0),
+      info: new TextEncoder().encode("zt-message-log-v1"),
+    },
+    ikm,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+// The shape actually written to the "messages" IndexedDB store: ciphertext + a fresh
+// per-message IV, never plaintext. `MessageRow` (idb.ts) stays the *decrypted* shape the rest
+// of the app already depends on (ThreadView renders `.text` directly) -- only this file needs
+// to know the on-disk representation differs from it.
+type StoredMessageRow = {
+  id?: number;
+  convoKey: string;
+  peer: string;
+  direction: "sent" | "recv";
+  iv: string;
+  ciphertext: string;
+  ts: string;
+  serverMsgId: number | null;
+};
+
+// A row written before this fix shipped: plaintext `text`, no `iv`/`ciphertext`. Recognised so
+// existing local history is not silently dropped -- it displays once more, in the clear, and is
+// re-written encrypted the next time that conversation logs a message (logMessage always writes
+// the new, encrypted shape).
+type LegacyPlaintextRow = { ciphertext?: undefined; text: string };
 
 async function derivePickleKey(
   password: string,
@@ -39,15 +100,45 @@ function sessionConvoKey(me: string, peer: string): string {
   return `${me}::${peer}`;
 }
 
+// The exact string a one-time key's signature covers, both when signing (publish) and
+// verifying (claim). Binding keyId and publicKey together stops a server from pairing a valid
+// signature with a different key than the one it was made for.
+function otkSignedPayload(keyId: string, publicKey: string): string {
+  return `${keyId}:${publicKey}`;
+}
+
+// Olm's `Utility` is a WASM object that must be explicitly `free()`d -- it does not participate
+// in JS garbage collection. `ed25519_verify` throws on a bad signature rather than returning
+// false, so this wrapper turns "did it throw" into the boolean callers actually want.
+function verifyEd25519(key: string, message: string, signature: string): boolean {
+  const utility = new Olm.Utility();
+  try {
+    utility.ed25519_verify(key, message, signature);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    utility.free();
+  }
+}
+
 class OlmMessenger {
   private olmReady = false;
   private account: OlmAccount | null = null;
   private pickleKey: string | null = null;
   private username: string | null = null;
   private sessionCache: Record<string, OlmSession> = {};
+  private messageLogKey: CryptoKey | null = null;
 
   get currentUser(): string | null {
     return this.username;
+  }
+
+  // For the fingerprint-verification UI (tracker D3): the local device's own identity keys,
+  // to render alongside a contact's so the two can be compared.
+  getOwnIdentityKeys(): { curve25519: string; ed25519: string } | null {
+    if (!this.account) return null;
+    return JSON.parse(this.account.identity_keys());
   }
 
   private async olmInit() {
@@ -65,7 +156,14 @@ class OlmMessenger {
     const otks = (
       JSON.parse(this.account.one_time_keys()) as { curve25519: Record<string, string> }
     ).curve25519;
-    const oneTimeKeys = Object.entries(otks).map(([keyId, publicKey]) => ({ keyId, publicKey }));
+    // Sign each one-time key with this account's own ed25519 identity key (tracker D3) --
+    // without this, the server could hand a claimant a one-time key it fabricated itself and
+    // silently MITM the first message of a new conversation.
+    const oneTimeKeys = Object.entries(otks).map(([keyId, publicKey]) => ({
+      keyId,
+      publicKey,
+      signature: this.account!.sign(otkSignedPayload(keyId, publicKey)),
+    }));
     await keysRepository.publish({
       identityCurve25519: idKeys.curve25519,
       identityEd25519: idKeys.ed25519,
@@ -137,6 +235,13 @@ class OlmMessenger {
     this.pickleKey = null;
     this.username = null;
     this.sessionCache = {};
+    this.messageLogKey = null;
+  }
+
+  private async getMessageLogKey(): Promise<CryptoKey> {
+    if (!this.pickleKey) throw new Error("not logged in");
+    if (!this.messageLogKey) this.messageLogKey = await deriveMessageLogKey(this.pickleKey);
+    return this.messageLogKey;
   }
 
   private async loadSession(peer: string): Promise<OlmSession | null> {
@@ -170,6 +275,18 @@ class OlmMessenger {
     if (!claim.oneTimeKey) {
       throw new Error(
         `${peer} has no available prekeys right now — ask them to open Messages once to publish more, then retry`,
+      );
+    }
+    // Verify the one-time key was actually signed by the peer's own ed25519 identity key
+    // before trusting it (tracker D3). A server that fabricates or substitutes a one-time key
+    // to MITM this session cannot produce a valid signature without the peer's private key, so
+    // this is the check that makes fetching `identityEd25519` do something -- previously it was
+    // read and never used.
+    const { keyId, publicKey, signature } = claim.oneTimeKey;
+    if (!verifyEd25519(claim.identityEd25519, otkSignedPayload(keyId, publicKey), signature)) {
+      throw new Error(
+        `${peer}'s one-time key failed signature verification — refusing to start a session ` +
+          `(either the server tampered with it, or ${peer} is on a build from before signing shipped)`,
       );
     }
     const session = new Olm.Session();
@@ -212,23 +329,63 @@ class OlmMessenger {
     serverMsgId: number | null,
   ) {
     if (!this.username) return;
+    const key = await this.getMessageLogKey();
+    // A fresh IV per message, never reused -- AES-GCM's confidentiality guarantee depends on it.
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: iv as BufferSource },
+      key,
+      new TextEncoder().encode(text) as BufferSource,
+    );
     await idbPut("messages", {
       convoKey: sessionConvoKey(this.username, peer),
       peer,
       direction,
-      text,
+      iv: bytesToB64(iv),
+      ciphertext: bytesToB64(new Uint8Array(ciphertext)),
       ts,
       serverMsgId,
-    } satisfies MessageRow);
+    } satisfies StoredMessageRow);
   }
 
   async loadMessageLog(peer: string): Promise<MessageRow[]> {
     if (!this.username) return [];
-    const rows = await idbGetAllByIndex<MessageRow>(
+    const key = await this.getMessageLogKey();
+    const stored = await idbGetAllByIndex<StoredMessageRow | LegacyPlaintextRow>(
       "messages",
       "convoKey",
       sessionConvoKey(this.username, peer),
     );
+
+    const rows: MessageRow[] = [];
+    for (const row of stored) {
+      if (row.ciphertext === undefined) {
+        // Pre-fix row: already plaintext on disk. Surface it as-is; the next time this
+        // conversation logs a message it is written back through the encrypted path above.
+        rows.push(row as unknown as MessageRow);
+        continue;
+      }
+      try {
+        const plaintext = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: b64ToBytes(row.iv) as BufferSource },
+          key,
+          b64ToBytes(row.ciphertext) as BufferSource,
+        );
+        rows.push({
+          id: row.id,
+          convoKey: row.convoKey,
+          peer: row.peer,
+          direction: row.direction,
+          text: new TextDecoder().decode(plaintext),
+          ts: row.ts,
+          serverMsgId: row.serverMsgId,
+        });
+      } catch (e) {
+        // Wrong key (shouldn't happen -- derived from the same login password) or a corrupted
+        // row. Drop that one message rather than fail the whole thread.
+        console.error("failed to decrypt a stored message log entry", e);
+      }
+    }
     return rows.sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
   }
 }

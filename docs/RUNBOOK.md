@@ -485,6 +485,55 @@ Migration 3 is additive-only (new columns with defaults, new tables), so an olde
 would in fact still function against it, but the safer path if you need to roll back is
 restoring the pre-migration backup, not fighting the guard.
 
+### 5.1 Backing it up (`server/backup_db.py`)
+
+```bash
+export ZLCG_BACKUP_KEY=$(.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
+# store that key in a secrets manager / password manager -- it is never written to disk here,
+# the same rule FERC_API_KEY and OPENROUTER_API_KEY already follow (section 1). Losing the key
+# means every backup taken with it is unrecoverable; losing the *backups* means nothing, they
+# are just old snapshots.
+
+.venv/Scripts/python.exe -m server.backup_db --dest backups --keep 14
+```
+
+Run on a schedule (cron, Windows Task Scheduler, or a CI scheduled job) — this repo does not
+start a background thread for it, on purpose: the server is single-process by construction
+(section 9), and a backup competing with the request loop for the same SQLite file is exactly
+the kind of shared-state hazard `--workers 1` already warns about. A standalone script invoked
+externally has no such interaction.
+
+Each run takes one **hot** backup (`sqlite3.Connection.backup()` — safe against a live writer,
+no need to stop uvicorn first) and encrypts it with `ZLCG_BACKUP_KEY` before it touches disk, so
+the file that leaves the machine for offsite storage is never plaintext. `--keep 14` deletes all
+but the 14 most recent backups on every run.
+
+**Restore:**
+
+```python
+from pathlib import Path
+from server.backup_db import restore
+restore(Path("backups/zlcg-20260802T120000Z.db.enc"), Path("zlcg.db.restored"))
+```
+
+Stop uvicorn first, then move the restored file over the live `zlcg.db`. `restore()` refuses
+outright (raises, does not write partial output) if the key is wrong or the file was tampered
+with — Fernet is authenticated, so a bad decrypt is detected rather than producing corrupted
+SQLite bytes that fail confusingly later.
+
+**What this does not cover, and why:**
+
+| Gap | Why it is not solved here |
+|---|---|
+| Encryption at rest for the **live** `zlcg.db` file (not just backups) | `sqlcipher3-binary` — the option that gives SQLite transparent whole-file encryption — ships no Windows wheel for any Python this project uses (checked against both system 3.9 and the `.venv` 3.13). A dependency most of the team cannot `pip install` is the wrong trade. Use OS/volume-level encryption instead (BitLocker on Windows, LUKS on Linux, or the cloud provider's disk encryption) on whatever host runs uvicorn in production — that is portable and gets the same result for a single-file database. |
+| Replication / high availability | Needs a database built for it (streaming WAL shipping, a managed Postgres with read replicas), not a script bolted onto SQLite. `server/backup_db.py` gives you point-in-time snapshots, not zero-downtime failover. If the team wants real replication and PITR later, migrating `zlcg.db` to a managed Postgres (e.g. Supabase) is the natural path — that is a separate, larger decision and its own ticket, not part of this. |
+| Offsite copy | This script only writes locally. Ship the encrypted `.enc` files to offsite storage (S3, another host, etc.) as a separate step — safe to automate precisely because they are already encrypted before they leave `backups/`. |
+
+Session tokens (`sessions.token`) are hashed (SHA-256) before they ever reach the database, the
+same way passwords are — see `server/auth.py`'s `_hash_token`. That closes the highest-value
+secret that a leaked `zlcg.db` copy would otherwise hand over directly (a working, unexpired
+login for every account), independent of whether the file itself is encrypted.
+
 ---
 
 ## 6. Routes

@@ -31,9 +31,14 @@ def _register(client, username):
 
 
 def _publish(client, n=1):
+    # `signature` is required on every OneTimeKeyIn since tracker D3 (server/routers/keys.py) --
+    # these tests exercise rate limits and caps, not signature verification (that's client-side,
+    # in zentinel-ai's messenger.ts), so a dummy value is fine here.
     return client.post("/api/keys/publish", json={
         "identityCurve25519": "curve", "identityEd25519": "ed25519",
-        "oneTimeKeys": [{"keyId": f"k{i}", "publicKey": f"pub{i}"} for i in range(n)],
+        "oneTimeKeys": [
+            {"keyId": f"k{i}", "publicKey": f"pub{i}", "signature": f"sig{i}"} for i in range(n)
+        ],
     })
 
 

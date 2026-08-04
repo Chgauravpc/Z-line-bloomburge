@@ -81,6 +81,7 @@ PROTECTED = [
     ("GET", "/api/history/{ticker}", "/api/history/AAPL", {}),
     ("GET", "/api/keys/claim/{username}", "/api/keys/claim/someone", {}),
     ("GET", "/api/keys/count", "/api/keys/count", {}),
+    ("GET", "/api/keys/identity/{username}", "/api/keys/identity/someone", {}),
     ("GET", "/api/messages/history/{username}", "/api/messages/history/someone", {}),
     ("GET", "/api/model/download/{token}", "/api/model/download/whatever", {}),
     ("GET", "/api/news", "/api/news", {}),

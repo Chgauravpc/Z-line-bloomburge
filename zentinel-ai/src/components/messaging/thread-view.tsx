@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CornerDownLeft, ShieldCheck } from "lucide-react";
 import { useThread } from "@/hooks/use-messages";
+import { VerifyBadge } from "./verify-badge";
 
 export function ThreadView({ peer }: { peer: string | null }) {
   const { rows, loading, send } = useThread(peer);
@@ -27,6 +28,10 @@ export function ThreadView({ peer }: { peer: string | null }) {
 
   return (
     <div className="flex flex-1 flex-col">
+      <div className="hairline-b flex items-center justify-between px-4 py-2">
+        <span className="text-[11px] font-medium">{peer}</span>
+        <VerifyBadge peer={peer} />
+      </div>
       <div ref={scrollRef} className="flex-1 space-y-2 overflow-y-auto p-4">
         {loading && rows.length === 0 && (
           <div className="text-center text-[11px] text-muted-foreground">Loading history…</div>

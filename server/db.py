@@ -96,7 +96,22 @@ CREATE TABLE user_profiles (
 );
 """
 
-# Append only. Migration N moves the schema from user_version N-1 to N.
+# One-time keys were published and claimed with no signature (tracker D3): the server fetched
+# a claimant's ed25519 identity key and never used it for anything, so a compromised or
+# malicious server could hand out a one-time key it fabricated itself and MITM the very first
+# message of a conversation. `signature` holds an ed25519 signature, made by the publishing
+# client over `f"{keyId}:{publicKey}"` with its own identity key, that the *claiming* client
+# verifies before trusting the key (server/routers/keys.py, zentinel-ai's messenger.ts). A
+# default of '' rather than NULL keeps the column NOT NULL -- rows published before this
+# migration simply fail verification on the client (fail closed) rather than the migration
+# needing to backfill a signature nobody can retroactively produce.
+_OTK_SIGNATURES = """
+ALTER TABLE one_time_keys ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+"""
+
+# Append only. Migration N moves the schema from user_version N-1 to N. Independent of
+# _OTK_SIGNATURES above -- neither touches a table or column the other does -- so the two
+# merge as sibling migrations (3 and 4) rather than one absorbing the other.
 _AUTH_HARDENING = """
 -- Authorization, session forensics, an audit trail, registration control and counters.
 --
@@ -190,6 +205,7 @@ CREATE INDEX idx_usage_counters_updated ON usage_counters(updated_at);
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
+    _OTK_SIGNATURES,
     _AUTH_HARDENING,
 ]
 

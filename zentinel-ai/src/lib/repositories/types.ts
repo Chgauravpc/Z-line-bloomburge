@@ -198,8 +198,10 @@ export type MessageOut = {
   createdAt: string;
 };
 
-export type OneTimeKeyIn = { keyId: string; publicKey: string };
-export type OneTimeKeyOut = { keyId: string; publicKey: string };
+// `signature` is an ed25519 signature (by the publisher's own identity key) over
+// `${keyId}:${publicKey}` -- see server/db.py migration 3 and zentinel-ai's messenger.ts.
+export type OneTimeKeyIn = { keyId: string; publicKey: string; signature: string };
+export type OneTimeKeyOut = { keyId: string; publicKey: string; signature: string };
 
 export type PublishKeysRequest = {
   identityCurve25519: string;
@@ -211,6 +213,11 @@ export type ClaimResponse = {
   identityCurve25519: string;
   identityEd25519: string;
   oneTimeKey: OneTimeKeyOut | null;
+};
+
+export type IdentityResponse = {
+  identityCurve25519: string;
+  identityEd25519: string;
 };
 
 /** One prior turn replayed to the copilot so a follow-up question keeps its referent. */
