@@ -19,8 +19,7 @@ CREDS = {"username": "cookie_probe", "password": "probe-password-123"}
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+def client(zlcg_db):
     db.init_db()
     app = FastAPI()
     app.include_router(auth.router)
@@ -83,7 +82,7 @@ def test_the_first_account_on_an_empty_database_is_an_admin(client):
     client.post("/api/auth/register", json=CREDS)
     with db.get_db() as conn:
         row = conn.execute(
-            "SELECT app_role FROM users WHERE username = ?", (CREDS["username"],)).fetchone()
+            "SELECT app_role FROM users WHERE username = %s", (CREDS["username"],)).fetchone()
     assert row["app_role"] == "admin"
 
 

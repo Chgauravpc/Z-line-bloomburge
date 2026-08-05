@@ -43,8 +43,8 @@ def list_users(q: str | None = None, user=Depends(get_current_user)):
             rows = db.execute(
                 """SELECT DISTINCT u.username FROM messages m
                    JOIN users u ON u.id = (
-                       CASE WHEN m.sender_id = ? THEN m.recipient_id ELSE m.sender_id END)
-                   WHERE m.sender_id = ? OR m.recipient_id = ?
+                       CASE WHEN m.sender_id = %s THEN m.recipient_id ELSE m.sender_id END)
+                   WHERE m.sender_id = %s OR m.recipient_id = %s
                    ORDER BY u.username""",
                 (user["id"], user["id"], user["id"]),
             ).fetchall()
@@ -53,8 +53,8 @@ def list_users(q: str | None = None, user=Depends(get_current_user)):
                 raise HTTPException(
                     400, f"q must be at least {config.USER_DIRECTORY_MIN_QUERY} characters")
             rows = db.execute(
-                """SELECT username FROM users WHERE id != ? AND username LIKE ? ESCAPE '\\'
-                   ORDER BY username LIMIT ?""",
+                """SELECT username FROM users WHERE id != %s AND username LIKE %s ESCAPE '\\'
+                   ORDER BY username LIMIT %s""",
                 (user["id"], q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
                  config.USER_DIRECTORY_MAX_RESULTS),
             ).fetchall()
@@ -73,17 +73,17 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
 
     with get_db() as db:
         recipient = db.execute(
-            "SELECT id FROM users WHERE username = ?", (body.recipientUsername,)
+            "SELECT id FROM users WHERE username = %s", (body.recipientUsername,)
         ).fetchone()
         if recipient is None:
             raise HTTPException(404, "no such user")
         now = datetime.now(timezone.utc).isoformat()
         cur = db.execute(
             """INSERT INTO messages (sender_id, recipient_id, msg_type, ciphertext, created_at)
-               VALUES (?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s) RETURNING id""",
             (user["id"], recipient["id"], body.msgType, body.ciphertext, now),
         )
-        msg_id = cur.lastrowid
+        msg_id = cur.fetchone()["id"]
 
     # Sender, recipient and message id -- NEVER the ciphertext. The server cannot read it,
     # and an audit log is not the place to start keeping a copy.
@@ -109,7 +109,7 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
 @router.get("/api/messages/history/{username}", response_model=List[MessageOut])
 def message_history(username: str, user=Depends(get_current_user)):
     with get_db() as db:
-        peer = db.execute("SELECT id, username FROM users WHERE username = ?", (username,)).fetchone()
+        peer = db.execute("SELECT id, username FROM users WHERE username = %s", (username,)).fetchone()
         if peer is None:
             raise HTTPException(404, "no such user")
         rows = db.execute(
@@ -117,13 +117,13 @@ def message_history(username: str, user=Depends(get_current_user)):
                FROM messages
                JOIN users s ON s.id = messages.sender_id
                JOIN users r ON r.id = messages.recipient_id
-               WHERE (messages.sender_id = ? AND messages.recipient_id = ?)
-                  OR (messages.sender_id = ? AND messages.recipient_id = ?)
+               WHERE (messages.sender_id = %s AND messages.recipient_id = %s)
+                  OR (messages.sender_id = %s AND messages.recipient_id = %s)
                ORDER BY messages.created_at ASC""",
             (user["id"], peer["id"], peer["id"], user["id"]),
         ).fetchall()
         db.execute(
-            "UPDATE messages SET delivered = 1 WHERE recipient_id = ? AND sender_id = ?",
+            "UPDATE messages SET delivered = 1 WHERE recipient_id = %s AND sender_id = %s",
             (user["id"], peer["id"]),
         )
 

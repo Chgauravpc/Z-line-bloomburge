@@ -637,7 +637,9 @@ helps (C). Revisit after both.
 | §6 B — feed it to the copilots | ✅ Done | Profile appended LAST to both prompts and framed as emphasis, so a preference cannot outrank a data caveat. A user who set nothing gets a byte-identical prompt; a broken profile table answers unpersonalised rather than 500ing |
 | §6 C — re-arrange surfaces | 🟡 Part | **3 of the 5 things §6.5 lists.** Done: tab order, screener sector default, alert threshold -- ordering never hides, and filters may only ever WIDEN. Not done: the default sector on the other five filtering tabs (universe, earnings, feed, heatmap, news), and the order model types are offered in |
 | §6 D — AI suggests, user confirms | ✅ Done | Suggests sectors from the WATCHLIST -- no usage tracking exists, and adding some is a data-collection decision rather than a step in this plan. Aggregate counts only leave the browser; thin evidence is labelled; accepting is an ordinary `PUT /api/profile`, so there is no apply path at all |
-| **Authentication & authorization hardening** (§9, docs/plans/AUTH-HARDENING-PLAN.md) | ✅ Delivered | All 7 phases. A1 route auth, A2 per-user LLM budget, A3 owner-bound modeling artefacts, A5 invite-gated registration, A6 rate limiting, A7 security headers, A9 session lifecycle, A10 audit trail, A11 docs gate, D5 user-directory search, D8 one-time-key caps. Decided explicitly against Supabase (§9, ARCHITECTURE §9) |
+| **Authentication & authorization hardening** (§9, docs/plans/AUTH-HARDENING-PLAN.md) | ✅ Delivered | All 7 phases. A1 route auth, A2 per-user LLM budget, A3 owner-bound modeling artefacts, A5 invite-gated registration, A6 rate limiting, A7 security headers, A9 session lifecycle, A10 audit trail, A11 docs gate, D5 user-directory search, D8 one-time-key caps. Decided explicitly against Supabase **as an identity provider** (§9, ARCHITECTURE §9) — a separate question from where `zlcg.db` is hosted, see the next row |
+| **D3 — first-write-wins on identity keys + automatic TOFU pinning** | ✅ Delivered | `POST /api/keys/rotate-identity` + `identity_key_history` (migration 5), layered alongside the manual fingerprint verification PR #92 already shipped. `publish_keys` refuses a changed identity key with 409 instead of silently overwriting it |
+| **D1 — `zlcg.db` moved from SQLite to Postgres/Supabase** | ✅ Delivered | `server/db.py` rewritten on `psycopg`; every zlcg.db-touching query in `auth.py`/`audit.py`/`ratelimit.py`/`admin_cli.py`/`routers/{auth,admin,health,keys,messages,profile}.py` ported. Hard cutover, no SQLite fallback — the ~25 test files that used to spin up a per-test SQLite file now reset a shared test Postgres schema instead (`tests/conftest.py`'s `zlcg_db` fixture); CI's `pytest`/`coverage`/`docker-build` jobs each run a `postgres:16-alpine` service container. `server/migrate_to_postgres.py` is the one-shot data migration for an existing deployment's real accounts. **This is a database-hosting decision, not an identity-provider one** — see the note in ARCHITECTURE.md §9 distinguishing the two; the identity-provider rejection above is untouched |
 
 ## 9. Delivered: Authentication & Authorization Hardening
 
@@ -679,14 +681,26 @@ hole, not a product change. Do not read "every route now requires a session" as 
 regression to justify walking back; it never changed what anyone using the actual terminal
 experiences.
 
-**The Supabase decision, briefly** (full reasoning and the adoption-trigger table in
-ARCHITECTURE.md §9): considered and rejected. Every finding in scope was local enforcement
-code an identity provider would leave untouched, and the one genuine argument for it (email
-verification) dissolved once registration closed behind invite codes instead. Moving `users`
-alone would need a cross-database join four other tables in the one irreplaceable database
-cannot do. Revisit only if self-serve external signup, contractual MFA, SSO, or more than one
-uvicorn worker/host becomes real — see the trigger table for the narrow migration path if
-that day comes.
+**The Supabase-as-identity-provider decision, briefly** (full reasoning and the
+adoption-trigger table in ARCHITECTURE.md §9): considered and rejected. Every finding in
+scope was local enforcement code an identity provider would leave untouched, and the one
+genuine argument for it (email verification) dissolved once registration closed behind
+invite codes instead. Moving `users` alone would need a cross-database join four other
+tables in the one irreplaceable database cannot do. Revisit only if self-serve external
+signup, contractual MFA, SSO, or more than one uvicorn worker/host becomes real — see the
+trigger table for the narrow migration path if that day comes. **Unmodified by D1 below** —
+that is a different question (where the bytes live, not who verifies identity), and
+ARCHITECTURE.md §9 now has a note distinguishing the two explicitly, since this repo's own
+notes conflated them once already while re-litigating a stalled PR.
+
+**D1 — `zlcg.db` on Postgres/Supabase, briefly:** delivered separately from the above.
+`zlcg.db` (accounts, sessions, E2EE keys, messages, profiles) now runs on a managed Postgres
+instance (Supabase in production) rather than a local SQLite file, purely for the
+backup/PITR/encryption-at-rest that instance provides natively (docs/RUNBOOK.md §5.1) — the
+gap D1 in `docs/INDUSTRY-READINESS-TRACKER.csv` named. Every line of `auth.py`'s own bcrypt/session
+logic is unchanged and still runs in this process; nothing about this is Supabase Auth, SSO,
+or an external identity provider. All six tables moved together as one unit, which is why the
+cross-database-join objection above does not apply here.
 
 **What is explicitly NOT built, and should not be re-proposed without new information** (§11
 of the plan has the full list and the argument behind each): multi-tenancy / row-level
@@ -694,7 +708,10 @@ security beyond `user`/`admin`; SSO, SAML, SCIM, MFA/TOTP; password reset by ema
 no email column, and `admin_cli.py reset-password` covers a handful of known people); an
 audit-log UI (the table plus the admin endpoint is the answer); a global per-IP rate limiter
 on every route (argued against — the abusable routes are bounded individually, and a limiter
-loose enough not to break the grid protects nothing); moving anything to Postgres/Supabase;
-enforcing the CSP without a browser check first; per-session revocation (only "list mine" and
-"sign out everywhere" exist — a token prefix would be the obvious next step and the wrong
+loose enough not to break the grid protects nothing); Supabase (or any) as an **identity
+provider** — SSO/email verification/hosted auth, see the decision above, now delivered
+separately as D1's *data-hosting* move (`zlcg.db` itself now runs on Postgres/Supabase — do
+not read this bullet as still true of that); enforcing the CSP without a browser check
+first; per-session revocation (only "list mine" and "sign out everywhere" exist — a token
+prefix would be the obvious next step and the wrong
 one, narrowing a brute force for no benefit the user can act on).

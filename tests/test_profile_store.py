@@ -9,8 +9,8 @@ ladder actually carries a second migration rather than merely existing.
 """
 
 import json
-import sqlite3
 
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -21,8 +21,7 @@ from server.routers import profile as profile_router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "profiles.db")
+def client(zlcg_db, monkeypatch):
     db.init_db()
     # A5: test_one_users_profile_is_not_another_users registers a SECOND user ("ada" is the
     # bootstrap admin here); this file is about profile isolation, not registration control.
@@ -39,32 +38,33 @@ def authed(client):
     return client
 
 
-def test_the_ladder_carries_the_second_migration(tmp_path):
+def test_the_ladder_carries_the_second_migration(zlcg_db):
     """P1-a existed so that this moment would be ordinary. It is the first append -- later
     appends (auth hardening) are covered by their own tests in test_db_migrations.py, so this
     one only pins that migration 2 specifically still lands `user_profiles`."""
-    path = tmp_path / "ladder.db"
-    assert db.init_db(path) == len(db.MIGRATIONS)
-    with sqlite3.connect(path) as conn:
+    assert db.init_db(zlcg_db) == len(db.MIGRATIONS)
+    with psycopg.connect(zlcg_db) as conn:
         tables = {r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public'")}
     assert "user_profiles" in tables
 
 
-def test_an_existing_v1_database_gains_the_table_without_losing_accounts(tmp_path):
+def test_an_existing_v1_database_gains_the_table_without_losing_accounts(zlcg_db):
     """The upgrade path for a database that has already shipped: it is at version 1 with real
     users in it, and migration 2 must add a table beside them rather than disturb them."""
-    path = tmp_path / "upgrade.db"
-    with sqlite3.connect(path) as conn:
-        conn.executescript(db.MIGRATIONS[0])
-        conn.execute("PRAGMA user_version = 1")
-        conn.execute("INSERT INTO users (username, password_hash, created_at) VALUES (?,?,?)",
-                     ("ada", b"hash", "2026-01-01T00:00:00Z"))
-        conn.commit()
+    with psycopg.connect(zlcg_db, autocommit=True) as conn:
+        conn.execute(db.MIGRATIONS[0])
+        conn.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (%s,%s,%s)",
+            ("ada", b"hash", "2026-01-01T00:00:00Z"))
 
-    assert db.init_db(path) == len(db.MIGRATIONS)
+    assert db.init_db(zlcg_db) == len(db.MIGRATIONS)
 
-    with sqlite3.connect(path) as conn:
+    with psycopg.connect(zlcg_db) as conn:
         assert conn.execute("SELECT username FROM users").fetchall() == [("ada",)]
         assert conn.execute("SELECT COUNT(*) FROM user_profiles").fetchone()[0] == 0
 
@@ -143,13 +143,12 @@ def test_one_users_profile_is_not_another_users(client):
     assert client.get("/api/profile").json()["profile"]["role"] is None
 
 
-def test_a_corrupt_industries_column_reads_as_absent_rather_than_crashing(authed, tmp_path):
+def test_a_corrupt_industries_column_reads_as_absent_rather_than_crashing(authed):
     """The row could predate a vocabulary change or have been edited by hand. This database
     cannot be rebuilt, so a bad value must degrade rather than take the endpoint down."""
     authed.put("/api/profile", json={"role": "credit", "industries": ["Utilities"]})
-    with sqlite3.connect(db.DB_PATH) as conn:
-        conn.execute("UPDATE user_profiles SET industries = ?", ("not json at all",))
-        conn.commit()
+    with db.get_db() as conn:
+        conn.execute("UPDATE user_profiles SET industries = %s", ("not json at all",))
     got = authed.get("/api/profile")
     assert got.status_code == 200
     assert got.json()["profile"]["industries"] == []
@@ -175,11 +174,12 @@ def test_the_copilots_read_the_profile_through_the_shared_seam():
 
 
 def test_the_industries_column_is_json_so_it_can_be_read_back_as_a_list(authed):
-    """SQLite has no array type; the choice is JSON in TEXT. Pinned so a future change to a
-    delimited string does not silently break every profile already stored."""
+    """No native array type predates the move to Postgres (server/db.py's migration 2
+    comment). Pinned so a future change to a delimited string does not silently break every
+    profile already stored."""
     authed.put("/api/profile", json={"industries": ["Utilities", "Energy"]})
-    with sqlite3.connect(db.DB_PATH) as conn:
-        raw = conn.execute("SELECT industries FROM user_profiles").fetchone()[0]
+    with db.get_db() as conn:
+        raw = conn.execute("SELECT industries FROM user_profiles").fetchone()["industries"]
     assert json.loads(raw) == ["Utilities", "Energy"]
 
 
@@ -209,7 +209,7 @@ def test_the_defaults_ship_with_the_profile(authed):
     assert tuned["alertThresholdPct"] == 1.5
 
 
-def test_the_alerts_endpoint_applies_and_reports_the_users_threshold(tmp_path, monkeypatch):
+def test_the_alerts_endpoint_applies_and_reports_the_users_threshold(zlcg_db, monkeypatch):
     """The header has to name the cut that was actually used, or the UI shows one number while
     the endpoint applied another -- which is worse than not personalising at all.
 
@@ -219,7 +219,6 @@ def test_the_alerts_endpoint_applies_and_reports_the_users_threshold(tmp_path, m
     from server import stream_client
     from server.routers import news as news_router
 
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "alerts.db")
     db.init_db()
     monkeypatch.setattr(stream_client, "merged_quotes",
                         lambda: {"AAA": {"p": 10.0, "chg": 2.0}, "BBB": {"p": 20.0, "chg": 5.0}})

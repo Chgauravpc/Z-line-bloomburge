@@ -26,8 +26,7 @@ from server.routers import profile as profile_router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prompts.db")
+def client(zlcg_db, monkeypatch):
     db.init_db()
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(config, "MODELING_ENABLED", True)

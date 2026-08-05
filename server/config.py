@@ -1975,14 +1975,13 @@ WIRE_FEEDS = [
 # a deploy pipeline (O4) or a future per-environment default can key off explicitly.
 ZLCG_ENV = _env_str("ZLCG_ENV", "development")
 
-# Where the five SQLite files (zlcg.db, ferc.db, eia.db, puc.db, rag.db) live. Empty string
+# Where the four remaining SQLite caches (ferc.db, eia.db, puc.db, rag.db) live. Empty string
 # (the default) preserves today's behaviour exactly -- each store keeps resolving its path
 # relative to the repo root, same as before this existed. Set for a container deploy so the
-# data directory is a mounted volume rather than baked into the image layer. zlcg.db is the
-# one of the five that is NOT safely disposable (see server/db.py's module docstring) --
-# pointing this at ephemeral container storage for that file specifically still depends on
-# the Supabase migration tracked in docs/plans/DATA-PROTECTION-SUPABASE.md; the other four are
-# rebuildable caches and only need a persistent volume, not a different backing store.
+# data directory is a mounted volume rather than baked into the image layer. `zlcg.db` is NOT
+# among them -- it moved to Postgres/Supabase (server/db.py's module docstring), addressed by
+# `DATABASE_URL`, not a path under this directory. These four are rebuildable caches and only
+# need a persistent volume, not a different backing store.
 ZLCG_DATA_DIR = _env_str("ZLCG_DATA_DIR", "")
 
 

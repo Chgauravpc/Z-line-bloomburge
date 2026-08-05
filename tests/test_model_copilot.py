@@ -28,11 +28,10 @@ def clean_stores():
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
+def _db(zlcg_db):
     # chat() now calls the real llm_budget.decline_reason() before reaching llm.run_tools
     # (unless a test stubs it), which is backed by zlcg.db -- every test in this file needs
     # its own database, or a subset of them would silently touch the real one.
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "model_copilot.db")
     db.init_db()
 
 
@@ -54,7 +53,7 @@ def authed(client):
     client.app.include_router(auth_router.router)
     client.post("/api/auth/register", json={"username": "modeltest", "password": "correct-horse-1"})
     with db.get_db() as conn:
-        row = conn.execute("SELECT id FROM users WHERE username = ?", ("modeltest",)).fetchone()
+        row = conn.execute("SELECT id FROM users WHERE username = %s", ("modeltest",)).fetchone()
     return client, row["id"]
 
 

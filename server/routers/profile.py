@@ -43,7 +43,7 @@ class ProfileBody(BaseModel):
 def _read(user_id: int) -> dict:
     with get_db() as conn:
         row = conn.execute(
-            "SELECT role, intent, industries FROM user_profiles WHERE user_id = ?",
+            "SELECT role, intent, industries FROM user_profiles WHERE user_id = %s",
             (user_id,)).fetchone()
     if row is None:
         return {"role": None, "intent": None, "industries": []}
@@ -80,10 +80,10 @@ def profile_for(user) -> dict:
     database being unavailable, because to every caller those mean the same thing -- personalise
     nothing.
     """
-    # Subscript, not `.get`: `auth.user_for_token` hands back a `sqlite3.Row`, which supports
-    # `row["id"]` and has no `.get` at all. Wrapped because this is also called with whatever a
-    # caller happens to have -- None for an anonymous request, and an unresolved `Depends`
-    # sentinel when a handler is invoked directly rather than over HTTP, as some tests do.
+    # Subscript, not `.get`: wrapped in a try/except rather than relying on `.get` existing,
+    # because this is called with whatever a caller happens to have -- None for an anonymous
+    # request, and an unresolved `Depends` sentinel when a handler is invoked directly rather
+    # than over HTTP, as some tests do.
     try:
         user_id = user["id"] if user is not None else None
     except (TypeError, KeyError, IndexError):
@@ -176,7 +176,7 @@ def write_profile(body: ProfileBody, user=Depends(get_current_user)):
     with get_db() as conn:
         conn.execute(
             """INSERT INTO user_profiles (user_id, role, intent, industries, updated_at)
-                    VALUES (?,?,?,?,?)
+                    VALUES (%s,%s,%s,%s,%s)
                ON CONFLICT(user_id) DO UPDATE SET
                     role = excluded.role,
                     intent = excluded.intent,

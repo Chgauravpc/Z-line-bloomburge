@@ -7,14 +7,13 @@ from server import audit, db
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "audit.db")
+def _db(zlcg_db):
     db.init_db()
     with db.get_db() as conn:
         conn.execute(
-            "INSERT INTO users (id, username, password_hash, created_at) VALUES (1,'ada',x'00','t')")
+            "INSERT INTO users (id, username, password_hash, created_at) VALUES (1,'ada','\\x00','t')")
         conn.execute(
-            "INSERT INTO users (id, username, password_hash, created_at) VALUES (2,'bob',x'00','t')")
+            "INSERT INTO users (id, username, password_hash, created_at) VALUES (2,'bob','\\x00','t')")
 
 
 def test_record_writes_a_row():
@@ -41,8 +40,10 @@ def test_recent_filters_by_event_and_user_and_orders_newest_first():
     assert all_rows[0]["event"] == "login_ok" and all_rows[0]["username"] == "bob"
 
 
-def test_record_against_an_unwritable_path_logs_and_returns_rather_than_raising(monkeypatch, tmp_path):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "does-not-exist" / "nested" / "audit.db")
+def test_record_against_an_unreachable_database_logs_and_returns_rather_than_raising(monkeypatch):
+    # Postgres's equivalent of the old "unwritable SQLite path" case: a connection that can
+    # never succeed. Port 1 is reserved and nothing listens there.
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:postgres@localhost:1/nope")
     # No exception -- the doctrine is "never raises", not "raises a caught exception".
     audit.record("login_ok", username="whoever")
 

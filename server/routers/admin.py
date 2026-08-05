@@ -42,7 +42,7 @@ def mint_invite(body: MintInviteRequest, user=Depends(require_admin)):
     with get_db() as db:
         db.execute(
             """INSERT INTO invite_codes (code, created_at, created_by, expires_at, max_uses, note)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+               VALUES (%s, %s, %s, %s, %s, %s)""",
             (code, now.isoformat(), user["id"], expires, body.uses, body.note),
         )
     audit.record("invite_minted", user_id=user["id"], username=user["username"],
@@ -97,7 +97,7 @@ def read_metrics(username: str | None = None, user=Depends(require_admin)):
     }
     if username:
         with get_db() as db:
-            row = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+            row = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
         if row is not None:
             subject = f"user:{row['id']}"
             llm_report["queriedUser"] = {
@@ -134,21 +134,21 @@ def set_role(username: str, body: RoleBody, user=Depends(require_admin)):
 
     with get_db() as db:
         target = db.execute(
-            "SELECT id, app_role FROM users WHERE username = ?", (username,)
+            "SELECT id, app_role FROM users WHERE username = %s", (username,)
         ).fetchone()
         if target is None:
             raise HTTPException(404, "no such user")
 
         if target["app_role"] == "admin" and body.appRole == "user":
             remaining = db.execute(
-                "SELECT COUNT(*) AS n FROM users WHERE app_role = 'admin' AND id != ?",
+                "SELECT COUNT(*) AS n FROM users WHERE app_role = 'admin' AND id != %s",
                 (target["id"],),
             ).fetchone()["n"]
             if remaining == 0:
                 raise HTTPException(
                     400, "cannot remove the last admin -- promote someone else first")
 
-        db.execute("UPDATE users SET app_role = ? WHERE id = ?", (body.appRole, target["id"]))
+        db.execute("UPDATE users SET app_role = %s WHERE id = %s", (body.appRole, target["id"]))
 
     audit.record("role_changed", user_id=user["id"], username=user["username"],
                  detail=f"{username} -> {body.appRole}")

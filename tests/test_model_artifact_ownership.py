@@ -16,8 +16,7 @@ from server.routers import model_copilot
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "ownership.db")
+def _db(zlcg_db):
     db.init_db()
 
 

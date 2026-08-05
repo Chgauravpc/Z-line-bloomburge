@@ -19,11 +19,10 @@ SUBJECT = "user:1"
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
+def _db(zlcg_db):
     # server.llm now charges every _post() to server.llm_budget, which is backed by
     # zlcg.db (server.ratelimit) rather than a process dict -- so every test in this file
     # that reaches run_tools needs its own database, or it would write to the real one.
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "llm_loop.db")
     db.init_db()
 
 

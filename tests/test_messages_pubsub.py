@@ -22,8 +22,7 @@ from server.routers import messages as messages_router
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "messages_pubsub.db")
+def app(zlcg_db, monkeypatch):
     db.init_db()
     monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
     app = FastAPI()

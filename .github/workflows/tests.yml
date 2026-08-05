@@ -1,8 +1,12 @@
 name: tests
 
-# The suite is fully offline -- every upstream client is exercised through a patched
-# module-level _session, and both databases are built in tmp paths. No secrets are needed
-# and none should ever be added here: FERC and OpenRouter keys are runtime-only.
+# Every upstream client is exercised through a patched module-level _session, and
+# ferc.db/eia.db/puc.db/rag.db are built in tmp paths -- no secrets are needed for those, and
+# none should ever be added here: FERC and OpenRouter keys are runtime-only. zlcg.db is the
+# one exception to "fully offline": it moved to Postgres (server/db.py's module docstring),
+# so the pytest job below runs a postgres:16-alpine service container and points
+# DATABASE_URL at it -- not a secret, a fixed local password with no route from outside
+# this job's own network namespace.
 on:
   push:
     branches: [main]
@@ -34,6 +38,21 @@ jobs:
         # 3.10 is the floor: the codebase uses `X | None` union syntax, which is a
         # SyntaxError on 3.9. 3.13 is what development runs on.
         python-version: ["3.10", "3.13"]
+    services:
+      # zlcg.db has no degraded mode (server/db.py's module docstring) -- unlike Redis
+      # below, this is not an opt-in parametrization, the whole suite needs it reachable.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zlcg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +66,8 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Run tests
+        env:
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/zlcg_test"
         run: pytest -q
 
   # O1. The default `pytest` job above runs with no REDIS_URL set, so every _RedisKV-
@@ -70,6 +91,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # tests/test_messages_pubsub.py's `app` fixture touches zlcg.db (D1) -- unlike REDIS_URL
+      # above, this one isn't optional coverage, it's a hard dependency the same way the main
+      # pytest job's postgres service is.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zlcg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -84,6 +120,7 @@ jobs:
       - name: Run Redis-backed tests
         env:
           REDIS_URL: "redis://localhost:6379/0"
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/zlcg_test"
         run: |
           pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py \
             tests/test_pubsub.py tests/test_stream_broadcast.py tests/test_messages_pubsub.py -v
@@ -330,6 +367,22 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # server/main.py's lifespan() calls init_db() unconditionally at startup, before the
+      # smoke test's first curl -- with no DATABASE_URL reachable, the container would crash
+      # on boot rather than ever answering /api/healthz.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zlcg_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -359,15 +412,20 @@ jobs:
       - name: Smoke-test the built image actually starts and serves /api/healthz
         if: steps.filter.outputs.changed == 'true'
         run: |
-          docker run -d --name zlcg-smoke -p 18000:8000 \
+          # --network host, not -p 18000:8000: the postgres service above is exposed on the
+          # RUNNER's localhost:5432, and init_db() at startup needs to reach it -- a bridged
+          # container's own "localhost" is itself, not the runner, so host networking is what
+          # makes localhost:5432 resolve to the same postgres both this step and the container see.
+          docker run -d --name zlcg-smoke --network host \
+            -e DATABASE_URL="postgresql://postgres:postgres@localhost:5432/zlcg_ci" \
             -e ZLCG_SEC_ENABLED=false -e ZLCG_FERC_ENABLED=false -e ZLCG_EIA_ENABLED=false \
             -e ZLCG_PUC_ENABLED=false -e ZLCG_EMBEDDINGS_ENABLED=false \
             zlcg-terminal:ci
           for i in $(seq 1 30); do
-            curl -sf http://127.0.0.1:18000/api/healthz && break
+            curl -sf http://127.0.0.1:8000/api/healthz && break
             sleep 1
           done
-          curl -sf http://127.0.0.1:18000/api/healthz
+          curl -sf http://127.0.0.1:8000/api/healthz
           docker logs zlcg-smoke
 
       - name: Clean up
@@ -391,6 +449,21 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      # Same reason as the main pytest job above: zlcg.db has no degraded mode, and this is
+      # a separate runner/job so it needs its own service container, not a shared one.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zlcg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -403,6 +476,8 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Measure coverage
+        env:
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/zlcg_test"
         run: pytest -q --cov=server --cov-report=term-missing:skip-covered
 
       # Reuses the .coverage written by the step above -- no second test run. Puts the table on

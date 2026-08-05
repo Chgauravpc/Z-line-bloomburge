@@ -15,8 +15,7 @@ from server import db, ratelimit
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "rl.db")
+def _db(zlcg_db):
     db.init_db()
 
 
@@ -37,7 +36,7 @@ def test_window_rolls_over(monkeypatch):
     # Age the bucket out of the window by rewriting window_start directly.
     old = (datetime.now(timezone.utc) - timedelta(seconds=120)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE usage_counters SET window_start = ? WHERE bucket = ?", (old, "b2"))
+        conn.execute("UPDATE usage_counters SET window_start = %s WHERE bucket = %s", (old, "b2"))
 
     assert ratelimit.take("b2", limit=3, window_sec=60).allowed
 
@@ -52,7 +51,7 @@ def test_block_sec_outlives_the_window():
     # Even after the 1s window would have rolled over, the lockout still refuses.
     old = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE usage_counters SET window_start = ? WHERE bucket = ?", (old, "b3"))
+        conn.execute("UPDATE usage_counters SET window_start = %s WHERE bucket = %s", (old, "b3"))
     d = ratelimit.take("b3", limit=1, window_sec=1, block_sec=3600)
     assert not d.allowed
 
@@ -69,7 +68,7 @@ def test_prune_removes_stale_rows_and_leaves_fresh_ones():
     ratelimit.take("fresh", limit=100, window_sec=60)
     old = (datetime.now(timezone.utc) - timedelta(seconds=1000)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE usage_counters SET updated_at = ? WHERE bucket = ?", (old, "stale"))
+        conn.execute("UPDATE usage_counters SET updated_at = %s WHERE bucket = %s", (old, "stale"))
 
     removed = ratelimit.prune(max_age_sec=500)
     assert removed == 1

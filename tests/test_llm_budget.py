@@ -16,8 +16,7 @@ SUBJECT = "user:1"
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "budget.db")
+def _db(zlcg_db):
     db.init_db()
 
 
