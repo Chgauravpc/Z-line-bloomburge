@@ -202,11 +202,33 @@ CREATE TABLE usage_counters (
 CREATE INDEX idx_usage_counters_updated ON usage_counters(updated_at);
 """
 
+# Append only. Migration N moves the schema from user_version N-1 to N. Independent of
+# _AUTH_HARDENING above -- neither touches a table or column the other does -- so the two
+# merge as sibling migrations (4 and 5) rather than one absorbing the other.
+_IDENTITY_KEY_HISTORY = """
+-- publish_keys used to accept a silent overwrite of a user's identity key on every call
+-- (tracker D3): first-write-wins now refuses that and routes an intentional change through
+-- POST /api/keys/rotate-identity instead, which records the old and new key here before
+-- swapping it in identity_keys -- a key change becomes a recorded event rather than an
+-- invisible in-place update.
+CREATE TABLE identity_key_history (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id            INTEGER NOT NULL REFERENCES users(id),
+    old_curve25519_key TEXT NOT NULL,
+    old_ed25519_key    TEXT NOT NULL,
+    new_curve25519_key TEXT NOT NULL,
+    new_ed25519_key    TEXT NOT NULL,
+    rotated_at         TEXT NOT NULL
+);
+CREATE INDEX idx_identity_key_history_user ON identity_key_history(user_id, rotated_at);
+"""
+
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
     _OTK_SIGNATURES,
     _AUTH_HARDENING,
+    _IDENTITY_KEY_HISTORY,
 ]
 
 

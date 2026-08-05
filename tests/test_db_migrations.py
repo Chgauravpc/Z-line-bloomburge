@@ -143,6 +143,42 @@ def test_a_version_two_database_adopts_migration_three_without_losing_data(tmp_p
         assert session["last_seen_at"] == session["created_at"]
 
 
+def test_migration_five_adds_identity_key_history(tmp_path):
+    path = tmp_path / "fresh5.db"
+    assert db.init_db(path) == len(db.MIGRATIONS)
+    assert "identity_key_history" in _tables(path)
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(identity_key_history)")}
+    assert {"user_id", "old_curve25519_key", "old_ed25519_key",
+            "new_curve25519_key", "new_ed25519_key", "rotated_at"} <= cols
+
+
+def test_a_version_four_database_adopts_migration_five_without_losing_data(tmp_path):
+    path = tmp_path / "v4.db"
+    with sqlite3.connect(path) as conn:
+        for ddl in db.MIGRATIONS[:4]:
+            conn.executescript(ddl)
+        conn.execute("PRAGMA user_version = 4")
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?,?,?)",
+            ("ada", b"hash", "2026-01-01T00:00:00Z"))
+        conn.execute(
+            """INSERT INTO identity_keys (user_id, curve25519_key, ed25519_key, updated_at)
+               VALUES (1, 'curve-1', 'ed-1', '2026-01-01T00:00:00Z')""")
+        conn.commit()
+    assert _version(path) == 4
+
+    assert db.init_db(path) == len(db.MIGRATIONS)
+
+    with sqlite3.connect(path) as conn:
+        conn.row_factory = sqlite3.Row
+        identity = conn.execute(
+            "SELECT curve25519_key FROM identity_keys WHERE user_id = 1").fetchone()
+        assert identity["curve25519_key"] == "curve-1"
+    assert "identity_key_history" in _tables(path)
+
+
 def test_migration_one_is_the_baseline_and_stays_that_way():
     """Append, never edit. A shipped migration cannot be changed -- a database that already ran
     it will not run it again, so an edit reaches new installs only and the two silently diverge.

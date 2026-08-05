@@ -42,6 +42,11 @@ class IdentityResponse(BaseModel):
     identityEd25519: str
 
 
+class RotateIdentityRequest(BaseModel):
+    identityCurve25519: str
+    identityEd25519: str
+
+
 @router.post("/api/keys/publish")
 def publish_keys(body: PublishKeysRequest, user=Depends(get_current_user)):
     if len(body.oneTimeKeys) > config.KEYS_MAX_PER_PUBLISH:
@@ -56,15 +61,32 @@ def publish_keys(body: PublishKeysRequest, user=Depends(get_current_user)):
                             headers={"Retry-After": str(decision.retry_after_sec)})
 
     with get_db() as db:
-        db.execute(
-            """INSERT INTO identity_keys (user_id, curve25519_key, ed25519_key, updated_at)
-               VALUES (?, ?, ?, ?)
-               ON CONFLICT(user_id) DO UPDATE SET
-                 curve25519_key = excluded.curve25519_key,
-                 ed25519_key = excluded.ed25519_key,
-                 updated_at = excluded.updated_at""",
-            (user["id"], body.identityCurve25519, body.identityEd25519, datetime.now(timezone.utc).isoformat()),
-        )
+        # First-write-wins on the identity key (tracker D3). This used to be a blind
+        # `ON CONFLICT DO UPDATE` -- anyone holding a session cookie could silently overwrite
+        # their own identity key on every call, with no change record and no way for a peer's
+        # client to ever notice. A caller who actually wants to change it now has to call
+        # POST /api/keys/rotate-identity, which records the change instead of overwriting in
+        # place. This endpoint accepts only: no identity on file yet (first publish), or the
+        # same identity republished (an idempotent no-op -- messenger.ts's replenish-on-login
+        # path calls this on every session start with the account's unchanged identity keys).
+        existing = db.execute(
+            "SELECT curve25519_key, ed25519_key FROM identity_keys WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()
+        if existing is None:
+            db.execute(
+                """INSERT INTO identity_keys (user_id, curve25519_key, ed25519_key, updated_at)
+                   VALUES (?, ?, ?, ?)""",
+                (user["id"], body.identityCurve25519, body.identityEd25519,
+                 datetime.now(timezone.utc).isoformat()),
+            )
+        elif (existing["curve25519_key"] != body.identityCurve25519
+              or existing["ed25519_key"] != body.identityEd25519):
+            raise HTTPException(
+                409, "an identity key is already on file -- call POST /api/keys/rotate-identity "
+                     "to change it, which keeps a record of the rotation")
+        # else: republishing the same identity is a no-op here -- nothing to write.
+
         unclaimed = db.execute(
             "SELECT COUNT(*) AS n FROM one_time_keys WHERE user_id = ? AND claimed = 0",
             (user["id"],),
@@ -90,6 +112,43 @@ def publish_keys(body: PublishKeysRequest, user=Depends(get_current_user)):
             )
     audit.record("keys_published", user_id=user["id"], username=user["username"],
                  detail=f"{len(body.oneTimeKeys)} one-time keys")
+    return {"ok": True}
+
+
+@router.post("/api/keys/rotate-identity")
+def rotate_identity(body: RotateIdentityRequest, user=Depends(get_current_user)):
+    """The explicit path `publish_keys` now refuses to take implicitly (tracker D3).
+
+    Writes the old and new keys to `identity_key_history` before overwriting, so a change is a
+    recorded event rather than a silent swap. There is deliberately no attempt here to notify
+    contacts synchronously -- that is trust-on-first-use pinning's job on the reading side
+    (zentinel-ai's messenger.ts/verification.ts), which detects the change the next time a
+    peer starts a session with this user, whether or not this endpoint exists to explain it.
+    """
+    with get_db() as db:
+        existing = db.execute(
+            "SELECT curve25519_key, ed25519_key FROM identity_keys WHERE user_id = ?",
+            (user["id"],),
+        ).fetchone()
+        if existing is None:
+            raise HTTPException(
+                400, "no identity key on file yet -- call POST /api/keys/publish first")
+
+        now = datetime.now(timezone.utc).isoformat()
+        db.execute(
+            """INSERT INTO identity_key_history
+                   (user_id, old_curve25519_key, old_ed25519_key,
+                    new_curve25519_key, new_ed25519_key, rotated_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (user["id"], existing["curve25519_key"], existing["ed25519_key"],
+             body.identityCurve25519, body.identityEd25519, now),
+        )
+        db.execute(
+            """UPDATE identity_keys SET curve25519_key = ?, ed25519_key = ?, updated_at = ?
+               WHERE user_id = ?""",
+            (body.identityCurve25519, body.identityEd25519, now, user["id"]),
+        )
+    audit.record("identity_key_rotated", user_id=user["id"], username=user["username"])
     return {"ok": True}
 
 
