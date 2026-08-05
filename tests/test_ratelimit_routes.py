@@ -16,8 +16,7 @@ from server.routers import messages as messages_router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "ratelimit_routes.db")
+def client(zlcg_db):
     db.init_db()
     app = FastAPI()
     app.include_router(auth_router.router)

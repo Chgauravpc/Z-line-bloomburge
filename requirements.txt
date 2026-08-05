@@ -10,10 +10,15 @@ requests==2.34.2
 pydantic==2.13.4
 lxml==6.1.1
 bcrypt==5.0.0
-cryptography==50.0.0
 defusedxml==0.7.1
 openpyxl==3.1.5
 python-multipart==0.0.32
+
+# zlcg.db's Postgres/Supabase connection (server/db.py). ferc.db/eia.db/puc.db/rag.db are
+# unaffected -- they stay on stdlib sqlite3, no new dependency needed for those. `cryptography`
+# (used only by the now-deleted server/backup_db.py) is gone: Supabase's own backups/PITR and
+# at-rest encryption replace what that hand-rolled encrypted-backup script did for SQLite.
+psycopg[binary]==3.3.4
 
 # fastapi declares `starlette>=0.46.0` with no upper bound, so pinning fastapi alone still
 # lets starlette float. Pinned directly so a fresh install can't pick up a newer starlette

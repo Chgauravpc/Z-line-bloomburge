@@ -16,8 +16,7 @@ CREDS = {"username": "session_probe", "password": "correct-horse-1"}
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "sessions.db")
+def client(zlcg_db, monkeypatch):
     db.init_db()
     # A5: several tests here register a SECOND user (the first is the bootstrap admin);
     # session lifecycle, not registration control, is what this file tests.
@@ -92,13 +91,13 @@ def test_a_session_idle_past_the_timeout_is_rejected_and_deleted(registered, mon
     token = _hash_token(registered.cookies.get(SESSION_COOKIE))
     stale = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE sessions SET last_seen_at = ? WHERE token = ?", (stale, token))
+        conn.execute("UPDATE sessions SET last_seen_at = %s WHERE token = %s", (stale, token))
 
     res = registered.get("/api/auth/me")
     assert res.status_code == 401
 
     with db.get_db() as conn:
-        row = conn.execute("SELECT 1 FROM sessions WHERE token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT 1 FROM sessions WHERE token = %s", (token,)).fetchone()
     assert row is None, "the expired session row must be deleted, not just refused"
 
 
@@ -108,19 +107,19 @@ def test_last_seen_at_advances_after_the_touch_interval_but_not_before(registere
 
     recent = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE sessions SET last_seen_at = ? WHERE token = ?", (recent, token))
+        conn.execute("UPDATE sessions SET last_seen_at = %s WHERE token = %s", (recent, token))
     registered.get("/api/auth/me")
     with db.get_db() as conn:
-        row = conn.execute("SELECT last_seen_at FROM sessions WHERE token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT last_seen_at FROM sessions WHERE token = %s", (token,)).fetchone()
     assert row["last_seen_at"] == recent, (
         "a request inside the touch interval must not write on every poll")
 
     old = (datetime.now(timezone.utc) - timedelta(seconds=400)).isoformat()
     with db.get_db() as conn:
-        conn.execute("UPDATE sessions SET last_seen_at = ? WHERE token = ?", (old, token))
+        conn.execute("UPDATE sessions SET last_seen_at = %s WHERE token = %s", (old, token))
     registered.get("/api/auth/me")
     with db.get_db() as conn:
-        row = conn.execute("SELECT last_seen_at FROM sessions WHERE token = ?", (token,)).fetchone()
+        row = conn.execute("SELECT last_seen_at FROM sessions WHERE token = %s", (token,)).fetchone()
     assert row["last_seen_at"] != old, "past the touch interval, last_seen_at must advance"
 
 

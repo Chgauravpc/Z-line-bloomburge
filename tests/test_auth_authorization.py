@@ -25,15 +25,14 @@ from server import db
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "authz.db")
+def _db(zlcg_db):
     db.init_db()
 
 
 @pytest.fixture
 def app():
-    # Imported here, after DB_PATH is monkeypatched, so nothing in server.main's import-time
-    # code touches the real zlcg.db.
+    # Imported here, after DATABASE_URL is pointed at the test database, so nothing in
+    # server.main's import-time code touches the real zlcg.db.
     from server.main import app as real_app
     return real_app
 

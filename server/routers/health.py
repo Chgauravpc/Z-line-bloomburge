@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import APIRouter, Response
 
 from server import config
-from server.db import DB_PATH, MIGRATIONS, get_db
+from server.db import MIGRATIONS, get_db
 from server.spa import available as spa_available
 
 router = APIRouter()
@@ -66,7 +66,9 @@ def readyz(response: Response):
     if db_ok:
         try:
             with get_db() as conn:
-                schema_version = conn.execute("PRAGMA user_version").fetchone()[0]
+                schema_version = conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations"
+                ).fetchone()["version"]
             schema_ok = schema_version == len(MIGRATIONS)
         except Exception:
             schema_ok = False
@@ -74,8 +76,11 @@ def readyz(response: Response):
     ready = db_ok and schema_ok
     response.status_code = 200 if ready else 503
     return {
+        # No connection string or host here, unlike the old SQLite `path` field -- DATABASE_URL
+        # carries a real password (docs/RUNBOOK.md section 1), and a readiness probe is
+        # reachable without a session (this router is deliberately unauthenticated, see the
+        # module docstring), so it must never echo back anything from that value.
         "status": "ready" if ready else "not ready",
-        "db": {"reachable": db_ok, "path": str(DB_PATH),
-               "schemaVersion": schema_version, "schemaCurrent": schema_ok},
+        "db": {"reachable": db_ok, "schemaVersion": schema_version, "schemaCurrent": schema_ok},
         "spaBuilt": spa_available(_BASE_DIR),
     }

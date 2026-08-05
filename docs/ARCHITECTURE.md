@@ -8,8 +8,9 @@ file styled as a Bloomberg-like console.
 
 Two things break that simple description, and both are deliberate:
 
-1. **Encrypted messaging.** There is a real user/session/E2EE layer backed by SQLite
-   (Olm, via `vendor/olm.js`). The server stores ciphertext and public keys only.
+1. **Encrypted messaging.** There is a real user/session/E2EE layer backed by Postgres
+   (Supabase in production; Olm client-side, via `vendor/olm.js`). The server stores
+   ciphertext and public keys only.
 2. **FERC regulatory data.** Everything else is a read-through cache of a live API. FERC
    is an *accumulating record*, so it has its own database and its own ingestion pipeline.
 
@@ -27,7 +28,7 @@ One uvicorn process. One event loop. Inside it:
                      │       │                    (asyncio tasks)                │
                      │       │                          │                        │
                      │       │                          ▼                        │
-                     │       └──reads──►  zlcg.db  /  ferc.db   (SQLite)         │
+                     │       └──reads──►  ferc.db (SQLite)  /  zlcg.db (Postgres)  │
                      └───────────────────────────────────────────────────────────┘
 ```
 
@@ -67,8 +68,8 @@ prices progressively and bound memory, not for locking.
 | `main.py` | 362 | Lifespan, background loop registry, refresh functions |
 | `config.py` | 1371 | All tunables and the 1,513-ticker universe (S&P Composite 1500 + headline 100). No secrets. |
 | `cache.py` | 34 | The dict, plus `updated_at` timestamps used for staleness headers |
-| `db.py` | 76 | `zlcg.db` connection helper |
-| `auth.py` | 76 | bcrypt hashing, session cookie issue/verify |
+| `db.py` | 321 | `zlcg.db` connection helper (Postgres/Supabase — see its module docstring) |
+| `auth.py` | 156 | bcrypt hashing, session cookie issue/verify |
 | `models.py` | 107 | Pydantic response models |
 
 ### Data clients (one per upstream)
@@ -207,12 +208,16 @@ iteration. Landing raw first is what made a wrong data model cheap to fix.
 
 Do not remove `dataset_rows` to save space. It is the reason the pipeline is repairable.
 
-### Why a separate database file
+### Why a separate database
 
-`ferc.db` is not tables in `zlcg.db`. Three independent reasons:
+`ferc.db` is not tables in `zlcg.db`. Three independent reasons, one of them changed by the
+move to Postgres (D1):
 
 1. **Writer contention.** SQLite allows one writer per file. A bulk load holds it for
-   seconds; `sessions` writes on every authenticated request would hit `SQLITE_BUSY`.
+   seconds; `sessions` writes on every authenticated request would have hit `SQLITE_BUSY`.
+   Moot for `zlcg.db` specifically now that it runs on Postgres, which allows real
+   concurrent writers — but still the reason `ferc.db`, `eia.db`, `puc.db` and `rag.db`
+   (still SQLite) each get their own file rather than sharing one.
 2. **Different durability classes.** `zlcg.db` holds password hashes and E2EE key
    material and is irreplaceable. `ferc.db` is 100% rebuildable — you should feel free to
    delete it.
@@ -220,11 +225,14 @@ Do not remove `dataset_rows` to save space. It is the reason the pipeline is rep
    its query goes wrong.
 
    ⚠️ **This point used to read "structurally unable to reach password hashes… a security
-   property of the file split." That was false.** A `mode=ro` connection to `ferc.db` can
-   `ATTACH` `zlcg.db` and read the `users` table — measured, 8 rows. The file split limits
-   what a *mistaken* query reaches; it does nothing against a *deliberate* `ATTACH`. That
-   only became true when `server/ferc_sql.py` began denying `SQLITE_ATTACH` in its
-   authorizer. See [SCHEMA.md §2.5](SCHEMA.md#25-access-safety-for-model-generated-sql--serverferc_sqlpy).
+   property of the file split." That was false, back when both were SQLite files on the
+   same disk.** A `mode=ro` connection to `ferc.db` could `ATTACH` `zlcg.db` and read the
+   `users` table — measured, 8 rows, before `server/ferc_sql.py`'s authorizer began denying
+   `SQLITE_ATTACH`. See [SCHEMA.md §2.5](SCHEMA.md#25-access-safety-for-model-generated-sql--serverferc_sqlpy)
+   for that defense, which still matters for `eia.db`/`puc.db`/`rag.db`. The move to
+   Postgres makes this specific attack categorically impossible rather than merely denied
+   for `zlcg.db`: there is no SQLite `ATTACH` statement that reaches a separate Postgres
+   instance over the network, authorizer or not.
 
 ### Migrations
 
@@ -569,7 +577,7 @@ show a depth-ladder-shaped panel without one.
 | Route authorization (A1) | Every data router requires a session, applied once at `include_router()` in `server/main.py` via a shared `AUTHENTICATED` dependency list — not per endpoint, so a new route cannot forget it. Three routers are excluded by design: `auth` (register/login/logout must be reachable anonymously), and `stream`/`messages` (each carries a WebSocket, where a router-level HTTP dependency cannot cleanly refuse a handshake — both check the cookie manually before `accept()` instead). `tests/test_auth_authorization.py` walks the OpenAPI schema and fails by name if a route is ever added without a dependency |
 | Live quote socket (O2) | `/ws/quotes` refuses an unauthenticated handshake (close code 4401) and caps concurrent connections at `ZLCG_STREAM_MAX_CLIENTS` (close code 4429) — `broadcast_loop` fans out to every connected client on every tick, so an uncapped set is an amplifier |
 | Security response headers (A7) | `server/middleware.py`, a plain ASGI middleware (not `BaseHTTPMiddleware`, which buffers responses — wrong shape for a WebSocket or a `FileResponse`). Adds `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, a restrictive `Permissions-Policy`, `Cross-Origin-Opener-Policy`/`Cross-Origin-Resource-Policy: same-origin`, and `Cache-Control: no-store` on `/api/*` (via `setdefault`, so it never overrides `spa.py`'s asset-immutable or shell-no-cache headers). A Content-Security-Policy is built from the ACTUAL built shell (its one inline script is hashed, not `'unsafe-inline'`'d) and ships as `Content-Security-Policy-Report-Only` by default — see RUNBOOK §9 for the enforce-only-after-a-browser-check rule |
-| Rate limiting (A6) | `server/ratelimit.py`: SQLite-backed window counters (`usage_counters` in `zlcg.db`), not a process dict — the keys are IP/user-derived, so a dict would be the unbounded-key-set leak `cache.py`'s `TTLCache` warns against, and a lockout backed by a dict would not survive a restart. Bounds login (per-IP window + per-username lockout), registration (per-IP), key publish/claim, and message send. The four LLM-spending routes are NOT additionally rate-limited here — the per-user daily budget below already bounds them, and two mechanisms guarding one resource is two places for the limits to drift |
+| Rate limiting (A6) | `server/ratelimit.py`: Postgres-backed window counters (`usage_counters` in `zlcg.db`), not a process dict — the keys are IP/user-derived, so a dict would be the unbounded-key-set leak `cache.py`'s `TTLCache` warns against, and a lockout backed by a dict would not survive a restart. Bounds login (per-IP window + per-username lockout), registration (per-IP), key publish/claim, and message send. The four LLM-spending routes are NOT additionally rate-limited here — the per-user daily budget below already bounds them, and two mechanisms guarding one resource is two places for the limits to drift |
 | Audit trail (A10) | `server/audit.py` writes to `auth_events` — login/logout, lockouts, registrations, invite use, role changes, rate-limit refusals, key claims, message sends (sender/recipient/id, **never ciphertext**), model builds/downloads. `record()` never raises (same doctrine as `profile.profile_for`): an audit log that can 500 the thing it audits is a denial-of-service on yourself. Read via `GET /api/admin/audit`, admin-only |
 | Per-user LLM budget (A2) | `server/llm_budget.py`, rewritten on `ratelimit.py`. Two ceilings: the account-wide daily budget (what OpenRouter actually meters) and a per-USER daily budget (`ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER`, 12 on the free tier — two full tool loops), so one signed-in caller cannot spend the whole account's day alone. The decline message names which ceiling was hit. Survives a restart (a row in `zlcg.db`, not a process dict) — the old process-local counter's under-counting was documented as safe only because the 429 backstop caught the overshoot, reasoning that does not survive a ceiling sized at exactly two tool loops |
 | Owner-bound modeling artefacts (A3) | `server/modeling/store.py`'s `TTLStore` binds every upload/workbook to the `users.id` that created it; `get()` returns `None` for a token owned by someone else, identical to an expired token, so a caller cannot use the response to learn which tokens exist. The token itself was already unguessable (128 bits) — this closes the *shared-URL* leak, which is far more likely |
@@ -636,6 +644,18 @@ by `external_id`." What never moves: FERC/EIA/PUC/RAG (caches with an upstream),
 cache, Olm ciphertext and key material (moving E2EE ciphertext to a third party is a
 downgrade in the one place this product has a real confidentiality story), and the modeling
 stores (deliberately unpersisted, `server/modeling/store.py`).
+
+**Not to be confused with the separate decision below (D1) to host `zlcg.db` on Supabase's
+managed Postgres.** This section is about outsourcing *identity* — SSO, MFA, email
+verification, a third-party auth flow replacing `auth.py`'s own bcrypt/session code. D1 is
+about *where the bytes live* — the app's own accounts/sessions/E2EE-key/message/profile tables,
+schema and all, running on a managed Postgres instance instead of a local SQLite file, purely
+for the backup/PITR/encryption-at-rest that instance provides natively. The "cross-database
+join" objection above does not apply to D1: all six tables move together as one unit, not just
+`users` split out from the rest. Every line of `auth.py`'s own bcrypt/session/rate-limit logic
+is unchanged and still runs in this process — nothing here is Supabase Auth, SSO, or an
+identity provider. The two decisions are independent; this section's rejection stands
+unmodified.
 
 ## 10. Design decisions worth preserving
 

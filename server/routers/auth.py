@@ -1,7 +1,7 @@
-import sqlite3
 from datetime import datetime, timezone
 from typing import Optional
 
+import psycopg
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
@@ -21,6 +21,11 @@ from server import audit, config, ratelimit
 from server.db import get_db
 
 router = APIRouter()
+
+# The only pg_advisory_xact_lock use in this codebase -- see register()'s comment for why it
+# exists. Any fixed constant works; picked once, must never change (a build mid-rollout with
+# the old value would no longer serialize against one running the new value).
+_BOOTSTRAP_ADMIN_LOCK_KEY = 872341
 
 
 class Credentials(BaseModel):
@@ -71,14 +76,14 @@ def register(creds: Credentials, request: Request, response: Response):
     bootstrap = False
     try:
         with get_db() as db:
-            # BEGIN IMMEDIATE takes SQLite's write lock right away, rather than the default
-            # deferred behaviour (no lock until the first write statement). Without this, two
-            # concurrent registrations on an empty database can both read is_empty=True --
-            # SELECT takes no lock -- before either has written anything, and both commit as
-            # admin. A second caller now blocks here (up to busy_timeout, 5000ms) until this
-            # transaction commits or rolls back, so the emptiness check and the insert that
-            # acts on it are atomic.
-            db.execute("BEGIN IMMEDIATE")
+            # Postgres has no SQLite-style BEGIN IMMEDIATE (a locking MODE, not a lock by
+            # itself) and an empty `users` table has no rows for `SELECT ... FOR UPDATE` to
+            # lock. An advisory lock serializes exactly this critical section across
+            # concurrent transactions instead: without it, two concurrent registrations on an
+            # empty database could both read is_empty=True before either commits, and both
+            # become admin. `_xact` releases it automatically on this transaction's commit or
+            # rollback, so a crashed request can never leave it held.
+            db.execute("SELECT pg_advisory_xact_lock(%s)", (_BOOTSTRAP_ADMIN_LOCK_KEY,))
             is_empty = db.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0
 
             if is_empty:
@@ -94,8 +99,8 @@ def register(creds: Credentials, request: Request, response: Response):
                     raise HTTPException(400, "an invite code is required to register")
                 cur = db.execute(
                     """UPDATE invite_codes SET used_count = used_count + 1
-                       WHERE code = ? AND used_count < max_uses
-                             AND (expires_at IS NULL OR expires_at > ?)""",
+                       WHERE code = %s AND used_count < max_uses
+                             AND (expires_at IS NULL OR expires_at > %s)""",
                     (creds.inviteCode, now),
                 )
                 if cur.rowcount == 0:
@@ -106,11 +111,11 @@ def register(creds: Credentials, request: Request, response: Response):
 
             cur = db.execute(
                 "INSERT INTO users (username, password_hash, created_at, app_role) "
-                "VALUES (?, ?, ?, ?)",
+                "VALUES (%s, %s, %s, %s) RETURNING id",
                 (creds.username, password_hash, now, app_role),
             )
-            user_id = cur.lastrowid
-    except sqlite3.IntegrityError:
+            user_id = cur.fetchone()["id"]
+    except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "username already taken")
 
     if bootstrap:
@@ -160,7 +165,7 @@ def login(creds: Credentials, request: Request, response: Response,
 
     with get_db() as db:
         row = db.execute(
-            "SELECT id, username, password_hash, is_active FROM users WHERE username = ?",
+            "SELECT id, username, password_hash, is_active FROM users WHERE username = %s",
             (creds.username,),
         ).fetchone()
 
@@ -215,12 +220,12 @@ def change_password(body: PasswordChange, zlcg_session: Optional[str] = Cookie(d
 
     with get_db() as db:
         row = db.execute(
-            "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
+            "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
         ).fetchone()
         if not verify_password(body.currentPassword, row["password_hash"]):
             raise HTTPException(401, "current password is incorrect")
         db.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = %s WHERE id = %s",
             (hash_password(body.newPassword), user["id"]),
         )
 
@@ -254,7 +259,7 @@ def list_sessions(user=Depends(get_current_user)):
     with get_db() as db:
         rows = db.execute(
             """SELECT created_at, last_seen_at, ip, user_agent FROM sessions
-               WHERE user_id = ? ORDER BY created_at DESC""",
+               WHERE user_id = %s ORDER BY created_at DESC""",
             (user["id"],),
         ).fetchall()
     return [

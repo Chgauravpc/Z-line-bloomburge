@@ -42,7 +42,7 @@ def record(event: str, *, user_id: int | None = None, username: str | None = Non
         with get_db() as db:
             db.execute(
                 """INSERT INTO auth_events (at, event, user_id, username, ip, user_agent, detail)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                 (datetime.now(timezone.utc).isoformat(), event, user_id, username, ip,
                  user_agent, (detail or "")[:500] or None),
             )
@@ -57,14 +57,14 @@ def recent(*, limit: int = 100, event: str | None = None,
     clauses = []
     params: list = []
     if event is not None:
-        clauses.append("event = ?")
+        clauses.append("event = %s")
         params.append(event)
     if user_id is not None:
-        clauses.append("user_id = ?")
+        clauses.append("user_id = %s")
         params.append(user_id)
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
-    query += " ORDER BY at DESC, id DESC LIMIT ?"
+    query += " ORDER BY at DESC, id DESC LIMIT %s"
     params.append(limit)
 
     with get_db() as db:
@@ -76,5 +76,5 @@ def prune(older_than_days: int) -> int:
     """Delete events older than N days. Returns rows deleted."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     with get_db() as db:
-        cur = db.execute("DELETE FROM auth_events WHERE at < ?", (cutoff,))
+        cur = db.execute("DELETE FROM auth_events WHERE at < %s", (cutoff,))
         return cur.rowcount

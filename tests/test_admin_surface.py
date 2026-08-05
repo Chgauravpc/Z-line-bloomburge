@@ -15,8 +15,7 @@ from server.routers import auth as auth_router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "admin.db")
+def client(zlcg_db):
     db.init_db()
     app = FastAPI()
     app.include_router(auth_router.router)

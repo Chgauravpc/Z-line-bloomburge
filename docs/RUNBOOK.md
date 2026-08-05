@@ -25,12 +25,13 @@ cp1252 and will raise `UnicodeDecodeError` on legitimate content.
 
 ### Environment
 
-The three keys below are read from the environment **at call time**, never written to disk.
-Everything in the second table (the auth-hardening variables) is read **at import** instead —
-a real difference, covered just below. `.env` and `.env.*` are gitignored.
+Keys are read from the environment **at call time**, never written to disk. Everything in the
+second table (the auth-hardening variables) is read **at import** instead — a real difference,
+covered just below. `.env` and `.env.*` are gitignored.
 
 | Variable | Required for | Notes |
 |---|---|---|
+| `DATABASE_URL` | Everything — accounts, sessions, E2EE messaging | **Required, no degraded mode.** Postgres connection string from the Supabase dashboard (Settings → Database → Connection string → URI tab). `server/db.py` raises loudly at startup if unset rather than failing confusingly on the first request. Unrelated to `ferc.db`/`eia.db`/`puc.db`/`rag.db`, which stay local SQLite files. |
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
@@ -468,71 +469,45 @@ here because it will otherwise be reported as one.
 | `ferc.db` corrupt or suspect | Delete it, rebuild per [SCHEMA.md](SCHEMA.md) §3 | None — fully rebuildable |
 | Bad FERC projection logic | Fix, re-run `project_all()` | None — raw rows already local, **no re-fetch** |
 | Bad migration shipped | **Append a new migration.** Never edit a shipped one. | — |
-| `zlcg.db` lost | **Unrecoverable.** Users, sessions and E2EE key material are gone. | **Total** |
+| `zlcg.db` lost | **Unrecoverable via the app itself.** Recovery is Supabase's automatic backups/PITR (section 5.1), not a local file. | Bounded by Supabase's retention window |
 
-**`zlcg.db` is the only file in this system that cannot be regenerated. Back it up** —
-especially **before running migration 3** (the auth-hardening ladder step), which touches
-every existing account row. `cp zlcg.db zlcg-backup.db` is no longer sufficient once WAL is
-enabled (Phase 0 of the auth-hardening plan): use `sqlite3 zlcg.db ".backup
-zlcg-$(date +%Y%m%d).db"` (or `sqlite3.Connection.backup()`), which is safe under concurrent
-writes.
+**`zlcg.db` is the only dataset in this system that cannot be regenerated. Back it up** —
+Supabase does this for you (section 5.1), but confirm it is actually configured for your
+project before relying on it, especially **before running migration 5** (the current tip of
+the ladder), which touches every existing identity-key row.
 
-**Rolling back the code after migration 3 has run is not supported.** The migration ladder
-refuses to start against a `user_version` newer than the running build understands, by
-design (`db.py`) — there is no re-fetch for this database, so a rollback silently writing
-through a schema it does not know is the failure mode that guard exists to prevent.
-Migration 3 is additive-only (new columns with defaults, new tables), so an older build
-would in fact still function against it, but the safer path if you need to roll back is
-restoring the pre-migration backup, not fighting the guard.
+**Rolling back the code after a migration has run is not supported.** The migration ladder
+refuses to start against a schema version newer than the running build understands, by design
+(`server/db.py`) — there is no re-fetch for this database, so a rollback silently writing
+through a schema it does not know is the failure mode that guard exists to prevent. Every
+migration shipped so far is additive-only (new columns with defaults, new tables), so an older
+build would in fact still function against a newer schema in practice, but the safer path if
+you need to roll back is restoring a pre-migration snapshot (Supabase PITR), not fighting the
+guard.
 
-### 5.1 Backing it up (`server/backup_db.py`)
+### 5.1 Backups, PITR and encryption at rest (Postgres/Supabase)
 
-```bash
-export ZLCG_BACKUP_KEY=$(.venv/Scripts/python.exe -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
-# store that key in a secrets manager / password manager -- it is never written to disk here,
-# the same rule FERC_API_KEY and OPENROUTER_API_KEY already follow (section 1). Losing the key
-# means every backup taken with it is unrecoverable; losing the *backups* means nothing, they
-# are just old snapshots.
+`zlcg.db`'s data lives in a Postgres database (Supabase in production), not a local SQLite
+file, so this section used to describe a hand-rolled encrypted-backup script
+(`server/backup_db.py`) — deleted, not ported, because Supabase does this natively:
 
-.venv/Scripts/python.exe -m server.backup_db --dest backups --keep 14
-```
+- **Backups + point-in-time recovery**: configured in the Supabase dashboard under
+  **Database → Backups**. PITR frequency and retention depend on your project's plan tier —
+  check what your plan actually gives you rather than assuming continuous coverage.
+- **Encryption at rest**: on by default for the underlying disk. This is what the old
+  script's "what this does not cover" table said was the whole reason to consider a managed
+  Postgres in the first place.
+- **Offsite copy**: implicit — the database was never on this machine to begin with.
 
-Run on a schedule (cron, Windows Task Scheduler, or a CI scheduled job) — this repo does not
-start a background thread for it, on purpose: the server is single-process by construction
-(section 9), and a backup competing with the request loop for the same SQLite file is exactly
-the kind of shared-state hazard `--workers 1` already warns about. A standalone script invoked
-externally has no such interaction.
+**What this still doesn't cover:** replication/PITR retention beyond what your Supabase plan
+includes, and anything to do with `ferc.db`/`eia.db`/`puc.db`/`rag.db` — those remain local
+SQLite caches with an upstream to re-fetch from, unaffected by this migration.
 
-Each run takes one **hot** backup (`sqlite3.Connection.backup()` — safe against a live writer,
-no need to stop uvicorn first) and encrypts it with `ZLCG_BACKUP_KEY` before it touches disk, so
-the file that leaves the machine for offsite storage is never plaintext. `--keep 14` deletes all
-but the 14 most recent backups on every run.
-
-**Restore:**
-
-```python
-from pathlib import Path
-from server.backup_db import restore
-restore(Path("backups/zlcg-20260802T120000Z.db.enc"), Path("zlcg.db.restored"))
-```
-
-Stop uvicorn first, then move the restored file over the live `zlcg.db`. `restore()` refuses
-outright (raises, does not write partial output) if the key is wrong or the file was tampered
-with — Fernet is authenticated, so a bad decrypt is detected rather than producing corrupted
-SQLite bytes that fail confusingly later.
-
-**What this does not cover, and why:**
-
-| Gap | Why it is not solved here |
-|---|---|
-| Encryption at rest for the **live** `zlcg.db` file (not just backups) | `sqlcipher3-binary` — the option that gives SQLite transparent whole-file encryption — ships no Windows wheel for any Python this project uses (checked against both system 3.9 and the `.venv` 3.13). A dependency most of the team cannot `pip install` is the wrong trade. Use OS/volume-level encryption instead (BitLocker on Windows, LUKS on Linux, or the cloud provider's disk encryption) on whatever host runs uvicorn in production — that is portable and gets the same result for a single-file database. |
-| Replication / high availability | Needs a database built for it (streaming WAL shipping, a managed Postgres with read replicas), not a script bolted onto SQLite. `server/backup_db.py` gives you point-in-time snapshots, not zero-downtime failover. If the team wants real replication and PITR later, migrating `zlcg.db` to a managed Postgres (e.g. Supabase) is the natural path — that is a separate, larger decision and its own ticket, not part of this. |
-| Offsite copy | This script only writes locally. Ship the encrypted `.enc` files to offsite storage (S3, another host, etc.) as a separate step — safe to automate precisely because they are already encrypted before they leave `backups/`. |
-
-Session tokens (`sessions.token`) are hashed (SHA-256) before they ever reach the database, the
-same way passwords are — see `server/auth.py`'s `_hash_token`. That closes the highest-value
-secret that a leaked `zlcg.db` copy would otherwise hand over directly (a working, unexpired
-login for every account), independent of whether the file itself is encrypted.
+Session tokens (`sessions.token`) are still hashed (SHA-256) before they ever reach the
+database, the same way passwords are — see `server/auth.py`'s `_hash_token`. Disk-level
+encryption at rest protects against a stolen disk, not a database dump or a leaked connection
+string; the hash is what makes *that* leak useless, independent of which database engine sits
+underneath.
 
 ---
 
@@ -634,10 +609,11 @@ LLM key returns in-band `COPILOT OFFLINE`.
 | OpenRouter on 50 req/day free tier | Copilot exhausts quickly | $10 |
 | Phase 7 (eLibrary documents) not started | No rate cases, settlements, orders | Large — deferred deliberately |
 
-**`zlcg.db`'s migration system row was removed 2026-07-31** — it now has one (`PRAGMA
-user_version`, `server/db.py`), at migration 3 as of the auth-hardening plan. Leaving the
-stale claim here would have sent someone to rebuild a thing that already exists — the exact
-mistake CLAUDE.md's audit discipline exists to catch.
+**`zlcg.db`'s migration system row was removed 2026-07-31** — it now has one (`server/db.py`),
+at migration 5 as of the Postgres/Supabase move, tracked in a `schema_migrations` table rather
+than SQLite's `PRAGMA user_version` (which Postgres has no equivalent of). Leaving the stale
+claim here would have sent someone to rebuild a thing that already exists — the exact mistake
+CLAUDE.md's audit discipline exists to catch.
 
 **O4/B4 fixed 2026-08-01: a 429 from the SEC CIK-map fetch no longer aborts startup.**
 `lifespan` used to await `sec_client.load_cik_map()` unwrapped; `load_cik_map` degrades
@@ -682,14 +658,13 @@ staging environment can turn LLM off, for instance, and not spend money on every
 `SESSION_COOKIE_SECURE` moved earlier, as part of the auth-hardening sweep; this closes the
 rest of the same finding.
 
-**O4/B2 finished 2026-08-01: `ZLCG_DATA_DIR` relocates all five SQLite files off the source
-tree**, and the live inconsistency this uncovered is fixed: `db.get_db()` used to be the one
-store connection helper that ignored an explicit `db_path` override (every other store's
-`get_*_db()` already took one). Unset (the default), every store resolves its path exactly as
-before — this changes nothing until an operator sets it. `zlcg.db` specifically still depends
-on the Supabase migration (`docs/plans/DATA-PROTECTION-SUPABASE.md`) before treating a
-container's filesystem as disposable for it — the other four (`ferc.db`, `eia.db`, `puc.db`,
-`rag.db`) are rebuildable caches and only need `ZLCG_DATA_DIR` pointed at a persistent volume.
+**O4/B2 finished 2026-08-01: `ZLCG_DATA_DIR` relocates the four remaining SQLite caches off
+the source tree** (`ferc.db`, `eia.db`, `puc.db`, `rag.db`). Unset (the default), every store
+resolves its path exactly as before — this changes nothing until an operator sets it. `zlcg.db`
+is no longer part of this story at all: the Supabase migration this section used to say it
+depended on has landed, so it now lives in Postgres, addressed by `DATABASE_URL`, not a path
+under this directory — `db.get_db()`'s one-time `db_path` override fix, recorded here when it
+shipped, is moot now that there is no path parameter left to override.
 
 **On Phase 7:** every eLibrary reference in the codebase is a comment documenting its
 *absence*. It requires scraping `elibrary.ferc.gov` with no official API, no rate-limit
@@ -807,7 +782,7 @@ deliberately, not something to flip because the code now supports it.
 | Enforce the CSP **only after checking it in a browser** | `ZLCG_CSP_MODE` defaults to `report`. The policy (`server/middleware.py`) was derived by reading the built shell, not by loading it — flip to `enforce` only after opening the terminal with the report-only header active, checking the MSG tab (Olm needs `'wasm-unsafe-eval'`) and a chart panel (Recharts needs `style-src 'unsafe-inline'`), and seeing a clean console. Record here once done: **not yet verified in a browser as of this writing.** |
 | Set `ZLCG_TRUST_PROXY_IP=true` **only** if the reverse proxy in front sets `X-Forwarded-For` itself | An unconditionally trusted XFF defeats every per-IP rate limit (login, register) with one request header. Off by default for exactly that reason. |
 | Decide `ZLCG_REGISTRATION_MODE` | `invite` (default) needs `admin_cli.py mint-invite` per person; `closed` once everyone is in; `open` only for a deployment that genuinely wants self-serve signup (see the Supabase-adoption trigger table below). |
-| Back up `zlcg.db` | §5 — the only unrecoverable file. Accounts, sessions, and E2EE key material. **Back it up again before the first run that includes migration 3** (the auth-hardening ladder step). |
+| Confirm Supabase backups/PITR are actually configured for this project | §5.1 — accounts, sessions and E2EE key material live there now. Backups are a dashboard setting, not automatic just because the project exists. |
 | Bootstrap the first admin | The very first registration on an empty database becomes one automatically. On an EXISTING database, `python -m server.admin_cli grant-admin <username>` instead. |
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |

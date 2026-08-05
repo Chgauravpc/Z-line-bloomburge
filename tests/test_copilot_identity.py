@@ -20,8 +20,7 @@ from server.routers import copilot, model_copilot
 
 
 @pytest.fixture
-def app_client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "identity.db")
+def app_client(zlcg_db, monkeypatch):
     db.init_db()
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "run_tools", lambda *a, **k: "an answer")

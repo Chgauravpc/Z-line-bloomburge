@@ -53,11 +53,11 @@ def take(bucket: str, *, limit: int, window_sec: int, block_sec: int = 0) -> Dec
         row = db.execute(
             """
             INSERT INTO usage_counters (bucket, window_start, count, blocked_until, updated_at)
-                 VALUES (?, ?, 1, NULL, ?)
+                 VALUES (%s, %s, 1, NULL, %s)
             ON CONFLICT(bucket) DO UPDATE SET
-                 count = CASE WHEN usage_counters.window_start <= ? THEN 1
+                 count = CASE WHEN usage_counters.window_start <= %s THEN 1
                               ELSE usage_counters.count + 1 END,
-                 window_start = CASE WHEN usage_counters.window_start <= ? THEN excluded.updated_at
+                 window_start = CASE WHEN usage_counters.window_start <= %s THEN excluded.updated_at
                                      ELSE usage_counters.window_start END,
                  updated_at = excluded.updated_at
             RETURNING count, window_start, blocked_until
@@ -75,7 +75,7 @@ def take(bucket: str, *, limit: int, window_sec: int, block_sec: int = 0) -> Dec
             if block_sec:
                 new_blocked_until = _iso(now + timedelta(seconds=block_sec))
                 db.execute(
-                    "UPDATE usage_counters SET blocked_until = ? WHERE bucket = ?",
+                    "UPDATE usage_counters SET blocked_until = %s WHERE bucket = %s",
                     (new_blocked_until, bucket),
                 )
                 return Decision(allowed=False, used=count, limit=limit, retry_after_sec=block_sec)
@@ -92,7 +92,7 @@ def peek(bucket: str, *, limit: int, window_sec: int) -> Decision:
 
     with get_db() as db:
         row = db.execute(
-            "SELECT count, window_start, blocked_until FROM usage_counters WHERE bucket = ?",
+            "SELECT count, window_start, blocked_until FROM usage_counters WHERE bucket = %s",
             (bucket,),
         ).fetchone()
 
@@ -112,14 +112,14 @@ def peek(bucket: str, *, limit: int, window_sec: int) -> Decision:
 def clear(bucket: str) -> None:
     """Forget a bucket. Called on a successful login to drop the failure count."""
     with get_db() as db:
-        db.execute("DELETE FROM usage_counters WHERE bucket = ?", (bucket,))
+        db.execute("DELETE FROM usage_counters WHERE bucket = %s", (bucket,))
 
 
 def prune(max_age_sec: int) -> int:
     """Delete counters not updated inside max_age_sec. Returns rows deleted."""
     cutoff = _iso(_now() - timedelta(seconds=max_age_sec))
     with get_db() as db:
-        cur = db.execute("DELETE FROM usage_counters WHERE updated_at < ?", (cutoff,))
+        cur = db.execute("DELETE FROM usage_counters WHERE updated_at < %s", (cutoff,))
         return cur.rowcount
 
 

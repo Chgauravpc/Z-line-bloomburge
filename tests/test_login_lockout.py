@@ -16,8 +16,7 @@ CREDS = {"username": "lockout_probe", "password": "correct-horse-1"}
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "lockout.db")
+def client(zlcg_db):
     db.init_db()
     app = FastAPI()
     app.include_router(auth_router.router)
@@ -87,7 +86,7 @@ def test_the_lockout_survives_a_simulated_restart(registered, monkeypatch, tmp_p
     # counter is a row in zlcg.db, not a process-local dict, so it must still be there.
     with db.get_db() as conn:
         row = conn.execute(
-            "SELECT count FROM usage_counters WHERE bucket = ?",
+            "SELECT count FROM usage_counters WHERE bucket = %s",
             (f"login:user:{CREDS['username'].lower()}",),
         ).fetchone()
     assert row is not None and row["count"] >= 2
@@ -100,6 +99,6 @@ def test_the_lockout_survives_a_simulated_restart(registered, monkeypatch, tmp_p
 
 def test_is_active_false_refuses_login(registered):
     with db.get_db() as conn:
-        conn.execute("UPDATE users SET is_active = 0 WHERE username = ?", (CREDS["username"],))
+        conn.execute("UPDATE users SET is_active = 0 WHERE username = %s", (CREDS["username"],))
     res = registered.post("/api/auth/login", json=CREDS)
     assert res.status_code == 401

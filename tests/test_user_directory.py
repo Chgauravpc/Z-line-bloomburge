@@ -13,8 +13,7 @@ from server.routers import messages as messages_router
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "directory.db")
+def client(zlcg_db, monkeypatch):
     db.init_db()
     monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
     app = FastAPI()

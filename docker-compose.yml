@@ -10,6 +10,14 @@
 # that decision, it's what makes retiring it possible. To try the redis path locally:
 #   docker run -d -p 6379:6379 redis:7-alpine
 #   ZLCG_STATE_BACKEND=redis ZLCG_REDIS_URL=redis://host.docker.internal:6379/0 docker compose up
+#
+# Also no bundled Postgres service, and this one is NOT optional the way Redis is: zlcg.db
+# (accounts, sessions, E2EE keys) has no degraded mode (server/db.py's module docstring) --
+# DATABASE_URL must point at something reachable or the container fails to start. In
+# production that is Supabase; passed through from the shell like the other secrets below,
+# never baked into this file. To try it against a local Postgres instead of Supabase:
+#   docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16-alpine
+#   DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/postgres docker compose up
 services:
   zlcg:
     build:
@@ -21,17 +29,20 @@ services:
     environment:
       ZLCG_ENV: production
       ZLCG_DATA_DIR: /data
-      # Everything else (OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY, SEC_USER_AGENT, ...)
-      # comes from the shell's own environment / a real .env this file does not commit --
-      # nothing loads .env for you (server/config.py's own module docstring), so an operator
-      # sources it before `docker compose up`, same as the bare-uvicorn recipe in RUNBOOK.md §9.
+      # Everything else (DATABASE_URL, OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY,
+      # SEC_USER_AGENT, ...) comes from the shell's own environment / a real .env this file
+      # does not commit -- nothing loads .env for you (server/config.py's own module
+      # docstring), so an operator sources it before `docker compose up`, same as the
+      # bare-uvicorn recipe in RUNBOOK.md §9.
+      DATABASE_URL: ${DATABASE_URL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FERC_API_KEY: ${FERC_API_KEY:-}
       EIA_API_KEY: ${EIA_API_KEY:-}
     volumes:
-      # The five SQLite files (zlcg.db is the one that isn't disposable -- see server/db.py's
-      # module docstring) live on a named volume rather than the container's own writable
-      # layer, so `docker compose down` (without `-v`) does not silently drop them.
+      # The four remaining SQLite caches (ferc.db, eia.db, puc.db, rag.db) live on a named
+      # volume rather than the container's own writable layer, so `docker compose down`
+      # (without `-v`) does not silently drop them. `zlcg.db` is NOT among these anymore --
+      # it lives in Postgres (DATABASE_URL above), addressed over the network, not this volume.
       - zlcg-data:/data
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/api/healthz"]

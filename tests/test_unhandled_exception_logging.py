@@ -15,8 +15,7 @@ from server import db
 
 
 @pytest.fixture(autouse=True)
-def _db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "unhandled.db")
+def _db(zlcg_db):
     db.init_db()
 
 

@@ -11,9 +11,10 @@ Every action is written to auth_events with event='admin_cli' so it shows up in
 
 import argparse
 import getpass
-import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
+
+import psycopg
 
 from server import audit
 from server.auth import hash_password
@@ -22,7 +23,7 @@ from server.db import get_db, init_db
 
 def grant_admin(username: str) -> None:
     with get_db() as db:
-        cur = db.execute("UPDATE users SET app_role = 'admin' WHERE username = ?", (username,))
+        cur = db.execute("UPDATE users SET app_role = 'admin' WHERE username = %s", (username,))
         if cur.rowcount == 0:
             raise SystemExit(f"no such user: {username}")
     audit.record("admin_cli", username=username, detail=f"grant-admin {username}")
@@ -31,7 +32,7 @@ def grant_admin(username: str) -> None:
 
 def revoke_admin(username: str) -> None:
     with get_db() as db:
-        cur = db.execute("UPDATE users SET app_role = 'user' WHERE username = ?", (username,))
+        cur = db.execute("UPDATE users SET app_role = 'user' WHERE username = %s", (username,))
         if cur.rowcount == 0:
             raise SystemExit(f"no such user: {username}")
     audit.record("admin_cli", username=username, detail=f"revoke-admin {username}")
@@ -46,7 +47,7 @@ def mint_invite(uses: int, days: int | None, note: str | None) -> None:
     with get_db() as db:
         db.execute(
             """INSERT INTO invite_codes (code, created_at, created_by, expires_at, max_uses, note)
-               VALUES (?, ?, NULL, ?, ?, ?)""",
+               VALUES (%s, %s, NULL, %s, %s, %s)""",
             (code, now.isoformat(), expires, uses, note),
         )
     audit.record("admin_cli", detail=f"mint-invite uses={uses} days={days}")
@@ -66,24 +67,24 @@ def reset_password(username: str) -> None:
 
     with get_db() as db:
         cur = db.execute(
-            "UPDATE users SET password_hash = ? WHERE username = ?",
+            "UPDATE users SET password_hash = %s WHERE username = %s",
             (hash_password(password), username),
         )
         if cur.rowcount == 0:
             raise SystemExit(f"no such user: {username}")
-        user = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
-        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+        user = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
+        db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
     audit.record("admin_cli", username=username, detail=f"reset-password {username}")
     print(f"password reset for {username}; all sessions for that account were signed out")
 
 
 def deactivate(username: str) -> None:
     with get_db() as db:
-        cur = db.execute("UPDATE users SET is_active = 0 WHERE username = ?", (username,))
+        cur = db.execute("UPDATE users SET is_active = 0 WHERE username = %s", (username,))
         if cur.rowcount == 0:
             raise SystemExit(f"no such user: {username}")
-        user = db.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
-        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+        user = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
+        db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
     audit.record("admin_cli", username=username, detail=f"deactivate {username}")
     print(f"{username} deactivated and signed out everywhere")
 
@@ -123,7 +124,7 @@ def main(argv=None) -> int:
             reset_password(args.username)
         elif args.command == "deactivate":
             deactivate(args.username)
-    except sqlite3.Error as exc:
+    except psycopg.Error as exc:
         print(f"database error: {exc}", file=sys.stderr)
         return 1
     return 0

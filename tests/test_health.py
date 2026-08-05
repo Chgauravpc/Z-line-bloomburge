@@ -5,8 +5,7 @@ dependency to reach (see server/main.py's exclusion comment), so nothing here ne
 app or a session cookie.
 """
 
-import sqlite3
-
+import psycopg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,8 +15,7 @@ from server.routers import health as health_router
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "health.db")
+def app(zlcg_db):
     app = FastAPI()
     app.include_router(health_router.router)
     return app
@@ -34,7 +32,7 @@ def test_healthz_is_always_200_and_touches_no_database(client, monkeypatch):
     def _boom(*a, **k):
         raise RuntimeError("the database is on fire")
 
-    monkeypatch.setattr(sqlite3, "connect", _boom)
+    monkeypatch.setattr(psycopg, "connect", _boom)
     res = client.get("/api/healthz")
     assert res.status_code == 200
     assert res.json()["status"] == "ok"
@@ -62,9 +60,9 @@ def test_readyz_503s_if_the_database_is_unreachable(client, monkeypatch):
     db.init_db()
 
     def _boom(*a, **k):
-        raise RuntimeError("disk full")
+        raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(sqlite3, "connect", _boom)
+    monkeypatch.setattr(psycopg, "connect", _boom)
     res = client.get("/api/readyz")
     assert res.status_code == 503
     assert res.json()["db"]["reachable"] is False

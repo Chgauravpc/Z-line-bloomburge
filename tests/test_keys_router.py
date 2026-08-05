@@ -17,8 +17,7 @@ BOB = {"username": "bob_d3", "password": "bob-password-123"}
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+def app(zlcg_db, monkeypatch):
     # Post-merge with origin/main's A5 (closed registration): the first account on an empty
     # database bootstraps as admin regardless of mode, but every registration after that
     # needs an invite code under the "invite" default -- these tests just want two ordinary
