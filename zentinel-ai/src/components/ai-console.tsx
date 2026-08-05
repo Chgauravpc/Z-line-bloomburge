@@ -25,6 +25,7 @@ export function AiConsole({ context }: { context?: string }) {
   const [messages, setMessages] = useState<Msg[]>(SEED);
   const [input, setInput] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const copilot = useCopilot();
 
   useEffect(() => {
@@ -32,9 +33,31 @@ export function AiConsole({ context }: { context?: string }) {
   }, [messages, copilot.isPending]);
 
   useEffect(() => {
+    if (open) return;
+    aiConsoleState.getTrigger()?.focus();
+  }, [open]);
+
+  useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") aiConsoleState.set(false);
+      if (e.key === "Escape") {
+        aiConsoleState.set(false);
+        return;
+      }
+      if (e.key !== "Tab" || !panelRef.current) return;
+      const focusable = panelRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -77,7 +100,13 @@ export function AiConsole({ context }: { context?: string }) {
         className="fixed inset-0 z-40 bg-background/40 backdrop-blur-[1px]"
         onClick={() => aiConsoleState.set(false)}
       />
-      <aside className="fixed top-0 right-0 z-50 flex h-screen w-full max-w-[380px] flex-col border-l border-hairline bg-card shadow-xl">
+      <aside
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="AI console"
+        className="fixed top-0 right-0 z-50 flex h-screen w-full max-w-[380px] flex-col border-l border-hairline bg-card shadow-xl"
+      >
         <div className="hairline-b flex h-12 shrink-0 items-center justify-between px-4">
           <div className="flex items-center gap-2">
             <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-primary/10">

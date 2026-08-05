@@ -123,7 +123,7 @@ export function CommandBar() {
           focused ? "border-primary/60 ring-2 ring-primary/15" : "border-border"
         }`}
       >
-        <span className="flex items-center gap-1.5 text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
           {intent === "prompt" ? (
             <Sparkles className="h-4 w-4 text-primary" />
           ) : intent === "command" ? (
@@ -140,10 +140,10 @@ export function CommandBar() {
           onBlur={() => setTimeout(() => setFocused(false), 120)}
           onKeyDown={(e) => e.key === "Enter" && submit()}
           placeholder={PLACEHOLDERS[placeholderIdx]}
-          className="flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70"
+          className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground/70"
         />
         <span
-          className={`mono rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide ${
+          className={`mono hidden shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium tracking-wide sm:inline-block ${
             intent === "prompt"
               ? "bg-primary/10 text-primary"
               : intent === "command"

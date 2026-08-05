@@ -779,12 +779,21 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
       {comparing && (
         <div className="hairline-t overflow-x-auto">
           <table className="w-full">
+            <caption className="sr-only">Comparison of the selected symbols</caption>
             <thead className="text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
               <tr className="hairline-b">
-                <th className="px-4 py-2 text-left font-medium">Symbol</th>
-                <th className="px-3 py-2 text-right font-medium">Price</th>
-                <th className="px-3 py-2 text-right font-medium">Change</th>
-                <th className="px-3 py-2 text-right font-medium">% Change</th>
+                <th scope="col" className="px-4 py-2 text-left font-medium">
+                  Symbol
+                </th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">
+                  Price
+                </th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">
+                  Change
+                </th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">
+                  % Change
+                </th>
               </tr>
             </thead>
             <tbody>

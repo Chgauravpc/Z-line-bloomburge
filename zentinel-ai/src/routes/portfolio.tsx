@@ -203,50 +203,69 @@ function PortfolioPage() {
                   {positions.length} positions
                 </span>
               </div>
-              <table className="w-full">
-                <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-                  <tr className="hairline-b">
-                    <th className="px-3 py-1.5 text-left font-medium">Sym</th>
-                    <th className="px-3 py-1.5 text-right font-medium">Shares</th>
-                    <th className="px-3 py-1.5 text-right font-medium">MV</th>
-                    <th className="px-3 py-1.5 text-right font-medium">P/L</th>
-                    <th className="px-3 py-1.5 text-right font-medium" aria-label="Remove" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {positions.map((h) => (
-                    <tr key={h.id} className="hairline-t transition hover:bg-surface">
-                      <td className="px-3 py-2">
-                        <Link
-                          to="/company/$symbol"
-                          params={{ symbol: h.symbol }}
-                          className="mono text-[12.5px] font-semibold text-foreground"
-                        >
-                          {h.symbol}
-                        </Link>
-                      </td>
-                      <td className="mono px-3 py-2 text-right text-[12px]">
-                        {fmtNum(h.shares, 0)}
-                      </td>
-                      <td className="mono px-3 py-2 text-right text-[12px]">${fmtCompact(h.mv)}</td>
-                      <td
-                        className={`mono px-3 py-2 text-right text-[12px] ${h.pl >= 0 ? "text-up" : "text-down"}`}
-                      >
-                        {fmtPct(h.plPct)}
-                      </td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          onClick={() => positionsStore.remove(h.id)}
-                          aria-label={`Remove ${h.symbol}`}
-                          className="text-muted-foreground hover:text-down"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <caption className="sr-only">
+                    Portfolio holdings with market value and profit or loss
+                  </caption>
+                  <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                    <tr className="hairline-b">
+                      <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                        Sym
+                      </th>
+                      <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                        Shares
+                      </th>
+                      <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                        MV
+                      </th>
+                      <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                        P/L
+                      </th>
+                      <th
+                        scope="col"
+                        className="px-3 py-1.5 text-right font-medium"
+                        aria-label="Remove"
+                      />
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {positions.map((h) => (
+                      <tr key={h.id} className="hairline-t transition hover:bg-surface">
+                        <td className="px-3 py-2">
+                          <Link
+                            to="/company/$symbol"
+                            params={{ symbol: h.symbol }}
+                            className="mono text-[12.5px] font-semibold text-foreground"
+                          >
+                            {h.symbol}
+                          </Link>
+                        </td>
+                        <td className="mono px-3 py-2 text-right text-[12px]">
+                          {fmtNum(h.shares, 0)}
+                        </td>
+                        <td className="mono px-3 py-2 text-right text-[12px]">
+                          ${fmtCompact(h.mv)}
+                        </td>
+                        <td
+                          className={`mono px-3 py-2 text-right text-[12px] ${h.pl >= 0 ? "text-up" : "text-down"}`}
+                        >
+                          {fmtPct(h.plPct)}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <button
+                            onClick={() => positionsStore.remove(h.id)}
+                            aria-label={`Remove ${h.symbol}`}
+                            className="text-muted-foreground hover:text-down"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </section>
           </div>
         </>

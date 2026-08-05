@@ -8,9 +8,15 @@ import { ContentErrorBoundary } from "./content-error-boundary";
 export function AppShell({ children, aiContext }: { children: ReactNode; aiContext?: string }) {
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-primary-foreground"
+      >
+        Skip to content
+      </a>
       <TopNav />
       <div className="flex flex-1 overflow-hidden">
-        <main className="flex-1 overflow-y-auto">
+        <main id="main-content" className="flex-1 overflow-y-auto">
           <div className="mx-auto max-w-[1600px] px-4 py-5 lg:px-6">
             <ContentErrorBoundary>{children}</ContentErrorBoundary>
           </div>

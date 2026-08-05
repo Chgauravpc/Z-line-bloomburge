@@ -111,75 +111,98 @@ function EarningsPage() {
 
       {data && (
         <section className="overflow-hidden rounded-lg border border-hairline bg-card">
-          <table className="w-full">
-            <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
-              <tr className="hairline-b">
-                <th className="px-4 py-2 text-left font-medium">Sym</th>
-                <th className="px-4 py-2 text-left font-medium">Name</th>
-                <th className="px-4 py-2 text-left font-medium">Sector</th>
-                <th className="px-4 py-2 text-left font-medium">Date</th>
-                <th className="px-4 py-2 text-right font-medium">EPS</th>
-                <th className="px-4 py-2 text-right font-medium">Est.</th>
-                <th className="px-4 py-2 text-right font-medium">Status</th>
-                <th className="px-4 py-2 text-right font-medium">Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.t} className="hairline-t transition hover:bg-surface">
-                  <td className="px-4 py-2">
-                    <Link
-                      to="/company/$symbol"
-                      params={{ symbol: r.t }}
-                      className="mono text-[12.5px] font-semibold text-foreground"
-                    >
-                      {r.t}
-                    </Link>
-                  </td>
-                  <td className="max-w-[220px] truncate px-4 py-2 text-[11.5px] text-muted-foreground">
-                    {r.n}
-                  </td>
-                  <td className="px-4 py-2 text-[11.5px] text-muted-foreground">{r.s}</td>
-                  <td className="mono px-4 py-2 text-[11.5px] text-muted-foreground">{r.eDate}</td>
-                  <td className="mono px-4 py-2 text-right text-[12px]">
-                    {r.eps != null ? fmtNum(r.eps, 2) : "—"}
-                  </td>
-                  <td className="mono px-4 py-2 text-right text-[12px] text-muted-foreground">
-                    {r.epsE != null ? fmtNum(r.epsE, 2) : "—"}
-                  </td>
-                  <td className="px-4 py-2 text-right">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] tracking-wider uppercase ${STATUS_STYLE[r.status]}`}
-                    >
-                      {r.status}
-                    </span>
-                  </td>
-                  <td className="px-4 py-2 text-right">
-                    <a
-                      href={`https://finance.yahoo.com/quote/${encodeURIComponent(r.t)}/analysis`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-primary"
-                      title={`EPS estimate vs. reported detail for ${r.t} on Yahoo Finance`}
-                    >
-                      Yahoo
-                      <ExternalLink className="h-2.5 w-2.5" />
-                    </a>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <caption className="sr-only">
+                Earnings calendar with reported and estimated EPS
+              </caption>
+              <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                <tr className="hairline-b">
+                  <th scope="col" className="px-4 py-2 text-left font-medium">
+                    Sym
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-left font-medium">
+                    Name
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-left font-medium">
+                    Sector
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-left font-medium">
+                    Date
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
+                    EPS
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
+                    Est.
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
+                    Status
+                  </th>
+                  <th scope="col" className="px-4 py-2 text-right font-medium">
+                    Source
+                  </th>
                 </tr>
-              ))}
-              {rows.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={8}
-                    className="px-4 py-8 text-center text-[12px] text-muted-foreground"
-                  >
-                    No earnings events match.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.t} className="hairline-t transition hover:bg-surface">
+                    <td className="px-4 py-2">
+                      <Link
+                        to="/company/$symbol"
+                        params={{ symbol: r.t }}
+                        className="mono text-[12.5px] font-semibold text-foreground"
+                      >
+                        {r.t}
+                      </Link>
+                    </td>
+                    <td className="max-w-[220px] truncate px-4 py-2 text-[11.5px] text-muted-foreground">
+                      {r.n}
+                    </td>
+                    <td className="px-4 py-2 text-[11.5px] text-muted-foreground">{r.s}</td>
+                    <td className="mono px-4 py-2 text-[11.5px] text-muted-foreground">
+                      {r.eDate}
+                    </td>
+                    <td className="mono px-4 py-2 text-right text-[12px]">
+                      {r.eps != null ? fmtNum(r.eps, 2) : "—"}
+                    </td>
+                    <td className="mono px-4 py-2 text-right text-[12px] text-muted-foreground">
+                      {r.epsE != null ? fmtNum(r.epsE, 2) : "—"}
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] tracking-wider uppercase ${STATUS_STYLE[r.status]}`}
+                      >
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      <a
+                        href={`https://finance.yahoo.com/quote/${encodeURIComponent(r.t)}/analysis`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-primary"
+                        title={`EPS estimate vs. reported detail for ${r.t} on Yahoo Finance`}
+                      >
+                        Yahoo
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={8}
+                      className="px-4 py-8 text-center text-[12px] text-muted-foreground"
+                    >
+                      No earnings events match.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
           <div className="hairline-t px-4 py-2 text-[10px] text-muted-foreground">
             Estimates are analyst consensus from Yahoo Finance (via yfinance); reported EPS is
             cross-checked against SEC filings. The source link opens each name&apos;s Yahoo Finance

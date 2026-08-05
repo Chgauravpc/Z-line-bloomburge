@@ -76,14 +76,23 @@ export function Watchlist({ current }: { current?: string }) {
           to add them here.
         </div>
       ) : (
-        <div className="max-h-[520px] overflow-y-auto">
+        <div className="max-h-[520px] overflow-auto">
           <table className="w-full">
+            <caption className="sr-only">Watchlist symbols with live price and change</caption>
             <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
               <tr className="hairline-b">
-                <th className="px-3 py-1.5 text-left font-medium">Symbol</th>
-                <th className="px-3 py-1.5 text-right font-medium">Last</th>
-                <th className="px-3 py-1.5 text-right font-medium">Chg %</th>
-                <th className="px-3 py-1.5 text-right font-medium">Trend</th>
+                <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                  Symbol
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                  Last
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                  Chg %
+                </th>
+                <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                  Trend
+                </th>
               </tr>
             </thead>
             <tbody>

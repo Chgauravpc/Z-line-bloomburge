@@ -121,11 +121,14 @@ export function UniverseTable() {
         </div>
       </div>
 
-      <div className="max-h-[720px] overflow-auto">
+      <div className="max-h-[70vh] overflow-auto sm:max-h-[720px]">
         <table className="w-full border-collapse">
+          <caption className="sr-only">
+            Universe of tracked symbols with live price and change
+          </caption>
           <thead className="sticky top-0 z-10 bg-surface text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
             <tr className="hairline-b">
-              <th className="w-8 px-2 py-1.5" />
+              <th scope="col" className="w-8 px-2 py-1.5" />
               <Th
                 label="#"
                 onClick={() => toggleSort("r")}
@@ -140,8 +143,12 @@ export function UniverseTable() {
                 dir={sortDir}
                 align="left"
               />
-              <th className="px-3 py-1.5 text-left font-medium">Name</th>
-              <th className="px-3 py-1.5 text-left font-medium">Sector</th>
+              <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                Name
+              </th>
+              <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                Sector
+              </th>
               <Th
                 label="Last"
                 onClick={() => toggleSort("p")}
@@ -177,7 +184,9 @@ export function UniverseTable() {
                 dir={sortDir}
                 align="right"
               />
-              <th className="px-3 py-1.5 text-right font-medium">52W Range</th>
+              <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                52W Range
+              </th>
               <Th
                 label="β"
                 onClick={() => toggleSort("beta")}
@@ -223,6 +232,7 @@ function Th({
 }) {
   return (
     <th
+      scope="col"
       onClick={onClick}
       className={`cursor-pointer select-none px-3 py-1.5 font-medium hover:text-foreground ${align === "right" ? "text-right" : "text-left"}`}
     >

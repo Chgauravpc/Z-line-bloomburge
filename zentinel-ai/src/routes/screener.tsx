@@ -225,10 +225,13 @@ function ScreenerPage() {
       <section className="overflow-hidden rounded-lg border border-hairline bg-card">
         <div className="overflow-x-auto">
           <table className="w-full">
+            <caption className="sr-only">Screener results</caption>
             <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
               <tr className="hairline-b">
                 <SortHeader label="Symbol" col="t" sort={sort} onClick={toggleSort} align="left" />
-                <th className="px-4 py-2 text-left font-medium">Sector</th>
+                <th scope="col" className="px-4 py-2 text-left font-medium">
+                  Sector
+                </th>
                 <SortHeader label="Price" col="p" sort={sort} onClick={toggleSort} align="right" />
                 <SortHeader
                   label="Chg %"
@@ -351,7 +354,10 @@ function SortHeader({
   const active = sort.key === col;
   const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
   return (
-    <th className={`px-4 py-2 font-medium ${align === "right" ? "text-right" : "text-left"}`}>
+    <th
+      scope="col"
+      className={`px-4 py-2 font-medium ${align === "right" ? "text-right" : "text-left"}`}
+    >
       <button
         onClick={() => onClick(col)}
         className={`inline-flex items-center gap-1 uppercase ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-foreground" : "hover:text-foreground"}`}

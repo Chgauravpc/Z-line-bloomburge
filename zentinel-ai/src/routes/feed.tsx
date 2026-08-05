@@ -68,15 +68,32 @@ function FeedPage() {
         <section className="rounded-lg border border-hairline bg-card">
           <div className="max-h-[760px] overflow-auto">
             <table className="w-full border-collapse">
+              <caption className="sr-only">
+                Live feed of filings and news across the universe
+              </caption>
               <thead className="sticky top-0 z-10 bg-surface text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
                 <tr className="hairline-b">
-                  <th className="px-3 py-1.5 text-left font-medium">Sym</th>
-                  <th className="px-3 py-1.5 text-left font-medium">Sector</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Last</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Bid</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Ask</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Chg %</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Vol</th>
+                  <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                    Sym
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-left font-medium">
+                    Sector
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                    Last
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                    Bid
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                    Ask
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                    Chg %
+                  </th>
+                  <th scope="col" className="px-3 py-1.5 text-right font-medium">
+                    Vol
+                  </th>
                 </tr>
               </thead>
               <tbody>

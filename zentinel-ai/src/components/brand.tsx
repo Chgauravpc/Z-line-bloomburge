@@ -34,7 +34,7 @@ export function ZLBrand({ compact = false }: { compact?: boolean }) {
     <div className="flex items-center gap-2.5">
       <ZLLogo size={28} />
       {!compact && (
-        <div className="leading-none">
+        <div className="hidden leading-none sm:block">
           <div className="flex items-baseline gap-1.5">
             <span className="text-[13px] font-semibold tracking-[0.14em] text-foreground">
               Z-LINE

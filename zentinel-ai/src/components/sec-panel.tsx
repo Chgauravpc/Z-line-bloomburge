@@ -118,11 +118,14 @@ export function SecPanel({ symbol }: { symbol: string }) {
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-[11.5px]">
+              <caption className="sr-only">Segment revenue by reporting period</caption>
               <thead className="text-muted-foreground">
                 <tr className="hairline-b">
-                  <th className="p-1.5 text-left font-medium">Segment</th>
+                  <th scope="col" className="p-1.5 text-left font-medium">
+                    Segment
+                  </th>
                   {data.segments.periods.map((p) => (
-                    <th key={p} className="p-1.5 text-right font-medium">
+                    <th scope="col" key={p} className="p-1.5 text-right font-medium">
                       {p}
                     </th>
                   ))}
@@ -150,36 +153,49 @@ export function SecPanel({ symbol }: { symbol: string }) {
           <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
             Insider Activity (Form 4)
           </div>
-          <table className="w-full text-[11.5px]">
-            <thead className="text-muted-foreground">
-              <tr className="hairline-b">
-                <th className="p-1.5 text-left font-medium">Owner</th>
-                <th className="p-1.5 text-left font-medium">Date</th>
-                <th className="p-1.5 text-left font-medium">Type</th>
-                <th className="p-1.5 text-right font-medium">Shares</th>
-                <th className="p-1.5 text-right font-medium">Price</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.insider.slice(0, 10).map((tx, i) => (
-                <tr key={i} className="hairline-t">
-                  <td className="p-1.5 text-foreground">{tx.owner}</td>
-                  <td className="mono p-1.5 text-muted-foreground">{tx.date}</td>
-                  <td
-                    className={`mono p-1.5 font-semibold ${tx.ad === "A" ? "text-up" : "text-down"}`}
-                  >
-                    {tx.ad === "A" ? "Buy" : "Sell"}
-                  </td>
-                  <td className="mono p-1.5 text-right">
-                    {tx.shares != null ? fmtNum(tx.shares, 0) : "—"}
-                  </td>
-                  <td className="mono p-1.5 text-right">
-                    {tx.price != null ? fmtNum(tx.price) : "—"}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11.5px]">
+              <caption className="sr-only">Recent insider transactions reported on Form 4</caption>
+              <thead className="text-muted-foreground">
+                <tr className="hairline-b">
+                  <th scope="col" className="p-1.5 text-left font-medium">
+                    Owner
+                  </th>
+                  <th scope="col" className="p-1.5 text-left font-medium">
+                    Date
+                  </th>
+                  <th scope="col" className="p-1.5 text-left font-medium">
+                    Type
+                  </th>
+                  <th scope="col" className="p-1.5 text-right font-medium">
+                    Shares
+                  </th>
+                  <th scope="col" className="p-1.5 text-right font-medium">
+                    Price
+                  </th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {data.insider.slice(0, 10).map((tx, i) => (
+                  <tr key={i} className="hairline-t">
+                    <td className="p-1.5 text-foreground">{tx.owner}</td>
+                    <td className="mono p-1.5 text-muted-foreground">{tx.date}</td>
+                    <td
+                      className={`mono p-1.5 font-semibold ${tx.ad === "A" ? "text-up" : "text-down"}`}
+                    >
+                      {tx.ad === "A" ? "Buy" : "Sell"}
+                    </td>
+                    <td className="mono p-1.5 text-right">
+                      {tx.shares != null ? fmtNum(tx.shares, 0) : "—"}
+                    </td>
+                    <td className="mono p-1.5 text-right">
+                      {tx.price != null ? fmtNum(tx.price) : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
           <p className="mt-2 text-[10px] text-muted-foreground italic">
             Informational only, not investment advice — sourced from public SEC filings.
           </p>

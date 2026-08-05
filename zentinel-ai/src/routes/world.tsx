@@ -81,7 +81,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
           <span className="text-down">{rows.length - gainers}↓</span>
         </span>
       </div>
-      <div className="max-h-[420px] overflow-y-auto">
+      <div className="max-h-[420px] overflow-auto">
         <table className="w-full">
           <tbody>
             {rows.map((r) => {

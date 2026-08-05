@@ -5,8 +5,36 @@ import { useWatchlist } from "@/lib/watchlist";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { fmtNum, fmtPct } from "@/lib/format";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { mobileSidebarState, useMobileSidebarOpen } from "@/lib/mobile-sidebar-state";
 
 export function TerminalSidebar() {
+  return (
+    <>
+      <aside
+        className="hairline-l hidden w-[224px] shrink-0 flex-col overflow-y-auto bg-surface/40 py-3 xl:flex"
+        style={{ borderLeft: "1px solid var(--color-hairline)" }}
+      >
+        <TerminalSidebarContent />
+      </aside>
+      <MobileSidebar />
+    </>
+  );
+}
+
+function MobileSidebar() {
+  const open = useMobileSidebarOpen();
+  return (
+    <Sheet open={open} onOpenChange={(v) => mobileSidebarState.set(v)}>
+      <SheetContent side="right" className="w-[280px] overflow-y-auto p-0 pt-3 sm:max-w-[280px]">
+        <SheetTitle className="sr-only">Market panels</SheetTitle>
+        <TerminalSidebarContent />
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function TerminalSidebarContent() {
   const { gainers, losers, sectors, earnSoon, avgChg } = useMarketPulse();
   const { data: alerts } = useAlerts();
   const { data: universe } = useUniverse();
@@ -21,10 +49,7 @@ export function TerminalSidebar() {
   const decliners = (universe ?? []).length - advancers;
 
   return (
-    <aside
-      className="hairline-l hidden w-[224px] shrink-0 flex-col overflow-y-auto bg-surface/40 py-3 xl:flex"
-      style={{ borderLeft: "1px solid var(--color-hairline)" }}
-    >
+    <>
       <SidebarSection title="Mkt Pulse">
         <div className="space-y-1 px-3 text-[11px]">
           <div className="flex justify-between">
@@ -116,7 +141,7 @@ export function TerminalSidebar() {
           ))}
         </div>
       </SidebarSection>
-    </aside>
+    </>
   );
 }
 

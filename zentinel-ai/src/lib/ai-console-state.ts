@@ -3,13 +3,19 @@ import { useSyncExternalStore } from "react";
 class AiConsoleState {
   private open = false;
   private listeners = new Set<() => void>();
+  private trigger: HTMLElement | null = null;
 
   get(): boolean {
     return this.open;
   }
 
+  getTrigger(): HTMLElement | null {
+    return this.trigger;
+  }
+
   set(value: boolean) {
     if (this.open === value) return;
+    if (value) this.trigger = document.activeElement as HTMLElement | null;
     this.open = value;
     for (const l of this.listeners) l();
   }

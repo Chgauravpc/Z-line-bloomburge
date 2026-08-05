@@ -271,12 +271,21 @@ function Report({ report, submitted }: { report: AnalysisReport; submitted: Subm
         <p className="mb-2 text-[10.5px] text-muted-foreground italic">{report.methodology}</p>
         <div className="overflow-x-auto">
           <table className="w-full text-[12px]">
+            <caption className="sr-only">Analysis report figures</caption>
             <thead className="text-muted-foreground">
               <tr className="hairline-b">
-                <th className="p-1.5 text-left font-medium">Case</th>
-                <th className="p-1.5 text-right font-medium">Est. Return</th>
-                <th className="p-1.5 text-right font-medium">Est. Value</th>
-                <th className="p-1.5 text-right font-medium">Gain / Loss</th>
+                <th scope="col" className="p-1.5 text-left font-medium">
+                  Case
+                </th>
+                <th scope="col" className="p-1.5 text-right font-medium">
+                  Est. Return
+                </th>
+                <th scope="col" className="p-1.5 text-right font-medium">
+                  Est. Value
+                </th>
+                <th scope="col" className="p-1.5 text-right font-medium">
+                  Gain / Loss
+                </th>
               </tr>
             </thead>
             <tbody className="mono">
