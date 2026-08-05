@@ -91,6 +91,21 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
+      # tests/test_messages_pubsub.py's `app` fixture touches zlcg.db (D1) -- unlike REDIS_URL
+      # above, this one isn't optional coverage, it's a hard dependency the same way the main
+      # pytest job's postgres service is.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zlcg_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -105,6 +120,7 @@ jobs:
       - name: Run Redis-backed tests
         env:
           REDIS_URL: "redis://localhost:6379/0"
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/zlcg_test"
         run: |
           pytest -q tests/test_state_backend.py tests/test_modeling_store_backends.py \
             tests/test_pubsub.py tests/test_stream_broadcast.py tests/test_messages_pubsub.py -v

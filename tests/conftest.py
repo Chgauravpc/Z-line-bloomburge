@@ -22,8 +22,17 @@ import pytest
 
 from server import yf_client
 
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql://postgres:postgres@localhost:5433/zlcg_test")
+# TEST_DATABASE_URL first (an explicit opt-in for a dedicated test instance), then DATABASE_URL
+# (what CI's postgres service containers actually set -- tests.yml never sets TEST_DATABASE_URL
+# separately), then a bare local default for running the suite by hand. Falling back to
+# DATABASE_URL is safe despite it being the same variable production reads: reset_zlcg_schema's
+# own name check below refuses to touch anything whose database name doesn't contain "test",
+# so a dev's shell with a real DATABASE_URL still exported cannot have its schema dropped by
+# this fallback -- it would just fail the name check instead.
+TEST_DATABASE_URL = (
+    os.environ.get("TEST_DATABASE_URL")
+    or os.environ.get("DATABASE_URL")
+    or "postgresql://postgres:postgres@localhost:5433/zlcg_test")
 
 
 @pytest.fixture(autouse=True)
