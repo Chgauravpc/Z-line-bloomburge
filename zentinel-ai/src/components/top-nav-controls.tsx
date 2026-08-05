@@ -1,10 +1,24 @@
 import { useEffect, useState } from "react";
 import { useTheme } from "./theme-provider";
-import { Moon, Sun, Terminal, Sparkles, LogOut, PanelRight } from "lucide-react";
+import { Moon, Sun, Terminal, Sparkles, LogOut, PanelRight, Keyboard } from "lucide-react";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
 import { mobileSidebarState } from "@/lib/mobile-sidebar-state";
+import { shortcutsState } from "@/lib/shortcuts-state";
 import { useBackendOnline } from "@/lib/backend-status";
 import { sessionAuth, useSession } from "@/lib/session-auth";
+
+export function ShortcutsButton() {
+  return (
+    <button
+      onClick={() => shortcutsState.toggle()}
+      aria-label="Keyboard shortcuts"
+      title="Keyboard shortcuts (?)"
+      className="hidden h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface hover:text-foreground sm:inline-flex"
+    >
+      <Keyboard className="h-4 w-4" />
+    </button>
+  );
+}
 
 export function MobileSidebarToggle() {
   return (

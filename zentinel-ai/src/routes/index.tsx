@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { UniverseTable } from "@/components/universe-table";
+import { FirstRun } from "@/components/first-run";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -23,6 +24,7 @@ export const Route = createFileRoute("/")({
 function MarketsDashboard() {
   return (
     <AppShell aiContext="Universe · Markets">
+      <FirstRun />
       <PageHeader
         eyebrow="Markets"
         title="Universe"

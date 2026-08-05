@@ -1,7 +1,40 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Lock } from "lucide-react";
+import { Lock, Eye, EyeOff, AlertTriangle, Timer } from "lucide-react";
 import { ZLBrand } from "./brand";
 import { sessionAuth, useSession } from "@/lib/session-auth";
+import { ApiError } from "@/lib/repositories/api-client";
+
+const MIN_PASSWORD_CHARS = 8;
+const MAX_PASSWORD_BYTES = 72;
+
+function passwordBytes(pw: string): number {
+  return new TextEncoder().encode(pw).length;
+}
+
+/**
+ * Advisory only, and labelled as such. The server's rules are exactly two -- at least 8
+ * characters, at most 72 bytes (`server/routers/auth.py`) -- so those are reported as pass/fail
+ * facts. Everything above the minimum is a suggestion, never a gate: a meter that refuses a
+ * password the backend would accept is the interface asserting a rule that does not exist.
+ */
+function strengthOf(pw: string): { score: 0 | 1 | 2 | 3; label: string; tone: string } {
+  if (pw.length < MIN_PASSWORD_CHARS) return { score: 0, label: "too short", tone: "bg-down" };
+  const variety =
+    Number(/[a-z]/.test(pw)) +
+    Number(/[A-Z]/.test(pw)) +
+    Number(/[0-9]/.test(pw)) +
+    Number(/[^A-Za-z0-9]/.test(pw));
+  if (pw.length >= 16 || (pw.length >= 12 && variety >= 3))
+    return { score: 3, label: "strong", tone: "bg-up" };
+  if (pw.length >= 12 || variety >= 3) return { score: 2, label: "fair", tone: "bg-primary" };
+  return { score: 1, label: "weak", tone: "bg-down" };
+}
+
+function retryPhrase(sec: number): string {
+  if (sec < 60) return `${sec} second${sec === 1 ? "" : "s"}`;
+  const mins = Math.ceil(sec / 60);
+  return `${mins} minute${mins === 1 ? "" : "s"}`;
+}
 
 export function LoginGate({ children }: { children: ReactNode }) {
   const session = useSession();
@@ -30,14 +63,22 @@ function LoginScreen() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [reveal, setReveal] = useState(false);
+  const [capsOn, setCapsOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [throttled, setThrottled] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const bytes = passwordBytes(password);
+  const tooLong = bytes > MAX_PASSWORD_BYTES;
+  const strength = strengthOf(password);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const name = username.trim();
     if (!name || !password || busy) return;
     setError(null);
+    setThrottled(null);
     setBusy(true);
     try {
       await (mode === "login" ? sessionAuth.login : sessionAuth.register).call(sessionAuth, {
@@ -45,12 +86,24 @@ function LoginScreen() {
         password,
       });
     } catch (err) {
-      // The backend's 400/401/409 detail is the useful message ("username already taken",
-      // "password must be at least 8 characters") -- show it rather than a generic denial.
-      setError(err instanceof Error ? err.message : "could not reach the terminal backend");
+      // A 429 is a different thing from a rejected credential and has to read that way --
+      // told "invalid username or password" while actually rate-limited, the user retypes a
+      // correct password over and over and every attempt extends the block.
+      if (err instanceof ApiError && err.status === 429) {
+        setThrottled(err.retryAfterSec ?? 0);
+      } else {
+        // The backend's 400/401/409 detail is the useful message ("username already taken",
+        // "password must be at least 8 characters") -- show it rather than a generic denial.
+        setError(err instanceof Error ? err.message : "could not reach the terminal backend");
+      }
     } finally {
       setBusy(false);
     }
+  };
+
+  const onPasswordKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const state = e.getModifierState?.("CapsLock");
+    if (typeof state === "boolean") setCapsOn(state);
   };
 
   return (
@@ -95,14 +148,79 @@ function LoginScreen() {
             autoComplete="username"
             className="mono w-full rounded-md border border-hairline bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
           />
-          <input
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            type="password"
-            placeholder="password"
-            autoComplete={mode === "login" ? "current-password" : "new-password"}
-            className="mono w-full rounded-md border border-hairline bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
-          />
+          <div className="relative">
+            <input
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyUp={onPasswordKey}
+              onKeyDown={onPasswordKey}
+              onBlur={() => setCapsOn(false)}
+              type={reveal ? "text" : "password"}
+              placeholder="password"
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+              aria-describedby={mode === "register" ? "password-help" : undefined}
+              className="mono w-full rounded-md border border-hairline bg-background py-2 pr-10 pl-3 text-[13px] outline-none focus:border-primary"
+            />
+            <button
+              type="button"
+              onClick={() => setReveal((v) => !v)}
+              aria-label={reveal ? "Hide password" : "Show password"}
+              aria-pressed={reveal}
+              title={reveal ? "Hide password" : "Show password"}
+              className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-1 text-muted-foreground transition hover:text-foreground"
+            >
+              {reveal ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+
+          {capsOn && (
+            <p className="flex items-center gap-1.5 text-[11px] text-primary">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              Caps Lock is on
+            </p>
+          )}
+
+          {mode === "register" && password.length > 0 && (
+            <div id="password-help" className="space-y-1">
+              <div className="flex items-center gap-2">
+                <div className="flex h-1 flex-1 gap-0.5" aria-hidden="true">
+                  {[1, 2, 3].map((step) => (
+                    <div
+                      key={step}
+                      className={`h-full flex-1 rounded-full ${
+                        strength.score >= step ? strength.tone : "bg-surface-2"
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="mono text-[10px] tracking-wider text-muted-foreground uppercase">
+                  {strength.label}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-muted-foreground">
+                {password.length < MIN_PASSWORD_CHARS
+                  ? `The terminal requires at least ${MIN_PASSWORD_CHARS} characters.`
+                  : tooLong
+                    ? `Too long — the terminal accepts at most ${MAX_PASSWORD_BYTES} bytes (this is ${bytes}).`
+                    : "Long enough. Length beyond this is a suggestion, not a requirement."}
+              </p>
+            </div>
+          )}
+
+          {throttled !== null && (
+            <p className="flex items-start gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-2 py-1.5 text-[11.5px] text-foreground">
+              <Timer className="mt-0.5 h-3 w-3 shrink-0 text-primary" />
+              <span>
+                Too many attempts from this address.
+                {throttled > 0
+                  ? ` Try again in about ${retryPhrase(throttled)}.`
+                  : " Try again shortly."}{" "}
+                <span className="text-muted-foreground">
+                  Your credentials were not checked, so retyping will not help until then.
+                </span>
+              </span>
+            </p>
+          )}
 
           {error && <p className="text-[11.5px] text-down">{error}</p>}
 
@@ -119,6 +237,16 @@ function LoginScreen() {
             Accounts live in the terminal backend. The MSG tab asks for this password again to
             unlock the encryption keys it holds only in this browser.
           </p>
+
+          {/* No self-serve reset exists and none is being implied: accounts carry no email
+              address, so there is nowhere to send a link. Saying who to ask is the honest
+              version of a "forgot password?" link that could only lead to a dead end. */}
+          {mode === "login" && (
+            <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Lost your password? There is no self-serve reset — accounts carry no email address.
+              Ask a terminal administrator to reset it for you.
+            </p>
+          )}
         </form>
       </section>
     </div>

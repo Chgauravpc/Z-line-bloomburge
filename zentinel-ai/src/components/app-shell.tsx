@@ -3,6 +3,7 @@ import { TopNav } from "./top-nav";
 import { AiConsole } from "./ai-console";
 import { TerminalSidebar } from "./terminal-sidebar";
 import { FunctionKeyBar } from "./function-key-bar";
+import { KeyboardShortcuts } from "./keyboard-shortcuts";
 import { ContentErrorBoundary } from "./content-error-boundary";
 
 export function AppShell({ children, aiContext }: { children: ReactNode; aiContext?: string }) {
@@ -24,6 +25,7 @@ export function AppShell({ children, aiContext }: { children: ReactNode; aiConte
         <TerminalSidebar />
       </div>
       <FunctionKeyBar />
+      <KeyboardShortcuts />
       <AiConsole context={aiContext} />
     </div>
   );

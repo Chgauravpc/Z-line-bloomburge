@@ -7,6 +7,7 @@ import { useUniverse } from "@/hooks/use-universe";
 import { useWatchlist } from "@/lib/watchlist";
 import { apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
+import { firstRunStore } from "@/lib/first-run";
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -175,6 +176,19 @@ function ProfilePage() {
           {Object.keys(sectorCounts).length === 0
             ? "Add names to your watchlist and the terminal can suggest sectors"
             : "Suggest from my watchlist"}
+        </button>
+      </Section>
+
+      <Section title="Getting started">
+        <p className="text-[11.5px] text-muted-foreground">
+          The welcome panel on the Universe tab explains how the terminal is laid out. Bring it back
+          if you want another look.
+        </p>
+        <button
+          onClick={() => firstRunStore.reset()}
+          className="mono mt-3 text-[11px] text-muted-foreground/80 hover:text-foreground"
+        >
+          Show the welcome panel again
         </button>
       </Section>
     </AppShell>

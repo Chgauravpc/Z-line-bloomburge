@@ -23,6 +23,7 @@ __pycache__/
 zlcg.db
 zlcg.db-wal
 zlcg.db-shm
+zlcg.db.*
 ferc.db
 ferc.db-wal
 ferc.db-shm

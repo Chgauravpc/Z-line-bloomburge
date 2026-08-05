@@ -1,10 +1,20 @@
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Seconds from the Retry-After header, when the server sent one. Null otherwise. */
+  retryAfterSec: number | null;
+  constructor(status: number, message: string, retryAfterSec: number | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSec = retryAfterSec;
   }
+}
+
+function retryAfterOf(res: Response): number | null {
+  const raw = res.headers.get("Retry-After");
+  if (raw === null) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 async function parseErrorMessage(res: Response): Promise<string> {
@@ -24,7 +34,7 @@ async function parseErrorMessage(res: Response): Promise<string> {
 
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    throw new ApiError(res.status, await parseErrorMessage(res));
+    throw new ApiError(res.status, await parseErrorMessage(res), retryAfterOf(res));
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;

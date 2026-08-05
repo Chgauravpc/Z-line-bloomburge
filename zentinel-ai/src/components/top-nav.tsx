@@ -9,6 +9,7 @@ import {
   StatusPill,
   AiConsoleToggle,
   MobileSidebarToggle,
+  ShortcutsButton,
 } from "./top-nav-controls";
 
 export function TopNav() {
@@ -25,6 +26,7 @@ export function TopNav() {
 
         <div className="flex shrink-0 items-center gap-1">
           <StatusPill />
+          <ShortcutsButton />
           <AiConsoleToggle />
           <MobileSidebarToggle />
           <ThemeToggle />
