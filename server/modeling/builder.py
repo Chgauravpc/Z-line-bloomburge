@@ -1,19 +1,4 @@
-"""Turns a validated spec into a worksheet whose every derived cell is an Excel formula.
-
-Two rules the rest of this package depends on:
-
-  * Caller figures go into cells as numbers, exactly once, in the historical columns. They
-    are the only literals in the file.
-  * Everything else -- subtotals, relationships, forecast columns, checks -- is a formula
-    string referencing those cells. openpyxl does NOT evaluate formulas, and that is the
-    point rather than a limitation: nothing in this process ever computes a number that
-    lands in the workbook, so there is no path by which a figure can appear that the
-    spreadsheet cannot re-derive in front of the user.
-
-Layout is two-pass. Pass one assigns a row number to every row that will exist, so a
-formula may reference a row defined below it (cash flow's beginning-cash points at ending
-cash). Pass two writes the cells.
-"""
+"""Turns a validated spec into a worksheet whose every derived cell is an Excel formula."""
 
 from datetime import datetime, timezone
 
@@ -32,17 +17,10 @@ SECTION_FONT = Font(bold=True, size=10)
 TOTAL_FONT = Font(bold=True)
 CHECK_FONT = Font(bold=True, italic=True)
 def prepared_line() -> str:
-    """When the file was built. An undated model is not a document anyone can file.
-
-    Deliberately says PREPARED and not "as at": this is the build timestamp, which is a fact
-    about the file. The as-of date of the FIGURES belongs to whoever supplied them, and claiming
-    the two are the same would be exactly the kind of quiet assertion this engine avoids.
-    """
+    """When the file was built."""
     return f"Prepared {datetime.now(timezone.utc):%d %b %Y %H:%M} UTC"
 
 
-# Past this the label column starts crowding the figures off a printed page, and a label that
-# long is better shortened than accommodated.
 _LABEL_COL_MAX = 78
 
 HEAD_FILL_RGB = "1F3864"
@@ -193,15 +171,7 @@ class Sheet:
 
     def assumptions_block(self, model: schema.ModelType, values: dict,
                           scenarios: dict | None = None) -> None:
-        """The input block, optionally as a set of cases the reader can switch between.
-
-        Scenarios cost almost nothing here and change the whole model, because every downstream
-        formula already references the assumption CELL through `Sheet.assumption`. Make that cell
-        a `CHOOSE` over the cases and the entire workbook -- every subtotal, the sweep, the
-        returns, the sensitivity grid -- recomputes on one toggle. Nothing else has to know.
-
-        See `Cases` for how the switching works and why it lives outside this class.
-        """
+        """The input block, optionally as a set of cases the reader can switch between."""
         cases = Cases(self.ws, scenarios)
         head = self.ws.cell(self.cursor, LABEL_COL, "ASSUMPTIONS")
         head.font = HEAD_FONT
@@ -304,11 +274,6 @@ def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
         item_rows = []
         for item in rows:
             item_rows.append((item, row_at))
-            # Register role rows during PLANNING, not at write time. `present` below is built
-            # from sheet.rows, so a derived row that requires role:da could never see it if the
-            # key only appeared once _write_item ran in pass two. The role also inherits its
-            # section's orientation: a D&A line in a cost block supplied as negatives must still
-            # add back as a positive, and _sum_formula reads the sign from this map by row key.
             role = item.get("role")
             if role:
                 sheet.rows[f"role:{role}"] = row_at
@@ -338,8 +303,6 @@ def write_statement(sheet: Sheet, model: schema.ModelType, spec: dict, *,
         kind = entry[0]
         if kind == "section":
             _, sec, r = entry
-            # The detected sign convention is stated on the sheet, not applied silently --
-            # a reader checking the gross-profit formula needs to see why it adds.
             suffix = (" (supplied as negative figures)"
                       if sheet.orientations.get(sec.key, 1) < 0 else "")
             sheet.ws.cell(r, LABEL_COL, sec.title + suffix).font = SECTION_FONT
@@ -424,24 +387,13 @@ def _write_derived(sheet: Sheet, d: schema.Derived, r: int, forecast: list[str],
             cell.border = TOPBOT_BORDER
 
 
-# The standard banking convention for reading a model at a glance: blue is something a person
-# typed, black is arithmetic, green comes from another sheet. It is the auditability layer -- a
-# reviewer can tell an assumption from a calculation without clicking into cells.
 INPUT_COLOR = "0000FF"
 FORMULA_COLOR = "000000"
 LINK_COLOR = "008000"
 
 
 def _mark_provenance(ws) -> None:
-    """Colour every value cell by what it actually is, read off the cell itself.
-
-    Deliberately a pass over the finished sheet rather than a rule applied at each of the ~70
-    write sites: it cannot miss one, it applies to templates written later without their authors
-    having to remember, and it made the convention retroactive across comps and the DCF for free.
-
-    Text is left alone -- labels, headers, notes and the `n/m` markers keep their own styling, and
-    colouring a label blue would say "input" about a row title.
-    """
+    """Colour every value cell by what it actually is, read off the cell itself."""
     for row in ws.iter_rows():
         for cell in row:
             v = cell.value
@@ -458,8 +410,8 @@ def _mark_provenance(ws) -> None:
 
 
 def _header_row(ws) -> int:
-    """The last row of the sheet's own headings -- the period header where there is one, else the
-    title block. Everything above it should stay on screen when the reader scrolls."""
+    """The last row of the sheet's own headings -- the period header where there is one, else
+    the title block."""
     for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
         for cell in row:
             if cell.fill is not None and getattr(cell.fill, "fgColor", None) is not None \
@@ -469,23 +421,8 @@ def _header_row(ws) -> int:
 
 
 def finish(wb) -> None:
-    """Column widths, the font convention, print setup, and the recalculate-on-open flag.
-
-    Without that flag a reader can see empty derived cells until they force a recalc, which reads
-    as a broken file rather than as an unevaluated one.
-
-    The rest is presentation, and it is not decoration: these files get scrolled, printed and
-    passed around. A ninety-row LBO whose period headings scroll off the top, or that prints
-    across four ragged pages, is a model someone has to fight before they can read it -- and a
-    reader who is fighting the file is not checking the arithmetic.
-    """
+    """Column widths, the font convention, print setup, and the recalculate-on-open flag."""
     for ws in wb.worksheets:
-        # Size the label column to what is actually in it. A fixed 46 truncated real rows -- the
-        # debt schedule has a 71-character label with a figure beside it -- and a truncated label
-        # is the first thing a reader notices and the last thing they forgive. Only labels with a
-        # VALUE beside them can truncate: a section heading or the footer note sits above empty
-        # cells and overflows across them, which is ordinary and reads fine, so widening for
-        # those would leave every sheet with a column nobody wants.
         longest = max((len(c.value) for c in ws["A"]
                        if isinstance(c.value, str) and ws.cell(c.row, 2).value is not None),
                       default=0)
@@ -493,9 +430,6 @@ def finish(wb) -> None:
         for i in range(FIRST_DATA_COL, FIRST_DATA_COL + 24):
             ws.column_dimensions[col(i)].width = 14
 
-        # Freeze BELOW the period headings, not just left of column A. Freezing "B1" kept the
-        # labels but let the column headings scroll away, so on the long models a reader ended up
-        # counting columns to work out which year they were looking at.
         head = _header_row(ws)
         ws.freeze_panes = f"{col(FIRST_DATA_COL)}{head + 1}" if head else "B1"
 
@@ -504,8 +438,6 @@ def finish(wb) -> None:
         ws.page_setup.fitToHeight = 0
         ws.sheet_properties.pageSetUpPr.fitToPage = True
         ws.print_options.horizontalCentered = True
-        # Repeat the label column and the headings on every printed page, so page three is still
-        # readable on its own.
         ws.print_title_cols = "A:A"
         if head:
             ws.print_title_rows = f"1:{head}"

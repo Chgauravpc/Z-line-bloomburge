@@ -5,6 +5,7 @@ dist/
 dist-ssr/
 build/
 coverage/
+.coverage
 .tanstack/
 .output/
 .vinxi/
@@ -17,17 +18,14 @@ __pycache__/
 .ruff_cache/
 .env
 .env.*
-# ...but the template carries no secrets and must be committed. Without this negation
-# `.env.*` silently swallows it and `git add` reports nothing -- the file just never
-# arrives, which is how it went missing the first time.
 !.env.example
 .DS_Store
 zlcg.db
-# FERC archive + its WAL/shm siblings. Rebuildable from FERC + PUDL, so never committed.
+zlcg.db-wal
+zlcg.db-shm
 ferc.db
 ferc.db-wal
 ferc.db-shm
-# RAG embedding cache + its WAL/shm siblings. Rebuildable from docs + SEC, so never committed.
 rag.db
 rag.db-wal
 rag.db-shm
@@ -37,6 +35,4 @@ eia.db-shm
 puc.db
 puc.db-wal
 puc.db-shm
-
-# Local editor / agent state
 .claude/
