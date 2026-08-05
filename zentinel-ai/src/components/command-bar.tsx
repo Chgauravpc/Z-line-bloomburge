@@ -16,6 +16,7 @@ const PLACEHOLDERS = [
 const VERB_ROUTES: Record<string, string> = {
   UNI: "/",
   UNIVERSE: "/",
+  OVERVIEW: "/",
   FEED: "/feed",
   HEAT: "/heatmap",
   HEATMAP: "/heatmap",

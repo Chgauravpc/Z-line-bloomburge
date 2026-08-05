@@ -6,15 +6,15 @@ import { FirstRun } from "@/components/first-run";
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Universe · Z Terminal" },
+      { title: "Overview · Z Terminal" },
       {
         name: "description",
         content: "Live markets universe with AI insights, watchlist, and news.",
       },
-      { property: "og:title", content: "Universe · Z Terminal" },
+      { property: "og:title", content: "Overview · Z Terminal" },
       {
         property: "og:description",
-        content: "AI-native markets dashboard by Z-Line Capital Group.",
+        content: "AI-native markets dashboard by Z-Line.",
       },
     ],
   }),
@@ -23,13 +23,9 @@ export const Route = createFileRoute("/")({
 
 function MarketsDashboard() {
   return (
-    <AppShell aiContext="Universe · Markets">
+    <AppShell aiContext="Overview · Markets">
       <FirstRun />
-      <PageHeader
-        eyebrow="Markets"
-        title="Universe"
-        subtitle="Full coverage universe · live quotes · click a row to open ticker detail"
-      />
+      <PageHeader eyebrow="Markets" title="Overview" subtitle="" />
       <div className="mt-5">
         <UniverseTable />
       </div>

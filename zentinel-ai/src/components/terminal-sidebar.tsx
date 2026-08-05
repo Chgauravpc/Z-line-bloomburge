@@ -70,7 +70,7 @@ function TerminalSidebarContent() {
 
       <SidebarSection title="Watchlist">
         {watchlistRows.length === 0 ? (
-          <EmptyRow>Star a symbol in Universe</EmptyRow>
+          <EmptyRow>Star a symbol in Overview</EmptyRow>
         ) : (
           watchlistRows.map((r) => (
             <SidebarRow key={r.t} to={r.t}>

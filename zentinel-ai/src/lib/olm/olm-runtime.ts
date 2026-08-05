@@ -1,5 +1,7 @@
 import * as OlmModule from "@matrix-org/olm";
 
+(globalThis as { OLM_OPTIONS?: unknown }).OLM_OPTIONS ??= {};
+
 export interface OlmAccount {
   create(): void;
   identity_keys(): string;
@@ -36,4 +38,6 @@ type OlmModuleShape = {
   Utility: new () => OlmUtility;
 };
 
-export const Olm = OlmModule as unknown as OlmModuleShape;
+const olmDefault = (OlmModule as { default?: unknown }).default ?? OlmModule;
+
+export const Olm = olmDefault as unknown as OlmModuleShape;

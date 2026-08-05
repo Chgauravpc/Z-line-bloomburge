@@ -81,9 +81,9 @@ export function UniverseTable() {
     <section className="rounded-lg border border-hairline bg-card">
       <div className="hairline-b flex flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div>
-          <h2 className="text-[13px] font-semibold text-foreground">Universe</h2>
+          <h2 className="text-[13px] font-semibold text-foreground">Overview</h2>
           <p className="text-[10.5px] text-muted-foreground">
-            {rows.length} of {data?.length ?? 0} symbols
+            {rows.length} of {data?.length ?? 0} companies
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

@@ -83,9 +83,6 @@ function HeatmapPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Heatmap
           </div>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            Top 50 by market cap, shaded by day's move
-          </h1>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <SectorFilter value={sector} onChange={setSector} sectors={sectors} />

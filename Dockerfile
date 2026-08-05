@@ -13,11 +13,16 @@
 FROM node:22-slim@sha256:f32b81066cde10a75dbac96646099533316d94bac4150c55da1636e1f0ffdc46 AS frontend
 WORKDIR /build/zentinel-ai
 
+# Vite's build gets OOM-killed on a small build instance without this cap.
+ENV NODE_OPTIONS="--max-old-space-size=384"
+
 # package-lock.json only (not bun.lock -- CI and run-dev.sh both require npm; a stray
 # `bun install` here would resolve a different dependency tree, see docs/RUNBOOK.md and
 # DEPLOYABILITY.md's B6 note). Copied alone first so this layer only invalidates when a
 # dependency actually changes, not on every source edit.
-COPY zentinel-ai/package.json zentinel-ai/package-lock.json ./
+# .npmrc carries `legacy-peer-deps=true`; without it `npm ci` here resolves a different
+# dependency tree than CI and run-dev.sh do. It holds no credentials (checked).
+COPY zentinel-ai/package.json zentinel-ai/package-lock.json zentinel-ai/.npmrc ./
 RUN npm ci --no-audit --no-fund
 
 COPY zentinel-ai/ ./
@@ -58,7 +63,9 @@ USER zlcg
 # accidentally override what build produced this image, and /api/healthz (O3) surfaces it so
 # "what is running?" is one HTTP request instead of a guess.
 ARG GIT_SHA=unknown
-ENV ZLCG_GIT_SHA=${GIT_SHA} \
+# PORT is what Render/Heroku-style hosts inject; 8000 stays the default everywhere else.
+ENV PORT=8000 \
+    ZLCG_GIT_SHA=${GIT_SHA} \
     ZLCG_ENV=production \
     PYTHONUNBUFFERED=1 \
     ZLCG_FORWARDED_ALLOW_IPS=127.0.0.1
@@ -69,7 +76,7 @@ EXPOSE 8000
 # into a restart loop) -- start-period gives the cold sweep (~216s, see config.py's own
 # comment on QUOTES_TIMEOUT_SEC) room without failing the check while it's still warming up.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD curl -sf http://127.0.0.1:8000/api/healthz || exit 1
+    CMD curl -sf "http://127.0.0.1:${PORT}/api/healthz" || exit 1
 
 # GRACEFUL SHUTDOWN TIMING -- measured, not guessed, and worth reading before setting a
 # `docker stop -t` / Kubernetes `terminationGracePeriodSeconds` for this image. Found by
@@ -102,5 +109,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # replaces the shell with uvicorn as PID 1, so SIGTERM/SIGINT reach uvicorn directly rather
 # than being swallowed by an intermediate shell process.
 CMD exec python -m uvicorn server.main:app \
-    --host 0.0.0.0 --port 8000 --workers 1 \
+    --host 0.0.0.0 --port "${PORT}" --workers 1 \
     --proxy-headers --forwarded-allow-ips="${ZLCG_FORWARDED_ALLOW_IPS}"

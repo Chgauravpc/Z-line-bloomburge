@@ -147,8 +147,8 @@ function ModelPage() {
         )}
 
         <div className="mb-5">
-          <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-            Modeling Copilot
+          <div className="text-[20px] font-semibold tracking-[0.2em] text-primary uppercase">
+            Z Line GPT
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">
             Formula-driven Excel models

@@ -15,7 +15,7 @@ const DEFAULT_SYMBOL = "AAPL";
 // something away while claiming to help. (These numbers are the tab strip's own; the F-keys are a
 // separate mapping in function-key-bar.tsx, keyed by route, and are untouched by any of this.)
 const TABS: { n: number; label: string; to: string; surface: string }[] = [
-  { n: 1, label: "UNIVERSE", to: "/", surface: "universe" },
+  { n: 1, label: "OVERVIEW", to: "/", surface: "universe" },
   { n: 3, label: "LIVE FEED", to: "/feed", surface: "feed" },
   { n: 4, label: "PORT&RISK", to: "/portfolio", surface: "portfolio" },
   { n: 5, label: "HEATMAP", to: "/heatmap", surface: "heatmap" },
@@ -78,7 +78,7 @@ export function TerminalTabs() {
 
   return (
     <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/60">
-      <TabItem n={1} label="UNIVERSE" to="/" active={pathname === "/"} />
+      <TabItem n={1} label="OVERVIEW" to="/" active={pathname === "/"} />
       <TabItem
         n={2}
         label={tab2Symbol.toUpperCase()}

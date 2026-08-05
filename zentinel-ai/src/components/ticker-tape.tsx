@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Link } from "@tanstack/react-router";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { fmtNum, fmtPct } from "@/lib/format";
@@ -25,16 +26,18 @@ export function TickerTape() {
             {group.map((q, i) => {
               const up = (q.chg ?? 0) >= 0;
               return (
-                <span
+                <Link
                   key={`${gi}-${i}`}
-                  className="mono flex shrink-0 items-center gap-1.5 text-[10.5px] whitespace-nowrap"
+                  to="/company/$symbol"
+                  params={{ symbol: q.t }}
+                  className="mono flex shrink-0 items-center gap-1.5 text-[10.5px] whitespace-nowrap hover:opacity-70"
                 >
                   <span className="font-semibold text-foreground">{q.t}</span>
                   <span className="text-muted-foreground">{q.p != null ? fmtNum(q.p) : "—"}</span>
                   <span className={up ? "text-up" : "text-down"}>
                     {q.chg != null ? fmtPct(q.chg) : "—"}
                   </span>
-                </span>
+                </Link>
               );
             })}
           </div>

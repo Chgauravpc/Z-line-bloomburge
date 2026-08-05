@@ -50,7 +50,7 @@ function Checking() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="flex flex-col items-center gap-3">
-        <ZLBrand />
+        <ZLBrand size={96} />
         <div className="text-[10px] tracking-[0.22em] text-muted-foreground uppercase">
           Establishing session…
         </div>
@@ -111,7 +111,7 @@ function LoginScreen() {
       <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card">
         <form onSubmit={submit} className="w-[300px] space-y-3">
           <div className="mb-2 flex flex-col items-center gap-2 text-center">
-            <ZLBrand />
+            <ZLBrand size={72} />
             <div className="mt-1 text-[10px] tracking-[0.22em] text-muted-foreground uppercase">
               Terminal Access Required
             </div>
