@@ -79,6 +79,7 @@ export function useUserSearch(query: string, enabled: boolean) {
 export function useThread(peer: string | null) {
   const [rows, setRows] = useState<MessageRow[]>([]);
   const [loading, setLoading] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
   const reload = useCallback(async () => {
@@ -136,19 +137,32 @@ export function useThread(peer: string | null) {
   }, [peer, reload, queryClient]);
 
   const send = useCallback(
-    async (text: string) => {
-      if (!peer || !text.trim()) return;
-      const enc = await olmMessenger.encryptTo(peer, text);
-      const sent = await messagesRepository.send({
-        recipientUsername: peer,
-        msgType: enc.type,
-        ciphertext: enc.body,
-      });
-      await olmMessenger.logMessage(peer, "sent", text, sent.createdAt, sent.id);
-      await reload();
+    async (text: string): Promise<boolean> => {
+      if (!peer || !text.trim()) return false;
+      setSendError(null);
+      try {
+        const enc = await olmMessenger.encryptTo(peer, text);
+        const sent = await messagesRepository.send({
+          recipientUsername: peer,
+          msgType: enc.type,
+          ciphertext: enc.body,
+        });
+        await olmMessenger.logMessage(peer, "sent", text, sent.createdAt, sent.id);
+        await reload();
+        return true;
+      } catch (e) {
+        // Encryption-layer failures (a failed TOFU pin check, a bad OTK signature, an
+        // exhausted prekey pool) must surface to the user, not disappear as an unhandled
+        // promise rejection -- especially the pin check, whose entire value is being visible
+        // when it blocks something. Returning false (rather than throwing) lets the caller
+        // decide what to do with the text that failed to send -- see ThreadView, which puts
+        // it back in the input box instead of discarding it.
+        setSendError(e instanceof Error ? e.message : String(e));
+        return false;
+      }
     },
     [peer, reload],
   );
 
-  return { rows, loading, send };
+  return { rows, loading, send, sendError };
 }

@@ -48,3 +48,50 @@ export async function markVerified(peer: string, fingerprint: string): Promise<v
     verifiedAt: new Date().toISOString(),
   } satisfies VerifiedContactRow);
 }
+
+export type PinnedIdentityRow = {
+  peer: string;
+  curve25519: string;
+  ed25519: string;
+  pinnedAt: string;
+};
+
+/**
+ * Trust-on-first-use pinning: a default-on backstop alongside the manual fingerprint check
+ * above, not a replacement for it. Manual verification only protects a contact the user
+ * actually took the out-of-band step to confirm; this protects every contact, silently, by
+ * remembering the identity key seen on first contact and refusing to proceed if a later claim
+ * ever returns a different one -- the same "safety number changed" default other E2EE clients
+ * ship. OTK signing (messenger.ts's otkSignedPayload/verifyEd25519) only proves a one-time key
+ * belongs to whatever identity key the server just handed over; it says nothing about whether
+ * that identity key is the same one this peer had last time. This is what catches that.
+ *
+ * Called on every outbound session establishment (messenger.ts's ensureOutboundSession) -- not
+ * just the first one, because there is nothing to pin against before that call happens the
+ * first time. Throws on mismatch; callers are expected to treat that as fatal for the send,
+ * not swallow it.
+ */
+export async function pinOrVerifyIdentity(
+  peer: string,
+  curve25519: string,
+  ed25519: string,
+): Promise<void> {
+  const existing = await idbGet<PinnedIdentityRow>("pinnedIdentities", peer);
+  if (!existing) {
+    await idbPut("pinnedIdentities", {
+      peer,
+      curve25519,
+      ed25519,
+      pinnedAt: new Date().toISOString(),
+    } satisfies PinnedIdentityRow);
+    return;
+  }
+  if (existing.curve25519 !== curve25519 || existing.ed25519 !== ed25519) {
+    throw new Error(
+      `${peer}'s identity key changed since it was first pinned on ${existing.pinnedAt} -- ` +
+        `refusing to start a session. This could mean ${peer} reinstalled and lost their old ` +
+        `keys, or that something is intercepting this conversation. Verify out of band before ` +
+        `continuing.`,
+    );
+  }
+}

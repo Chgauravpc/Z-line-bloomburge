@@ -1,6 +1,7 @@
 import { Olm, type OlmAccount, type OlmSession } from "./olm-runtime";
 import { idbGet, idbGetAllByIndex, idbPut, type MessageRow } from "./idb";
 import { keysRepository } from "@/lib/repositories/keys-repository";
+import { pinOrVerifyIdentity } from "./verification";
 
 function bytesToB64(bytes: Uint8Array): string {
   let bin = "";
@@ -272,6 +273,14 @@ class OlmMessenger {
     const existing = await this.loadSession(peer);
     if (existing) return existing;
     const claim = await keysRepository.claim(peer);
+
+    // Trust-on-first-use (tracker D3): pin this peer's identity key the first time we ever see
+    // it, and refuse to proceed if a later claim returns a different one. Checked before the
+    // one-time key signature below -- a valid OTK signature only proves internal consistency
+    // with whatever identity key the server just handed over, not that it's the same identity
+    // key this peer had last time. Pinning is what catches that.
+    await pinOrVerifyIdentity(peer, claim.identityCurve25519, claim.identityEd25519);
+
     if (!claim.oneTimeKey) {
       throw new Error(
         `${peer} has no available prekeys right now — ask them to open Messages once to publish more, then retry`,

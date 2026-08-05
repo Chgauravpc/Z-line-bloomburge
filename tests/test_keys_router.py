@@ -124,3 +124,85 @@ def test_get_identity_requires_authentication(app):
     client = TestClient(app)
     res = client.get(f"/api/keys/identity/{ALICE['username']}")
     assert res.status_code == 401
+
+
+def _publish(client, curve="alice-curve25519-pub", ed="alice-ed25519-pub"):
+    return client.post(
+        "/api/keys/publish",
+        json={"identityCurve25519": curve, "identityEd25519": ed, "oneTimeKeys": []},
+    )
+
+
+def test_republishing_the_same_identity_is_a_no_op(app):
+    """messenger.ts calls publish on every login (replenish-on-login), always with the
+    account's unchanged identity keys -- this must stay a 200, not start rejecting logins."""
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    assert _publish(alice).status_code == 200
+    assert _publish(alice).status_code == 200
+
+    identity = alice.get(f"/api/keys/identity/{ALICE['username']}")
+    assert identity.json() == {
+        "identityCurve25519": "alice-curve25519-pub",
+        "identityEd25519": "alice-ed25519-pub",
+    }
+
+
+def test_publishing_a_different_identity_is_refused(app):
+    """First-write-wins (tracker D3): a silent overwrite would let anyone holding a session
+    cookie swap the identity key a peer has already pinned or verified without a trace."""
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    assert _publish(alice).status_code == 200
+
+    res = _publish(alice, curve="a-different-curve25519-pub")
+    assert res.status_code == 409
+    assert "rotate-identity" in res.json()["detail"]
+
+    # And the original key is still what a peer would see.
+    identity = alice.get(f"/api/keys/identity/{ALICE['username']}")
+    assert identity.json()["identityCurve25519"] == "alice-curve25519-pub"
+
+
+def test_rotate_identity_changes_the_key_and_records_history(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    assert _publish(alice).status_code == 200
+
+    res = alice.post(
+        "/api/keys/rotate-identity",
+        json={"identityCurve25519": "alice-curve25519-v2", "identityEd25519": "alice-ed25519-v2"},
+    )
+    assert res.status_code == 200
+
+    identity = alice.get(f"/api/keys/identity/{ALICE['username']}")
+    assert identity.json() == {
+        "identityCurve25519": "alice-curve25519-v2",
+        "identityEd25519": "alice-ed25519-v2",
+    }
+
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT old_curve25519_key, new_curve25519_key FROM identity_key_history"
+        ).fetchone()
+    assert row["old_curve25519_key"] == "alice-curve25519-pub"
+    assert row["new_curve25519_key"] == "alice-curve25519-v2"
+
+
+def test_rotate_identity_requires_an_existing_key(app):
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    res = alice.post(
+        "/api/keys/rotate-identity",
+        json={"identityCurve25519": "x", "identityEd25519": "y"},
+    )
+    assert res.status_code == 400
+
+
+def test_rotate_identity_requires_authentication(app):
+    client = TestClient(app)
+    res = client.post(
+        "/api/keys/rotate-identity",
+        json={"identityCurve25519": "x", "identityEd25519": "y"},
+    )
+    assert res.status_code == 401
