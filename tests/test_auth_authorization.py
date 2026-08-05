@@ -100,6 +100,8 @@ PROTECTED = [
     ("POST", "/api/copilot", "/api/copilot", {"json": {"question": "why"}}),
     ("POST", "/api/keys/publish", "/api/keys/publish",
      {"json": {"identityCurve25519": "x", "identityEd25519": "y", "oneTimeKeys": []}}),
+    ("POST", "/api/keys/rotate-identity", "/api/keys/rotate-identity",
+     {"json": {"identityCurve25519": "x2", "identityEd25519": "y2"}}),
     ("POST", "/api/messages/send", "/api/messages/send",
      {"json": {"recipientUsername": "someone", "msgType": 0, "ciphertext": "x"}}),
     ("POST", "/api/model/chat", "/api/model/chat", {"json": {"question": "why"}}),
