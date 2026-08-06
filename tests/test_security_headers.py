@@ -13,7 +13,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server import config, middleware
-from server.middleware import SecurityHeadersMiddleware, build_csp, shell_script_hashes
+from server.middleware import (
+    BodySizeLimitMiddleware,
+    SecurityHeadersMiddleware,
+    build_csp,
+    shell_script_hashes,
+)
 
 SHELL_HTML = (
     "<!DOCTYPE html><html><head><title>Z</title></head>"
@@ -127,6 +132,35 @@ def test_shell_script_hashes_ignores_empty_scripts(tmp_path):
     (client / config.SPA_SHELL_NAME).write_text(
         "<html><body><script></script><script>  </script></body></html>", encoding="utf-8")
     assert shell_script_hashes(tmp_path) == []
+
+
+# --- RL7 layer 1: BodySizeLimitMiddleware ---------------------------------------------------
+
+def _body_limit_app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(BodySizeLimitMiddleware)
+
+    @app.post("/api/echo")
+    def echo():
+        return {"ok": True}
+
+    return app
+
+
+def test_oversized_content_length_rejected_413(monkeypatch):
+    monkeypatch.setattr(config, "REQUEST_BODY_MAX_BYTES", 100)
+    client = TestClient(_body_limit_app())
+    res = client.post("/api/echo", content=b"x" * 200,
+                       headers={"content-length": "200"})
+    assert res.status_code == 413
+
+
+def test_body_within_limit_passes_through(monkeypatch):
+    monkeypatch.setattr(config, "REQUEST_BODY_MAX_BYTES", 100)
+    client = TestClient(_body_limit_app())
+    res = client.post("/api/echo", content=b"x" * 10,
+                       headers={"content-length": "10"})
+    assert res.status_code == 200
 
 
 # --- the docs gate (A11), against the real app ---------------------------------------------

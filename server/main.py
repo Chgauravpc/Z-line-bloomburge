@@ -17,7 +17,7 @@ from server import (audit, auth, config, eia_client, embeddings, ferc_client, fe
 from server.cache import cache
 from server.db import init_db
 from server.logging_config import RequestIDMiddleware, configure_logging
-from server.middleware import SecurityHeadersMiddleware
+from server.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
@@ -536,9 +536,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
-# O3. Added first, so it wraps every other middleware (including SecurityHeadersMiddleware)
-# and every route -- a log line from anywhere in a request's call stack can carry the same
-# request id, and it's the header's value regardless of what runs after it.
+# RL7 layer 1. Added before RequestIDMiddleware, so it is the outermost of the three and
+# rejects an oversized body with 413 before any other middleware or route code touches it --
+# a generic backstop, looser than the per-field bounds in routers/messages.py and
+# config.MODELING_UPLOAD_MAX_BYTES.
+app.add_middleware(BodySizeLimitMiddleware)
+# O3. Added first (of the remaining two), so it wraps every other middleware (including
+# SecurityHeadersMiddleware) and every route -- a log line from anywhere in a request's call
+# stack can carry the same request id, and it's the header's value regardless of what runs
+# after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
 

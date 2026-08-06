@@ -244,6 +244,14 @@ _MESSAGE_DELETION = """
 ALTER TABLE messages ADD COLUMN deleted_by_sender INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE messages ADD COLUMN deleted_by_recipient INTEGER NOT NULL DEFAULT 0;
 """
+# Layer 3 of RL7's three-layer write bound (middleware 413, Pydantic max_length, this). A
+# database-level CHECK is the backstop for any write path that bypasses the two layers above --
+# there is currently only one (server/routers/messages.py's send_message), but the constraint
+# is what makes that true by construction rather than by code review.
+_MESSAGE_LENGTH_BOUND = """
+ALTER TABLE messages ADD CONSTRAINT chk_ciphertext_length
+    CHECK (length(ciphertext) <= 65536);
+"""
 
 MIGRATIONS = [
     _BASELINE,
@@ -252,6 +260,7 @@ MIGRATIONS = [
     _AUTH_HARDENING,
     _IDENTITY_KEY_HISTORY,
     _MESSAGE_DELETION,
+    _MESSAGE_LENGTH_BOUND,
 ]
 
 

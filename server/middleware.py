@@ -117,3 +117,44 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+class BodySizeLimitMiddleware:
+    """Rejects an oversized request body with 413 before it is buffered into memory.
+
+    A generic backstop, deliberately looser than any single field's own bound (RL7) --
+    the modeling upload route (config.MODELING_UPLOAD_MAX_BYTES, 2 MiB) must stay under this
+    ceiling or its own, tighter cap would never be the one that fires.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        content_length = headers.get(b"content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > config.REQUEST_BODY_MAX_BYTES:
+                    await _reject_413(send)
+                    return
+            except ValueError:
+                pass  # malformed header; let downstream parsing reject it
+
+        await self.app(scope, receive, send)
+
+
+async def _reject_413(send) -> None:
+    await send({
+        "type": "http.response.start",
+        "status": 413,
+        "headers": [(b"content-type", b"application/json")],
+    })
+    await send({
+        "type": "http.response.body",
+        "body": b'{"detail":"request body too large"}',
+    })

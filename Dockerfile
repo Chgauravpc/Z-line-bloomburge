@@ -110,4 +110,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
 # than being swallowed by an intermediate shell process.
 CMD exec python -m uvicorn server.main:app \
     --host 0.0.0.0 --port "${PORT}" --workers 1 \
-    --proxy-headers --forwarded-allow-ips="${ZLCG_FORWARDED_ALLOW_IPS}"
+    --proxy-headers --forwarded-allow-ips="${ZLCG_FORWARDED_ALLOW_IPS}" \
+    --ws-max-size 65536

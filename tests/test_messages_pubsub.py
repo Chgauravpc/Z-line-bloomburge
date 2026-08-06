@@ -71,6 +71,48 @@ def test_sending_to_a_recipient_with_no_live_connection_does_not_raise(app):
     assert res.status_code == 200
 
 
+# --- RL7 layer 2: Pydantic bounds on SendRequest ------------------------------------------
+
+def test_oversized_ciphertext_is_rejected_422(app):
+    alice_cookies = _register(app, "alice")
+    _register(app, "bob")
+    client = TestClient(app, cookies=alice_cookies)
+    res = client.post("/api/messages/send", json={
+        "recipientUsername": "bob", "msgType": 0,
+        "ciphertext": "x" * (config.MESSAGE_CIPHERTEXT_MAX_LEN + 1)})
+    assert res.status_code == 422
+
+
+def test_out_of_range_msg_type_is_rejected_422(app):
+    alice_cookies = _register(app, "alice")
+    _register(app, "bob")
+    client = TestClient(app, cookies=alice_cookies)
+    res = client.post("/api/messages/send", json={
+        "recipientUsername": "bob", "msgType": 2, "ciphertext": "hi"})
+    assert res.status_code == 422
+
+
+# --- RL8: inbound WS frame cap (app-level belt-and-suspenders check) ----------------------
+
+def test_oversized_inbound_ws_frame_closes_the_connection(app):
+    from starlette.websockets import WebSocketDisconnect
+    bob_cookies = _register(app, "bob")
+    client = TestClient(app, cookies=bob_cookies)
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/messages") as ws:
+            ws.send_text("x" * (config.WS_INBOUND_FRAME_MAX_BYTES + 1))
+            ws.receive_text()
+    assert exc_info.value.code == 1009
+
+
+def test_ws_max_size_flag_is_wired_in_the_docker_and_bare_run_recipes():
+    from pathlib import Path
+    dockerfile = Path(__file__).resolve().parent.parent / "Dockerfile"
+    runbook = Path(__file__).resolve().parent.parent / "docs" / "RUNBOOK.md"
+    assert "--ws-max-size" in dockerfile.read_text(encoding="utf-8")
+    assert "--ws-max-size" in runbook.read_text(encoding="utf-8")
+
+
 # --- _deliver_if_still_connected's own guard, without needing two real sockets -----------
 
 class _FakeWebSocket:

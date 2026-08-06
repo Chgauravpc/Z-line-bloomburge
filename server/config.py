@@ -1921,6 +1921,14 @@ RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
 # one header. Off by default; turn it on only when a reverse proxy you control sets it.
 TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
 
+# --- Write bounds (RL7). A generic backstop above any single field's own tighter cap. --
+REQUEST_BODY_MAX_BYTES = _env_int("ZLCG_REQUEST_BODY_MAX_BYTES", 8 * 1024 * 1024)
+MESSAGE_CIPHERTEXT_MAX_LEN = _env_int("ZLCG_MESSAGE_CIPHERTEXT_MAX_LEN", 64 * 1024)
+
+# --- WebSocket inbound frame cap (RL8). The real bound is uvicorn's --ws-max-size; this is
+# defense in depth only, in case a future ASGI server ever ignores that flag.
+WS_INBOUND_FRAME_MAX_BYTES = _env_int("ZLCG_WS_INBOUND_FRAME_MAX_BYTES", 64 * 1024)
+
 # --- One-time keys (D8) ----------------------------------------------------------------
 KEYS_MAX_PER_PUBLISH = 100
 KEYS_MAX_UNCLAIMED_PER_USER = 200
