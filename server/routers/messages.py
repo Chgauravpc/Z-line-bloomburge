@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -105,6 +105,38 @@ async def send_message(body: SendRequest, user=Depends(get_current_user)):
 
     return out
 
+@router.delete("/api/messages/{message_id}")
+def delete_message(message_id: int, scope: str = "me", user=Depends(get_current_user)):
+    """D4 (2.7): scope="me" hides this caller's side only; scope="everyone" -- sender only --
+    removes the row outright. Once both sides have hidden it, the row is dropped for real
+    rather than left as a hidden husk."""
+    if scope not in ("me", "everyone"):
+        raise HTTPException(400, "scope must be 'me' or 'everyone'")
+
+    with get_db() as db:
+        msg = db.execute(
+            "SELECT sender_id, recipient_id FROM messages WHERE id = %s", (message_id,)
+        ).fetchone()
+        if msg is None or user["id"] not in (msg["sender_id"], msg["recipient_id"]):
+            raise HTTPException(404, "no such message")
+
+        if scope == "everyone":
+            if user["id"] != msg["sender_id"]:
+                raise HTTPException(403, "only the sender can delete a message for everyone")
+            db.execute("DELETE FROM messages WHERE id = %s", (message_id,))
+        else:
+            column = "deleted_by_sender" if user["id"] == msg["sender_id"] else "deleted_by_recipient"
+            db.execute(f"UPDATE messages SET {column} = 1 WHERE id = %s", (message_id,))
+            both = db.execute(
+                "SELECT deleted_by_sender, deleted_by_recipient FROM messages WHERE id = %s",
+                (message_id,),
+            ).fetchone()
+            if both["deleted_by_sender"] and both["deleted_by_recipient"]:
+                db.execute("DELETE FROM messages WHERE id = %s", (message_id,))
+
+    audit.record("message_deleted", user_id=user["id"], username=user["username"],
+                 detail=f"id={message_id} scope={scope}")
+    return {"ok": True}
 
 @router.get("/api/messages/history/{username}", response_model=List[MessageOut])
 def message_history(username: str, user=Depends(get_current_user)):
@@ -135,6 +167,15 @@ def message_history(username: str, user=Depends(get_current_user)):
         for r in rows
     ]
 
+def prune_expired_messages(retention_days: int) -> int:
+    """D4 (2.7): the retention decision, enforced. 0 (the default) means indefinite
+    retention -- a no-op -- until ZLCG_MESSAGE_RETENTION_DAYS is deliberately set."""
+    if retention_days <= 0:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    with get_db() as db:
+        cur = db.execute("DELETE FROM messages WHERE created_at < %s", (cutoff,))
+        return cur.rowcount
 
 async def _deliver_if_still_connected(websocket: WebSocket, user_id: int, payload: dict) -> None:
     """The pubsub handler ws_messages subscribes below. Guards against a second connection

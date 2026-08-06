@@ -1937,6 +1937,13 @@ HOUSEKEEPING_REFRESH_SEC = 6 * 60 * 60
 AUTH_EVENT_RETENTION_DAYS = _env_int("ZLCG_AUTH_EVENT_RETENTION_DAYS", 90)
 USAGE_COUNTER_RETENTION_SEC = 3 * 24 * 60 * 60
 
+# D4 (2.7): a written retention decision, not an assumption. 0 disables automatic pruning --
+# messages are kept until a user deletes them (delete_message's scope=me/everyone), which is
+# the CURRENT, unchanged behaviour. A number here is what "the retention policy is N days"
+# actually means; set it only once that's a real product/legal decision, not a guess made in
+# passing while closing a tracker finding.
+MESSAGE_RETENTION_DAYS = _env_int("ZLCG_MESSAGE_RETENTION_DAYS", 0)
+
 # --- Interactive API docs (A11) --------------------------------------------------------
 # Default OFF. FastAPI's defaults were publicly reachable, and a flag that defaults on
 # leaves production insecure until somebody remembers. When on, the docs are additionally

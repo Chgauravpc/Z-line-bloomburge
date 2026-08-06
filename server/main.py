@@ -22,7 +22,7 @@ from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
-from server.routers import (admin, analysis, copilot, econ, eia, errors, feed, ferc, health,
+from server.routers import (account, admin, analysis, copilot, econ, eia, errors, feed, ferc, health,
                             history, keys, messages, model_copilot, news, options, profile,
                             puc, sec, stream, universe, world)
 
@@ -256,8 +256,9 @@ async def refresh_housekeeping():
     swept = await asyncio.to_thread(auth.sweep_expired_sessions)
     counters = await asyncio.to_thread(ratelimit.prune, config.USAGE_COUNTER_RETENTION_SEC)
     events = await asyncio.to_thread(audit.prune, config.AUTH_EVENT_RETENTION_DAYS)
+    expired_messages = await asyncio.to_thread(messages.prune_expired_messages, config.MESSAGE_RETENTION_DAYS)
     log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
-             swept, counters, events)
+             swept, counters, events, expired_messages)
 
 
 # O3/OBS7. `_loop` (below) swallows per-cycle exceptions, so almost nothing today surfaces an
@@ -608,6 +609,7 @@ app.include_router(health.router)
 app.include_router(errors.router)
 # profile and keys already enforce per-endpoint; the router-level dependency is added anyway
 # so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
+app.include_router(account.router, dependencies=AUTHENTICATED)
 app.include_router(profile.router, dependencies=AUTHENTICATED)
 app.include_router(keys.router, dependencies=AUTHENTICATED)
 app.include_router(messages.router)
