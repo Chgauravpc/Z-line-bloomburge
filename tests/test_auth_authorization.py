@@ -122,6 +122,14 @@ PROTECTED = [
      {"json": {"currentPassword": "correct-horse-1", "newPassword": "correct-horse-2"}}),
     ("POST", "/api/auth/logout-all", "/api/auth/logout-all", {}),
     ("GET", "/api/auth/sessions", "/api/auth/sessions", {}),
+        # D4 (2.7): export/delete-for-me-or-everyone/erasure, added after this table existed --
+    # same append-at-the-bottom pattern as the admin/password/sessions block just above.
+    ("GET", "/api/account/export", "/api/account/export", {}),
+    ("DELETE", "/api/messages/{message_id}", "/api/messages/999999", {}),
+    # password matches authed_client's real registered password (see that fixture), same
+    # reason /api/auth/password above does -- a wrong one would 401 for a business reason,
+    # indistinguishable here from "no session".
+    ("DELETE", "/api/account", "/api/account", {"json": {"password": "correct-horse-1"}}),
 ]
 
 

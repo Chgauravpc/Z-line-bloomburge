@@ -234,6 +234,16 @@ CREATE TABLE identity_key_history (
 );
 CREATE INDEX idx_identity_key_history_user ON identity_key_history(user_id, rotated_at);
 """
+# D4 (2.7): "delete for me" is per-side and must not touch the other party's copy of the
+# same row -- a message the recipient can still read after the sender "deleted" it isn't
+# deleted, it's mislabeled. Two flags, one per participant, following the same
+# INTEGER-as-boolean convention `messages.delivered` already uses. Once BOTH are set the
+# row itself is dropped (server/routers/messages.py's delete_message) -- there's no reason
+# to keep an encrypted row neither participant can see.
+_MESSAGE_DELETION = """
+ALTER TABLE messages ADD COLUMN deleted_by_sender INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN deleted_by_recipient INTEGER NOT NULL DEFAULT 0;
+"""
 
 MIGRATIONS = [
     _BASELINE,
@@ -241,6 +251,7 @@ MIGRATIONS = [
     _OTK_SIGNATURES,
     _AUTH_HARDENING,
     _IDENTITY_KEY_HISTORY,
+    _MESSAGE_DELETION,
 ]
 
 
