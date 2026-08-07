@@ -109,8 +109,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("deactivate")
     p.add_argument("username")
-    p = sub.add_parser("rotate-secret")
-    p.add_argument("name")
+
 
     args = parser.parse_args(argv)
 
@@ -126,8 +125,6 @@ def main(argv=None) -> int:
             reset_password(args.username)
         elif args.command == "deactivate":
             deactivate(args.username)
-        elif args.command == "rotate-secret":
-            rotate_secret(args.name)
     except psycopg.Error as exc:
         print(f"database error: {exc}", file=sys.stderr)
         return 1
