@@ -1947,6 +1947,15 @@ USER_DIRECTORY_MAX_RESULTS = 25
 # --- Live quote socket (O2) ------------------------------------------------------------
 STREAM_MAX_CLIENTS = _env_int("ZLCG_STREAM_MAX_CLIENTS", 64)
 
+# --- WebSocket handshake origin allowlist (AC11) -----------------------------------------
+# Comma-separated absolute origins ("https://terminal.example,https://www.terminal.example").
+# Empty means "same-origin only", decided by comparing the Origin header's host:port against
+# the request's own Host header -- correct for the single-origin deployment this ships as
+# (server/spa.py serves the built frontend from the same uvicorn process, so the real browser
+# origin IS the request host). Set this explicitly if a reverse proxy rewrites Host, because
+# then the comparison is against the proxy's idea of the host and not the browser's.
+WS_ALLOWED_ORIGINS = _env_str("ZLCG_WS_ALLOWED_ORIGINS", "")
+
 # D9 (2.12): named so `admin_cli.py rotate-secret <name>` and audit.stale_secrets agree on
 # the same vocabulary. Deliberately NOT every env var this app reads -- only actual bearer
 # credentials. SEC_USER_AGENT is a public descriptive string, not a secret, and doesn't belong

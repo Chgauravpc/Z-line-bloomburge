@@ -87,6 +87,13 @@ Two ways, both single-origin (see ARCHITECTURE §8 for why that matters):
 cd zentinel-ai && npm run dev                   # then open http://127.0.0.1:8080
 #      ZLCG_BACKEND_URL=http://host:port  to proxy somewhere other than localhost:8000
 
+# AC11: Vite's proxy rewrites the Host header the backend sees to match its target
+# (localhost:8000, changeOrigin: true) but does NOT touch the Origin header, which stays
+# the real browser origin (http://localhost:8080). The backend's WebSocket same-origin
+# check therefore sees a mismatch and refuses /ws/quotes and /ws/messages under this dev
+# setup unless the Vite origin is explicitly allowlisted:
+export ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080   # before starting uvicorn, dev only
+
 # B -- self-hosted: build once, uvicorn serves the API and the UI
 cd zentinel-ai && npm run build          # emits zentinel-ai/dist/client
                                                 # then open http://127.0.0.1:8000
@@ -457,6 +464,7 @@ here because it will otherwise be reported as one.
 | `401 not authenticated` after being logged in for what felt like a normal amount of time | The idle timeout (`ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7 days of NO requests, not 7 days since login). The session row is deleted, not merely refused — log in again. | Not a bug. Raise the timeout if 7 days is too aggressive for how this deployment is used. |
 | `429` on `/api/keys/publish`, `/api/keys/claim/{username}` or `/api/messages/send` | Per-user rate limits (A6). | Wait for the window (`Retry-After` header). `keys/publish` can also 400 for a per-call or cumulative-unclaimed-keys cap (D8) — that is a different, non-transient refusal. |
 | `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
+| An empty grid under `npm run dev`, with the socket reconnecting forever and **no console error naming a cause** | AC11's Origin check refusing the WebSocket upgrade (`4403`) — but `quotes-stream.ts` and `messages-stream.ts` both ignore the close code in `onclose` and just retry on a fixed timer, so this does not look like an origin problem. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
 
 ---
 

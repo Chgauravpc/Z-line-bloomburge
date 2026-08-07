@@ -116,6 +116,9 @@ PROTECTED = [
     ("GET", "/api/admin/metrics", "/api/admin/metrics", {}),
     ("PUT", "/api/admin/users/{username}/role", "/api/admin/users/someone/role",
      {"json": {"appRole": "user"}}),
+    ("GET", "/api/admin/users", "/api/admin/users", {}),
+    ("PUT", "/api/admin/users/{username}/active", "/api/admin/users/someone/active",
+     {"json": {"isActive": False}}),
     # currentPassword matches authed_client's real registered password (see that fixture) --
     # a wrong one would 401 for a business reason, indistinguishable here from "no session".
     ("POST", "/api/auth/password", "/api/auth/password",
@@ -216,6 +219,59 @@ def test_ws_quotes_refuses_past_the_client_cap(authed_client, monkeypatch):
     with pytest.raises(WebSocketDisconnect):
         with authed_client.websocket_connect("/ws/quotes"):
             pass
+
+
+# --- AC11: Origin validation on both WebSocket upgrades --------------------------------
+#
+# The threat is cross-site WebSocket hijacking: SameSite=Lax does not stop a top-level
+# cross-site page from opening a socket, so the browser still attaches the session cookie.
+# Every test below that connects with a signed-in client and a hostile Origin is the actual
+# threat model -- a valid session must not save a cross-origin handshake.
+
+def test_ws_quotes_refuses_a_cross_origin_handshake(authed_client):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with authed_client.websocket_connect(
+            "/ws/quotes", headers={"origin": "https://evil.example"}
+        ):
+            pass
+
+
+def test_ws_messages_refuses_a_cross_origin_handshake(authed_client):
+    from starlette.websockets import WebSocketDisconnect
+    with pytest.raises(WebSocketDisconnect):
+        with authed_client.websocket_connect(
+            "/ws/messages", headers={"origin": "https://evil.example"}
+        ):
+            pass
+
+
+def test_ws_quotes_accepts_a_matching_origin(authed_client):
+    with authed_client.websocket_connect(
+        "/ws/quotes", headers={"origin": "http://testserver"}
+    ) as ws:
+        frame = ws.receive_json()
+        assert frame["type"] == "snapshot"
+
+
+def test_ws_quotes_accepts_a_handshake_with_no_origin_header(authed_client):
+    # Pins the deliberate decision in websocket_origin_allowed: a missing Origin is allowed
+    # because every browser sends one, and starlette's TestClient (used by every other
+    # WebSocket test in this suite) sends none. "Hardening" this to refuse would silently
+    # break every other test here with no explanation of why the rule was the way it was.
+    with authed_client.websocket_connect("/ws/quotes") as ws:
+        frame = ws.receive_json()
+        assert frame["type"] == "snapshot"
+
+
+def test_an_explicit_allowlist_entry_is_accepted(authed_client, monkeypatch):
+    from server.routers import stream as stream_router
+    monkeypatch.setattr(stream_router.config, "WS_ALLOWED_ORIGINS", "https://terminal.example")
+    with authed_client.websocket_connect(
+        "/ws/quotes", headers={"origin": "https://terminal.example"}
+    ) as ws:
+        frame = ws.receive_json()
+        assert frame["type"] == "snapshot"
 
 
 # --- the docs gate (A11), belt and braces with test_security_headers.py ----------------
