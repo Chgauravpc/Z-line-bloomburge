@@ -205,3 +205,20 @@ def test_rotate_identity_requires_authentication(app):
         json={"identityCurve25519": "x", "identityEd25519": "y"},
     )
     assert res.status_code == 401
+
+
+def test_claim_does_not_distinguish_an_unknown_user_from_an_unenrolled_one(app):
+    """AC13: an authenticated caller must not be able to tell 'no such account' from 'account
+    exists but has never enrolled in messaging'. Asserts the two responses are byte-identical,
+    not merely that both are 404s -- a 404 pair with different bodies is still an oracle."""
+    alice = TestClient(app)
+    _register(alice, ALICE)
+    bob = TestClient(app)
+    _register(bob, BOB)
+
+    unknown = alice.get("/api/keys/claim/no-such-username-at-all")
+    unenrolled = alice.get(f"/api/keys/claim/{BOB['username']}")
+
+    assert unknown.status_code == 404
+    assert unenrolled.status_code == 404
+    assert unknown.json() == unenrolled.json()

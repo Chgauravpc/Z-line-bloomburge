@@ -10,6 +10,10 @@ from server.db import get_db
 
 router = APIRouter()
 
+# AC13: the message claim_keys raises for BOTH "no such user" and "user has not enrolled in
+# messaging" -- see the call sites for why the two must stay identical.
+_NO_KEYS = "user has not set up messaging yet"
+
 
 class OneTimeKeyIn(BaseModel):
     keyId: str
@@ -193,15 +197,20 @@ def claim_keys(username: str, user=Depends(get_current_user)):
         raise HTTPException(429, "too many key claims -- slow down",
                             headers={"Retry-After": str(decision.retry_after_sec)})
 
+    # AC13. Both branches raise the SAME 404: a distinct "no such user" told an authenticated
+    # caller, one username at a time, exactly what AC9 stopped GET /api/users from handing over
+    # in bulk. The wording matches get_identity's deliberately -- that endpoint is already
+    # non-distinguishing (one JOIN, one failure mode), and a DIFFERENT string here would let the
+    # two be diffed to recover the distinction this change removes.
     with get_db() as db:
         target = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
         if target is None:
-            raise HTTPException(404, "no such user")
+            raise HTTPException(404, _NO_KEYS)
         identity = db.execute(
             "SELECT curve25519_key, ed25519_key FROM identity_keys WHERE user_id = %s", (target["id"],)
         ).fetchone()
         if identity is None:
-            raise HTTPException(404, "user has not set up messaging yet")
+            raise HTTPException(404, _NO_KEYS)
 
         # `FOR UPDATE SKIP LOCKED` is new in this move, not a syntax translation -- and it is
         # fixing a real bug the port would otherwise introduce. SQLite has one writer at a
