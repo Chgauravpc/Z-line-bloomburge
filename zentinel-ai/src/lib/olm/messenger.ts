@@ -130,6 +130,7 @@ class OlmMessenger {
   private username: string | null = null;
   private sessionCache: Record<string, OlmSession> = {};
   private messageLogKey: CryptoKey | null = null;
+  private replenishTimer: ReturnType<typeof setInterval> | null = null;
 
   get currentUser(): string | null {
     return this.username;
@@ -198,6 +199,16 @@ class OlmMessenger {
     }
   }
 
+  private startReplenishTimer() {
+    if (this.replenishTimer) return; // already running -- ensureAccount can be called more than once
+    this.replenishTimer = setInterval(
+      () => {
+        void this.replenishOTKsIfNeeded();
+      },
+      5 * 60 * 1000,
+    ); // 5 min -- cheap poll against GET /api/keys/count (RL10)
+  }
+
   async ensureAccount(username: string, password: string): Promise<void> {
     await this.olmInit();
     this.username = username;
@@ -215,6 +226,7 @@ class OlmMessenger {
         throw new Error("wrong password for this device's saved encryption keys");
       }
       await this.replenishOTKsIfNeeded();
+      this.startReplenishTimer();
       return;
     }
     const fresh = await derivePickleKey(password, null);
@@ -229,9 +241,14 @@ class OlmMessenger {
     });
     await this.publishKeysToServer();
     await this.persistAccount();
+    this.startReplenishTimer();
   }
 
   reset() {
+    if (this.replenishTimer) {
+      clearInterval(this.replenishTimer);
+      this.replenishTimer = null;
+    }
     this.account = null;
     this.pickleKey = null;
     this.username = null;

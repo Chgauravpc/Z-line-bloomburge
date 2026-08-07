@@ -552,6 +552,10 @@ app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
 # request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+# D7/RL7 layer 1. Registered last -- Starlette wraps user middleware in reverse
+# registration order, so the most recently added one is the outermost and sees a request
+# before any other middleware or route code does. That's what lets this reject an oversized
+# body with 413 before RequestIDMiddleware/SecurityHeadersMiddleware or any route runs.
 app.add_middleware(BodySizeLimitMiddleware, max_bytes=config.MAX_REQUEST_BODY_BYTES)
 
 # O3/OBS5. Before this, an unhandled exception was logged wherever uvicorn's OWN default

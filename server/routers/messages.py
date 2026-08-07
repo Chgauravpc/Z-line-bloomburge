@@ -17,8 +17,14 @@ CONNECTIONS: dict[int, WebSocket] = {}
 
 
 class SendRequest(BaseModel):
-    recipientUsername: str
-    msgType: int
+    # recipientUsername matches the username bound enforced at registration (valid_username
+    # in server/auth.py, "3-24 characters"). msgType is 0 or 1 by construction -- libolm's own
+    # convention, see zentinel-ai/src/lib/olm/messenger.ts's decryptFrom, `if (msgType !== 0)`
+    # -- never anything else. ciphertext's bound (D7) is the one that actually mattered for
+    # disk usage; these two close the remaining gap RL7 flagged (config.py has no length bound
+    # for either today).
+    recipientUsername: str = Field(max_length=24)
+    msgType: int = Field(ge=0, le=1)
     ciphertext: str = Field(max_length=config.MAX_MESSAGE_CIPHERTEXT_BYTES)
 
 
@@ -223,7 +229,13 @@ async def ws_messages(websocket: WebSocket):
     await pubsub.bus().subscribe(channel, _deliver)
     try:
         while True:
-            await websocket.receive_text()
+            frame = await websocket.receive_text()
+            # RL8: this socket is push-only from the server's side; nothing the client sends
+            # is ever used. --ws-max-size at the uvicorn layer is the real bound -- this is
+            # defense in depth only, in case a future ASGI server ever ignores that flag.
+            if len(frame.encode("utf-8")) > config.MAX_WS_INBOUND_FRAME_BYTES:
+                await websocket.close(code=1009)  # "message too big"
+                break
     except WebSocketDisconnect:
         pass
     finally:

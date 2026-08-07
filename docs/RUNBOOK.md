@@ -697,7 +697,8 @@ set -a && . ./.env && set +a                                  # nothing loads th
 .venv/Scripts/python.exe -m uvicorn server.main:app \
     --host 127.0.0.1 --port 8000 \
     --workers 1 \
-    --proxy-headers --forwarded-allow-ips='127.0.0.1'
+    --proxy-headers --forwarded-allow-ips='127.0.0.1' \
+    --ws-max-size 65536
 ```
 
 Then a TLS-terminating reverse proxy in front on 443, forwarding **everything** to
@@ -787,6 +788,25 @@ deliberately, not something to flip because the code now supports it.
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
 | Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
+
+### Client-IP trust model (RL9)
+
+This deployment is a single Hostinger VPS running its own reverse proxy (Caddy or nginx) in
+front of uvicorn on the same machine — not a multi-node cloud load balancer with a rotating
+address pool. That means the single-reverse-proxy model this repo already builds for is the
+correct one:
+
+- `ZLCG_FORWARDED_ALLOW_IPS` stays the reverse proxy's own loopback/local address (e.g.
+  `127.0.0.1`, matching the Dockerfile default). **Never** `'*'`. A wildcard trusts
+  `X-Forwarded-For` from anyone who can reach the port at all, which defeats every per-IP
+  rate limit in `server/ratelimit.py` — the header becomes attacker-supplied.
+- `ZLCG_TRUST_PROXY_IP=true` only once the reverse proxy in front is confirmed to overwrite
+  (not append to) `X-Forwarded-For` on every request — an append lets a client prepend its own
+  forged hops in front of the real one, though `client_ip()` already defends against exactly
+  that by reading the **last** hop, which is the one closest to the trusted proxy.
+- If this deployment ever moves behind an actual multi-node load balancer, re-open this
+  decision — the wildcard-vs-lock-ingress tradeoff the register originally raised applies
+  then, not now.
 
 ### The OpenRouter free-to-paid cutover
 

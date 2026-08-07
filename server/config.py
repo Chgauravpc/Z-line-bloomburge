@@ -1932,6 +1932,10 @@ MAX_MESSAGE_CIPHERTEXT_BYTES = 64 * 1024
 # one header. Off by default; turn it on only when a reverse proxy you control sets it.
 TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
 
+# --- WebSocket inbound frame cap (RL8). The real bound is uvicorn's --ws-max-size; this is
+# defense in depth only, in case a future ASGI server ever ignores that flag.
+MAX_WS_INBOUND_FRAME_BYTES = 64 * 1024
+
 # --- One-time keys (D8) ----------------------------------------------------------------
 KEYS_MAX_PER_PUBLISH = 100
 KEYS_MAX_UNCLAIMED_PER_USER = 200

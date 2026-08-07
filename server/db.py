@@ -293,6 +293,18 @@ CREATE TABLE demo_orders (
 CREATE INDEX idx_demo_orders_user ON demo_orders(user_id, created_at);
 """
 
+# RL7 layer 3 of the message write bound (middleware 413, Pydantic max_length on ciphertext
+# per D7, this). A database-level CHECK is the backstop for any write path that bypasses the
+# two layers above -- there is currently only one (server/routers/messages.py's
+# send_message), but the constraint is what makes that true by construction rather than by
+# code review. Literal 65536 here, not config.MAX_MESSAGE_CIPHERTEXT_BYTES -- a migration's
+# SQL is captured at the moment it runs and must not depend on a Python-side constant that
+# could later change and silently desync from what's actually in the database.
+_MESSAGE_LENGTH_BOUND = """
+ALTER TABLE messages ADD CONSTRAINT chk_ciphertext_length
+    CHECK (length(ciphertext) <= 65536);
+"""
+
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
@@ -301,6 +313,7 @@ MIGRATIONS = [
     _IDENTITY_KEY_HISTORY,
     _MESSAGE_DELETION,
     _PORTFOLIO,
+    _MESSAGE_LENGTH_BOUND,
 ]
 
 

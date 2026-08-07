@@ -118,6 +118,7 @@ class SecurityHeadersMiddleware:
 
         await self.app(scope, receive, send_wrapper)
 
+
 class BodySizeLimitMiddleware:
     """D7 (2.8): rejects an oversized request body before it ever reaches a route or
     Pydantic. Plain ASGI, not BaseHTTPMiddleware, for the same reason SecurityHeadersMiddleware
