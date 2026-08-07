@@ -21,7 +21,8 @@ EVENTS = frozenset({
     "logout_all", "password_change", "session_idle_expired", "rate_limited", "invite_used",
     "invite_minted", "role_changed", "deactivated", "keys_published", "keys_claimed",
     "identity_key_rotated", "message_sent", "model_built", "model_downloaded",
-    "llm_budget_declined", "admin_cli", "account_deleted", "secret_rotated"
+    "llm_budget_declined", "admin_cli", "account_deleted", "secret_rotated",
+    "account_suspended", "account_reinstated",
 })
 
 

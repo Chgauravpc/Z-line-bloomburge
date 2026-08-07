@@ -157,3 +157,73 @@ def set_role(username: str, body: RoleBody, user=Depends(require_admin)):
     audit.record("role_changed", user_id=user["id"], username=user["username"],
                  detail=f"{username} -> {body.appRole}")
     return {"username": username, "appRole": body.appRole}
+
+
+# AC6 (reachable half -- the database-layer refusal is DB5's, not this router's; see
+# CLAUDE.md's ledger). This is the admin surface itself: list accounts and suspend/reinstate
+# one. Deletion stays out -- AUTH9's two-phase job, and self-service deletion already exists
+# at account.py's DELETE /api/account.
+
+_ADMIN_USERS_MAX_LIMIT = 200
+
+
+@router.get("/api/admin/users")
+def list_users(limit: int = 100, offset: int = 0, user=Depends(require_admin)):
+    limit = min(limit, _ADMIN_USERS_MAX_LIMIT)
+    with get_db() as db:
+        rows = db.execute(
+            'SELECT username, created_at AS "createdAt", app_role AS "appRole", '
+            '(is_active = 1) AS "isActive" FROM users ORDER BY created_at, username '
+            "LIMIT %s OFFSET %s",
+            (limit, offset),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+class ActiveBody(BaseModel):
+    isActive: bool
+
+
+@router.put("/api/admin/users/{username}/active")
+def set_active(username: str, body: ActiveBody, user=Depends(require_admin)):
+    with get_db() as db:
+        target = db.execute(
+            "SELECT id, app_role FROM users WHERE username = %s", (username,)
+        ).fetchone()
+        if target is None:
+            raise HTTPException(404, "no such user")
+
+        if not body.isActive:
+            # An admin suspending themselves would leave a single-admin deployment with no
+            # usable admin account and no HTTP route back -- admin_cli.py has no reactivate.
+            if target["id"] == user["id"]:
+                raise HTTPException(400, "cannot suspend your own account")
+
+            # Suspension reaches the same broken state set_role's own guard exists to
+            # prevent, by a different door -- a guard on only one of the two paths is not a
+            # guard.
+            if target["app_role"] == "admin":
+                remaining = db.execute(
+                    "SELECT COUNT(*) AS n FROM users "
+                    "WHERE app_role = 'admin' AND is_active = 1 AND id != %s",
+                    (target["id"],),
+                ).fetchone()["n"]
+                if remaining == 0:
+                    raise HTTPException(
+                        400, "cannot suspend the last active admin -- promote someone else first")
+
+        db.execute(
+            "UPDATE users SET is_active = %s WHERE id = %s",
+            (1 if body.isActive else 0, target["id"]),
+        )
+        if not body.isActive:
+            # Mirrors admin_cli.deactivate exactly: flip is_active AND sign the account out
+            # everywhere, in the same transaction. auth.user_for_token's `is_active = 1` join
+            # already makes suspension immediate on the next request, but leaving the old
+            # session rows sitting there is a second, differently-behaved suspend path -- the
+            # drift hazard, not a redundancy -- and they would otherwise accumulate (AC7).
+            db.execute("DELETE FROM sessions WHERE user_id = %s", (target["id"],))
+
+    audit.record("account_reinstated" if body.isActive else "account_suspended",
+                 user_id=user["id"], username=user["username"], detail=username)
+    return {"username": username, "isActive": body.isActive}
