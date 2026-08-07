@@ -201,9 +201,12 @@ class OlmMessenger {
 
   private startReplenishTimer() {
     if (this.replenishTimer) return; // already running -- ensureAccount can be called more than once
-    this.replenishTimer = setInterval(() => {
-      void this.replenishOTKsIfNeeded();
-    }, 5 * 60 * 1000); // 5 min -- cheap poll against GET /api/keys/count (RL10)
+    this.replenishTimer = setInterval(
+      () => {
+        void this.replenishOTKsIfNeeded();
+      },
+      5 * 60 * 1000,
+    ); // 5 min -- cheap poll against GET /api/keys/count (RL10)
   }
 
   async ensureAccount(username: string, password: string): Promise<void> {
