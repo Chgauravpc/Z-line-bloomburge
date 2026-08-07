@@ -22,9 +22,10 @@ from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
-from server.routers import (account, admin, analysis, copilot, econ, eia, errors, feed, ferc, health,
-                            history, keys, messages, model_copilot, news, options, profile,
-                            puc, sec, stream, universe, world)
+from server.routers import (account, admin, analysis, copilot, demo_orders, econ, eia, errors,
+                            feed, ferc, health, history, keys, messages, model_copilot, news,
+                            options, positions, profile, puc, sec, stream, universe, watchlist,
+                            world)
 
 configure_logging()
 log = logging.getLogger("zlcg.main")
@@ -257,8 +258,8 @@ async def refresh_housekeeping():
     counters = await asyncio.to_thread(ratelimit.prune, config.USAGE_COUNTER_RETENTION_SEC)
     events = await asyncio.to_thread(audit.prune, config.AUTH_EVENT_RETENTION_DAYS)
     expired_messages = await asyncio.to_thread(messages.prune_expired_messages, config.MESSAGE_RETENTION_DAYS)
-    log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
-             swept, counters, events, expired_messages)
+    log.info("housekeeping: %d expired sessions, %d counters, %d audit events, "
+             "%d expired messages removed", swept, counters, events, expired_messages)
 
     rotated = await asyncio.to_thread(audit.check_for_rotations, config.TRACKED_SECRETS)
     if rotated:
@@ -621,6 +622,9 @@ app.include_router(errors.router)
 # so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
 app.include_router(account.router, dependencies=AUTHENTICATED)
 app.include_router(profile.router, dependencies=AUTHENTICATED)
+app.include_router(watchlist.router, dependencies=AUTHENTICATED)
+app.include_router(positions.router, dependencies=AUTHENTICATED)
+app.include_router(demo_orders.router, dependencies=AUTHENTICATED)
 app.include_router(keys.router, dependencies=AUTHENTICATED)
 app.include_router(messages.router)
 app.include_router(stream.router)

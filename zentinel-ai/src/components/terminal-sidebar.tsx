@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useMarketPulse } from "@/hooks/use-market-pulse";
 import { useAlerts } from "@/hooks/use-news";
-import { useWatchlist } from "@/lib/watchlist";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { fmtNum, fmtPct } from "@/lib/format";
@@ -39,7 +39,7 @@ function TerminalSidebarContent() {
   const { data: alerts } = useAlerts();
   const { data: universe } = useUniverse();
   const quotes = useQuoteStream();
-  const watched = useWatchlist();
+  const { symbols: watched } = useWatchlist();
 
   const watchlistRows = (universe ?? [])
     .filter((r) => watched.includes(r.t))
