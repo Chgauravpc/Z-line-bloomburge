@@ -4,7 +4,7 @@ import { Star, Search } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
-import { useWatchlist, watchlistStore } from "@/lib/watchlist";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
@@ -19,7 +19,7 @@ function mergedRow(row: UniverseItem, live: { price: number; chg: number } | und
 export function UniverseTable() {
   const { data, isLoading, isError, error, refetch } = useUniverse();
   const quotes = useQuoteStream();
-  const watched = useWatchlist();
+  const { symbols: watched, toggle: toggleWatchlist } = useWatchlist();
   const watchedSet = useMemo(() => new Set(watched), [watched]);
 
   const [query, setQuery] = useState("");
@@ -198,7 +198,12 @@ export function UniverseTable() {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <UniverseRow key={row.t} row={row} watched={watchedSet.has(row.t)} />
+              <UniverseRow
+                key={row.t}
+                row={row}
+                watched={watchedSet.has(row.t)}
+                toggleWatchlist={toggleWatchlist}
+              />
             ))}
             {rows.length === 0 && (
               <tr>
@@ -265,7 +270,15 @@ const UniverseRow = memo(UniverseRowImpl, (prev, next) => {
   );
 });
 
-function UniverseRowImpl({ row, watched }: { row: UniverseItem; watched: boolean }) {
+function UniverseRowImpl({
+  row,
+  watched,
+  toggleWatchlist,
+}: {
+  row: UniverseItem;
+  watched: boolean;
+  toggleWatchlist: (symbol: string) => void;
+}) {
   const priceFlash = useFlash(row.p ?? undefined);
   const up = (row.chg ?? 0) >= 0;
 
@@ -275,7 +288,7 @@ function UniverseRowImpl({ row, watched }: { row: UniverseItem; watched: boolean
         <button
           onClick={(e) => {
             e.stopPropagation();
-            watchlistStore.toggle(row.t);
+            toggleWatchlist(row.t);
           }}
           aria-label={watched ? "Remove from watchlist" : "Add to watchlist"}
           className={

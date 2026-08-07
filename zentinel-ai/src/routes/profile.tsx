@@ -4,7 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
-import { useWatchlist } from "@/lib/watchlist";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
@@ -37,14 +37,18 @@ type Suggestion = {
  * accept button sends an ordinary profile update -- the same call the form below sends -- so
  * there is no separate "apply" path that could drift from what the user was shown.
  *
- * The evidence is the watchlist, aggregated to counts per sector before it leaves the browser.
- * The watchlist and the book are browser-local by design; how many Utilities names someone
- * follows is the least that can answer the question, and the tickers never go.
+ * The evidence is the watchlist, aggregated to counts per sector before it reaches THIS
+ * endpoint. Since D6, the watchlist itself lives on the server too (for cross-device sync,
+ * a separate and unrelated reason) -- so "the tickers never go" is no longer the reason this
+ * matters. What still holds: /api/profile/suggestions only ever receives the aggregate, never
+ * the individual tickers, so a compromised or careless suggestion endpoint still cannot learn
+ * more about someone's holdings than "how many Utilities names," even though the raw list is
+ * reachable elsewhere in the API by design now.
  */
 function ProfilePage() {
   const { data, isLoading, error } = useProfile();
   const { data: universe } = useUniverse();
-  const watchlist = useWatchlist();
+  const { symbols: watchlist } = useWatchlist();
   const queryClient = useQueryClient();
 
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);

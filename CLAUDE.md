@@ -508,6 +508,16 @@ foundation rather than a modification of one.**
 > why that is not a contradiction). Left here rather than rewritten because the reasoning
 > that led to P1-c below is still correct and still the reason the copilots read `Optional`.
 
+> **Superseded again, 2026-08-07, by D6 (industry-readiness tracker).** The "Per-user state"
+> row above is no longer true either: `watchlist.ts` and `positions.ts` are deleted outright
+> (not kept as a local fallback — `watchlist_items`/`positions` tables, migration 8, are now
+> the only copy), and `order-ticket.tsx`/its store are reintroduced server-backed after being
+> removed twice for "shaped like a broker" (see `server/routers/demo_orders.py`'s own
+> docstring — still explicitly a DEMO log, never routed anywhere, same as the original). This
+> was a deliberate call, not scope creep: the tracker names positions/orders/watchlist
+> together, and the decision was to sync all three rather than carve orders back out. See the
+> ledger below.
+
 ### 6.2 Prerequisites
 
 **P1-a · Give `zlcg.db` a migration mechanism before adding a single column.** It is the
@@ -640,6 +650,7 @@ helps (C). Revisit after both.
 | **Authentication & authorization hardening** (§9, docs/plans/AUTH-HARDENING-PLAN.md) | ✅ Delivered | All 7 phases. A1 route auth, A2 per-user LLM budget, A3 owner-bound modeling artefacts, A5 invite-gated registration, A6 rate limiting, A7 security headers, A9 session lifecycle, A10 audit trail, A11 docs gate, D5 user-directory search, D8 one-time-key caps. Decided explicitly against Supabase **as an identity provider** (§9, ARCHITECTURE §9) — a separate question from where `zlcg.db` is hosted, see the next row |
 | **D3 — first-write-wins on identity keys + automatic TOFU pinning** | ✅ Delivered | `POST /api/keys/rotate-identity` + `identity_key_history` (migration 5), layered alongside the manual fingerprint verification PR #92 already shipped. `publish_keys` refuses a changed identity key with 409 instead of silently overwriting it |
 | **D1 — `zlcg.db` moved from SQLite to Postgres/Supabase** | ✅ Delivered | `server/db.py` rewritten on `psycopg`; every zlcg.db-touching query in `auth.py`/`audit.py`/`ratelimit.py`/`admin_cli.py`/`routers/{auth,admin,health,keys,messages,profile}.py` ported. Hard cutover, no SQLite fallback — the ~25 test files that used to spin up a per-test SQLite file now reset a shared test Postgres schema instead (`tests/conftest.py`'s `zlcg_db` fixture); CI's `pytest`/`coverage`/`docker-build` jobs each run a `postgres:16-alpine` service container. `server/migrate_to_postgres.py` is the one-shot data migration for an existing deployment's real accounts. **This is a database-hosting decision, not an identity-provider one** — see the note in ARCHITECTURE.md §9 distinguishing the two; the identity-provider rejection above is untouched |
+| **D6 — positions, watchlist and demo orders moved from browser localStorage to the server** | ✅ Delivered | Migration 8 (`watchlist_items`, `positions`, `demo_orders`). Two deliberate reversals, decided explicitly rather than drifted into: `positions.ts`'s prior "local, on purpose, no custody" docstring is reversed (the file itself is deleted, not kept as a fallback — the server copy is now the only one); and the order-ticket feature, removed twice for being "shaped like a broker" (commit `924d2a3` and its recovery-undo), is reintroduced -- still explicitly a DEMO log that routes nothing to any market, same framing as the original, just server-backed now for the same cross-device/survives-clearing-data reason positions and the watchlist moved. `server/routers/{watchlist,positions,demo_orders}.py`; frontend hooks `use-watchlist.ts`/`use-positions.ts`/`use-demo-orders.ts` replace the deleted `lib/{watchlist,positions}.ts` |
 
 ## 9. Delivered: Authentication & Authorization Hardening
 

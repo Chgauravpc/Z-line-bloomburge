@@ -3,7 +3,7 @@ import { Star } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
-import { useWatchlist, watchlistStore } from "@/lib/watchlist";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { useHistory } from "@/hooks/use-history";
 import { fmtNum, fmtPct } from "@/lib/format";
 
@@ -47,7 +47,7 @@ function Sparkline({ symbol, up }: { symbol: string; up: boolean }) {
 export function Watchlist({ current }: { current?: string }) {
   const { data: universe } = useUniverse();
   const quotes = useQuoteStream();
-  const watched = useWatchlist();
+  const { symbols: watched, toggle: toggleWatchlist } = useWatchlist();
 
   const rows = (universe ?? [])
     .filter((r) => watched.includes(r.t))
@@ -97,7 +97,12 @@ export function Watchlist({ current }: { current?: string }) {
             </thead>
             <tbody>
               {rows.map((q) => (
-                <WatchlistRow key={q.t} row={q} current={current} />
+                <WatchlistRow
+                  key={q.t}
+                  row={q}
+                  current={current}
+                  toggleWatchlist={toggleWatchlist}
+                />
               ))}
             </tbody>
           </table>
@@ -110,9 +115,11 @@ export function Watchlist({ current }: { current?: string }) {
 function WatchlistRow({
   row,
   current,
+  toggleWatchlist,
 }: {
   row: { t: string; n: string; p: number | null; chg: number | null };
   current?: string;
+  toggleWatchlist: (symbol: string) => void;
 }) {
   const priceFlash = useFlash(row.p ?? undefined);
   const up = (row.chg ?? 0) >= 0;
@@ -123,7 +130,7 @@ function WatchlistRow({
       <td className="px-3 py-2">
         <div className="flex items-center gap-2">
           <button
-            onClick={() => watchlistStore.toggle(row.t)}
+            onClick={() => toggleWatchlist(row.t)}
             aria-label="Remove from watchlist"
             className="text-primary"
           >
