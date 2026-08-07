@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server import audit, config, pubsub, ratelimit
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
@@ -19,7 +19,7 @@ CONNECTIONS: dict[int, WebSocket] = {}
 class SendRequest(BaseModel):
     recipientUsername: str
     msgType: int
-    ciphertext: str
+    ciphertext: str = Field(max_length=config.MAX_MESSAGE_CIPHERTEXT_BYTES)
 
 
 class MessageOut(BaseModel):
