@@ -190,10 +190,23 @@ def test_listing_returns_accounts_with_the_expected_keys_and_no_password_hash(ad
 def test_listing_limit_is_honoured_and_cannot_exceed_the_server_ceiling(admin_client):
     from server.routers import admin as admin_router
     assert len(admin_client.get("/api/admin/users", params={"limit": 1}).json()) == 1
-    huge = admin_client.get(
-        "/api/admin/users", params={"limit": admin_router._ADMIN_USERS_MAX_LIMIT + 1000}
-    ).json()
-    assert len(huge) <= admin_router._ADMIN_USERS_MAX_LIMIT
+    # Out-of-range is a 422 the caller can read, not a clamp and not a 500 -- a bare int param
+    # would hand -1 straight to Postgres as LIMIT -1 (an actual bug this task found and fixed
+    # in read_audit, below).
+    over = admin_client.get(
+        "/api/admin/users", params={"limit": admin_router._ADMIN_LIST_MAX_LIMIT + 1}
+    )
+    assert over.status_code == 422
+    negative = admin_client.get("/api/admin/users", params={"limit": -1})
+    assert negative.status_code == 422
+
+
+def test_audit_limit_rejects_a_negative_value_instead_of_500ing(admin_client):
+    # read_audit's limit used to be a bare `int = 100`, handed straight to a SQL LIMIT with no
+    # sign check -- `limit=-1` reached Postgres as `LIMIT -1` and came back as a 500 on a
+    # request that looks perfectly valid. Query(..., ge=1) turns that into a 422 instead.
+    res = admin_client.get("/api/admin/audit", params={"limit": -1})
+    assert res.status_code == 422
 
 
 def test_suspend_then_reinstate_round_trips(admin_client, nonadmin_client):
