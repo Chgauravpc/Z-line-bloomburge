@@ -117,3 +117,54 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+class BodySizeLimitMiddleware:
+    """D7 (2.8): rejects an oversized request body before it ever reaches a route or
+    Pydantic. Plain ASGI, not BaseHTTPMiddleware, for the same reason SecurityHeadersMiddleware
+    is: WebSockets (/ws/quotes, /ws/messages) have no HTTP body and must pass through
+    untouched.
+
+    Two separate checks, because they run at two different points in the request's life:
+    - Content-Length, checked up front. Covers every normal client (anything sending a JSON
+      body sets this), and lets us reject with no downstream app invoked at all.
+    - A running total inside `receive`, as a backstop for the rarer case of chunked transfer
+      encoding with no Content-Length -- raising here is caught by FastAPI's own exception
+      handling exactly like an HTTPException raised inside a route, since receive() is called
+      from within request body parsing, itself inside that handling.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)  # websockets have no body to bound
+            return
+
+        headers = dict(scope.get("headers") or [])
+        content_length = headers.get(b"content-length")
+        if content_length is not None and int(content_length) > self.max_bytes:
+            body = b'{"detail":"request body too large"}'
+            await send({
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [(b"content-type", b"application/json"),
+                            (b"content-length", str(len(body)).encode())],
+            })
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        total = 0
+
+        async def receive_wrapper():
+            nonlocal total
+            message = await receive()
+            if message["type"] == "http.request":
+                total += len(message.get("body", b""))
+                if total > self.max_bytes:
+                    from fastapi import HTTPException
+                    raise HTTPException(413, "request body too large")
+            return message
+
+        await self.app(scope, receive_wrapper, send)

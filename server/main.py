@@ -17,7 +17,7 @@ from server import (audit, auth, config, eia_client, embeddings, ferc_client, fe
 from server.cache import cache
 from server.db import init_db
 from server.logging_config import RequestIDMiddleware, configure_logging
-from server.middleware import SecurityHeadersMiddleware
+from server.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
@@ -541,7 +541,7 @@ app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
 # request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
-
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=config.MAX_REQUEST_BODY_BYTES)
 
 # O3/OBS5. Before this, an unhandled exception was logged wherever uvicorn's OWN default
 # logging happened to send it (a separate config from ours, and dependent on how uvicorn was

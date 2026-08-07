@@ -1862,6 +1862,12 @@ MODELING_ENABLED = _env_bool("ZLCG_MODELING_ENABLED", True)
 MODELING_UPLOAD_MAX_BYTES = 2 * 1024 * 1024
 MODELING_UPLOAD_EXTS = frozenset({".xlsx", ".csv"})
 MODELING_UPLOAD_MAX_ROWS = 400
+# --- Request body size (D7, 2.8) -----------------------------------------------------
+# A blanket cap on every request body, independent of the per-field checks above -- this is
+# what actually stops someone filling the disk with an oversized body before any endpoint's
+# own validation runs. Set above MODELING_UPLOAD_MAX_BYTES (2 MiB) so it never rejects a
+# legitimate upload before that endpoint's own, tighter check ever sees it.
+MAX_REQUEST_BODY_BYTES = 5 * 1024 * 1024  # 5 MiB
 MODELING_UPLOAD_MAX_COLS = 24
 # 16 rather than 12 so a 13-week cash flow fits. The cap exists to bound sheet width and payload
 # size, not to express a view about how many columns a model should have, and 13 weekly columns is
@@ -1917,6 +1923,11 @@ RL_REGISTER_PER_IP = (_env_int("ZLCG_RL_REGISTER_PER_IP", 5), 60 * 60)
 RL_KEYS_PUBLISH_PER_USER = (12, 60 * 60)
 RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
 RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
+# D7 (2.8): ciphertext has no length bound today, so an authenticated account can fill the
+# disk arbitrarily cheaply. 64 KiB is generous for an Olm-encrypted chat message -- even a
+# long text run or an attachment reference stays well under a few KB; anything past this is
+# either abuse or a client bug, not a real message.
+MAX_MESSAGE_CIPHERTEXT_BYTES = 64 * 1024
 # Trusting X-Forwarded-For unconditionally makes every per-IP limit above bypassable with
 # one header. Off by default; turn it on only when a reverse proxy you control sets it.
 TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
