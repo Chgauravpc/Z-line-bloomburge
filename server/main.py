@@ -260,6 +260,16 @@ async def refresh_housekeeping():
     log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
              swept, counters, events, expired_messages)
 
+    rotated = await asyncio.to_thread(audit.check_for_rotations, config.TRACKED_SECRETS)
+    if rotated:
+        log.info("housekeeping: detected rotation for %s", rotated)
+
+    stale_secrets = await asyncio.to_thread(audit.stale_secrets, config.TRACKED_SECRETS, config.SECRET_ROTATION_MAX_AGE_DAYS)
+    if stale_secrets:
+        log.warning("housekeeping: secrets overdue for rotation (or never recorded): %s",
+                    stale_secrets)
+
+
 
 # O3/OBS7. `_loop` (below) swallows per-cycle exceptions, so almost nothing today surfaces an
 # upstream failure as a status -- the app boots and can serve an empty/stale grid forever with
