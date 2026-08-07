@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { useUniverse } from "@/hooks/use-universe";
-import { watchlistStore } from "@/lib/watchlist";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { Sparkles, Search, CornerDownLeft, Terminal } from "lucide-react";
 
 const PLACEHOLDERS = [
@@ -59,6 +59,7 @@ export function CommandBar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const { data: universe } = useUniverse();
+  const { toggle: toggleWatchlist } = useWatchlist();
 
   useEffect(() => {
     if (focused || q) return;
@@ -97,7 +98,7 @@ export function CommandBar() {
     if (cmd.kind === "route") {
       navigate({ to: cmd.to });
     } else {
-      watchlistStore.toggle(cmd.symbol);
+      toggleWatchlist(cmd.symbol);
       toast.success(`${cmd.symbol} added to watchlist`);
     }
     setQ("");

@@ -1,15 +1,34 @@
 # Rate limiting — remaining tasks
 
-> **Implemented.** RL9 (docs), RL7 (three write-bound layers), RL8 (WS frame cap), RL10
-> (replenish timer) all landed against `origin/main @ 88e6c1b`. Evidence: `docs/RUNBOOK.md`'s
-> "Client-IP trust model (RL9)" section; `server/middleware.py`'s `BodySizeLimitMiddleware` +
+> **Implemented.** RL9 (docs), RL7, RL8 (WS frame cap), RL10 (replenish timer) all landed.
+> Evidence: `docs/RUNBOOK.md`'s "Client-IP trust model (RL9)" section;
 > `server/routers/messages.py`'s `SendRequest` field bounds + `server/db.py`'s
-> `_MESSAGE_LENGTH_BOUND` migration, pinned by `tests/test_security_headers.py` and
-> `tests/test_messages_pubsub.py`; `Dockerfile`/`docs/RUNBOOK.md`'s `--ws-max-size 65536` plus
-> `ws_messages()`'s app-level frame check; `zentinel-ai/src/lib/olm/messenger.ts`'s
-> `startReplenishTimer()`. `docs/plans/DEPLOYMENT-READINESS-SHEET.csv`'s RL3/RL7/RL8/RL9/RL10
-> rows updated to `Done`. Kept below as the record of what was built and why — see "Do not
-> touch" at the end for what RL1/RL2/RL4/RL5/RL6 still guard.
+> `_MESSAGE_LENGTH_BOUND` migration, pinned by `tests/test_messages_pubsub.py`;
+> `Dockerfile`/`docs/RUNBOOK.md`'s `--ws-max-size 65536` plus `ws_messages()`'s app-level
+> frame check; `zentinel-ai/src/lib/olm/messenger.ts`'s `startReplenishTimer()`.
+> `docs/plans/DEPLOYMENT-READINESS-SHEET.csv`'s RL3/RL7/RL8/RL9/RL10 rows updated to `Done`.
+> Kept below as the record of what was built and why — see "Do not touch" at the end for what
+> RL1/RL2/RL4/RL5/RL6 still guard.
+>
+> **RL7 landed in two independent pieces — read this before touching the middleware or
+> `SendRequest` again.** This doc originally scoped RL7 as three new layers built from
+> scratch. Mid-implementation, `origin/main` moved forward under a *different* backlog ID —
+> PR #99 (`D7: bound ciphertext length and add a global request-body size cap`, commit
+> `0090015`) — and independently shipped layer 1 (`server/middleware.py`'s
+> `BodySizeLimitMiddleware`, taking `max_bytes` as a constructor arg, registered in
+> `server/main.py` as `app.add_middleware(BodySizeLimitMiddleware,
+> max_bytes=config.MAX_REQUEST_BODY_BYTES)`) and half of layer 2 (`ciphertext`'s
+> `Field(max_length=config.MAX_MESSAGE_CIPHERTEXT_BYTES)`), with its own test file
+> (`tests/test_body_size_limit.py`). Two people working the same underlying issue under two
+> different tracker IDs (`D7` vs `RL7`) is exactly the "two sweeps drift apart" risk
+> CLAUDE.md's ledger discipline exists to prevent — resolved here by merging D7's version in
+> as canonical (it also handles chunked transfer encoding with no `Content-Length`, which the
+> version originally written for this doc did not) and building only the genuinely remaining
+> increment on top: `recipientUsername`/`msgType` field bounds, and layer 3 (the Postgres
+> `CHECK` constraint, `_MESSAGE_LENGTH_BOUND`, appended to `MIGRATIONS` **after** D6's
+> `_PORTFOLIO` migration since that had already landed too). If you're reading this because
+> you found duplicate-looking rate-limiting work again, check `git log --all --oneline
+> --grep=D7` and the D-tracker rows in `CLAUDE.md`'s ledger before rebuilding anything.
 >
 > **Left undone, and worth saying explicitly:** RL10's own "Tests" section asks for a
 > `messenger.test.ts` exercising the timer with fake timers. `zentinel-ai` has **no test
@@ -18,7 +37,7 @@
 > says to check for and not invent unilaterally. The runtime code was verified instead via
 > `tsc --noEmit` (clean) and a full `vite build` transform of all 2304 modules (clean; the one
 > failure encountered was an unrelated, pre-existing missing `@fontsource-variable/inter`
-> package in `node_modules`, present before this change).
+> package in `node_modules`, present before this change, on `main` too).
 
 Written for a less-capable model to execute mechanically: every step below names the exact
 file, the exact current code, and the exact change. Follow the steps in order per task. Do not

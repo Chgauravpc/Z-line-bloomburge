@@ -22,9 +22,10 @@ from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
-from server.routers import (account, admin, analysis, copilot, econ, eia, errors, feed, ferc, health,
-                            history, keys, messages, model_copilot, news, options, profile,
-                            puc, sec, stream, universe, world)
+from server.routers import (account, admin, analysis, copilot, demo_orders, econ, eia, errors,
+                            feed, ferc, health, history, keys, messages, model_copilot, news,
+                            options, positions, profile, puc, sec, stream, universe, watchlist,
+                            world)
 
 configure_logging()
 log = logging.getLogger("zlcg.main")
@@ -257,8 +258,18 @@ async def refresh_housekeeping():
     counters = await asyncio.to_thread(ratelimit.prune, config.USAGE_COUNTER_RETENTION_SEC)
     events = await asyncio.to_thread(audit.prune, config.AUTH_EVENT_RETENTION_DAYS)
     expired_messages = await asyncio.to_thread(messages.prune_expired_messages, config.MESSAGE_RETENTION_DAYS)
-    log.info("housekeeping: %d expired sessions, %d counters, %d audit events removed",
-             swept, counters, events, expired_messages)
+    log.info("housekeeping: %d expired sessions, %d counters, %d audit events, "
+             "%d expired messages removed", swept, counters, events, expired_messages)
+
+    rotated = await asyncio.to_thread(audit.check_for_rotations, config.TRACKED_SECRETS)
+    if rotated:
+        log.info("housekeeping: detected rotation for %s", rotated)
+
+    stale_secrets = await asyncio.to_thread(audit.stale_secrets, config.TRACKED_SECRETS, config.SECRET_ROTATION_MAX_AGE_DAYS)
+    if stale_secrets:
+        log.warning("housekeeping: secrets overdue for rotation (or never recorded): %s",
+                    stale_secrets)
+
 
 
 # O3/OBS7. `_loop` (below) swallows per-cycle exceptions, so almost nothing today surfaces an
@@ -536,18 +547,16 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
-# RL7 layer 1. Added before RequestIDMiddleware, so it is the outermost of the three and
-# rejects an oversized body with 413 before any other middleware or route code touches it --
-# a generic backstop, looser than the per-field bounds in routers/messages.py and
-# config.MODELING_UPLOAD_MAX_BYTES.
-app.add_middleware(BodySizeLimitMiddleware)
-# O3. Added first (of the remaining two), so it wraps every other middleware (including
-# SecurityHeadersMiddleware) and every route -- a log line from anywhere in a request's call
-# stack can carry the same request id, and it's the header's value regardless of what runs
-# after it.
+# O3. Added first, so it wraps every other middleware (including SecurityHeadersMiddleware)
+# and every route -- a log line from anywhere in a request's call stack can carry the same
+# request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
-
+# D7/RL7 layer 1. Registered last -- Starlette wraps user middleware in reverse
+# registration order, so the most recently added one is the outermost and sees a request
+# before any other middleware or route code does. That's what lets this reject an oversized
+# body with 413 before RequestIDMiddleware/SecurityHeadersMiddleware or any route runs.
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=config.MAX_REQUEST_BODY_BYTES)
 
 # O3/OBS5. Before this, an unhandled exception was logged wherever uvicorn's OWN default
 # logging happened to send it (a separate config from ours, and dependent on how uvicorn was
@@ -617,6 +626,9 @@ app.include_router(errors.router)
 # so the enforcement matrix (tests/test_auth_authorization.py) has no exceptions to remember.
 app.include_router(account.router, dependencies=AUTHENTICATED)
 app.include_router(profile.router, dependencies=AUTHENTICATED)
+app.include_router(watchlist.router, dependencies=AUTHENTICATED)
+app.include_router(positions.router, dependencies=AUTHENTICATED)
+app.include_router(demo_orders.router, dependencies=AUTHENTICATED)
 app.include_router(keys.router, dependencies=AUTHENTICATED)
 app.include_router(messages.router)
 app.include_router(stream.router)

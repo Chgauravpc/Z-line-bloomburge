@@ -71,15 +71,15 @@ def test_sending_to_a_recipient_with_no_live_connection_does_not_raise(app):
     assert res.status_code == 200
 
 
-# --- RL7 layer 2: Pydantic bounds on SendRequest ------------------------------------------
+# --- RL7 layer 2: Pydantic bounds on SendRequest (ciphertext's own bound is D7's;
+# tests/test_body_size_limit.py already covers it) ------------------------------------------
 
-def test_oversized_ciphertext_is_rejected_422(app):
+def test_oversized_recipient_username_is_rejected_422(app):
     alice_cookies = _register(app, "alice")
     _register(app, "bob")
     client = TestClient(app, cookies=alice_cookies)
     res = client.post("/api/messages/send", json={
-        "recipientUsername": "bob", "msgType": 0,
-        "ciphertext": "x" * (config.MESSAGE_CIPHERTEXT_MAX_LEN + 1)})
+        "recipientUsername": "b" * 25, "msgType": 0, "ciphertext": "hi"})
     assert res.status_code == 422
 
 
@@ -100,7 +100,7 @@ def test_oversized_inbound_ws_frame_closes_the_connection(app):
     client = TestClient(app, cookies=bob_cookies)
     with pytest.raises(WebSocketDisconnect) as exc_info:
         with client.websocket_connect("/ws/messages") as ws:
-            ws.send_text("x" * (config.WS_INBOUND_FRAME_MAX_BYTES + 1))
+            ws.send_text("x" * (config.MAX_WS_INBOUND_FRAME_BYTES + 1))
             ws.receive_text()
     assert exc_info.value.code == 1009
 

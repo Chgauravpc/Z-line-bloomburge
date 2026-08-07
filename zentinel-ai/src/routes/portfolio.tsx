@@ -3,7 +3,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
-import { usePositions, positionsStore } from "@/lib/positions";
+import { usePositions } from "@/hooks/use-positions";
 import { fmtUSD, fmtNum, fmtCompact, fmtPct } from "@/lib/format";
 import { Sparkles, Plus, X } from "lucide-react";
 
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/portfolio")({
 function PortfolioPage() {
   const { data: universe } = useUniverse();
   const quotes = useQuoteStream();
-  const stored = usePositions();
+  const { items: stored, remove: removePosition } = usePositions();
 
   const positions = useMemo(() => {
     return stored.map((h) => {
@@ -254,7 +254,7 @@ function PortfolioPage() {
                         </td>
                         <td className="px-3 py-2 text-right">
                           <button
-                            onClick={() => positionsStore.remove(h.id)}
+                            onClick={() => removePosition(h.id)}
                             aria-label={`Remove ${h.symbol}`}
                             className="text-muted-foreground hover:text-down"
                           >
@@ -275,6 +275,7 @@ function PortfolioPage() {
 }
 
 function AddPosition() {
+  const { add: addPosition } = usePositions();
   const [symbol, setSymbol] = useState("");
   const [shares, setShares] = useState("");
   const [cost, setCost] = useState("");
@@ -284,7 +285,7 @@ function AddPosition() {
     const s = Number(shares);
     const c = Number(cost);
     if (!symbol.trim() || !(s > 0) || !(c > 0)) return;
-    positionsStore.add(symbol, s, c);
+    addPosition(symbol, s, c);
     setSymbol("");
     setShares("");
     setCost("");

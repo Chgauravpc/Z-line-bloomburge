@@ -110,6 +110,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("deactivate")
     p.add_argument("username")
 
+
     args = parser.parse_args(argv)
 
     try:

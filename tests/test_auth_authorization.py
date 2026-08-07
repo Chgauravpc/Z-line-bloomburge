@@ -130,6 +130,18 @@ PROTECTED = [
     # reason /api/auth/password above does -- a wrong one would 401 for a business reason,
     # indistinguishable here from "no session".
     ("DELETE", "/api/account", "/api/account", {"json": {"password": "correct-horse-1"}}),
+    # D6: watchlist, positions and demo_orders, moved from browser localStorage to the server.
+    ("GET", "/api/watchlist", "/api/watchlist", {}),
+    ("POST", "/api/watchlist", "/api/watchlist", {"json": {"symbol": "AAPL"}}),
+    ("DELETE", "/api/watchlist/{symbol}", "/api/watchlist/AAPL", {}),
+    ("GET", "/api/positions", "/api/positions", {}),
+    ("POST", "/api/positions", "/api/positions",
+     {"json": {"symbol": "AAPL", "shares": 10, "avgCost": 150}}),
+    ("DELETE", "/api/positions/{position_id}", "/api/positions/999999", {}),
+    ("GET", "/api/demo-orders", "/api/demo-orders", {}),
+    ("POST", "/api/demo-orders", "/api/demo-orders",
+     {"json": {"symbol": "AAPL", "side": "BUY", "qty": 10, "orderType": "MKT", "price": 150}}),
+    ("DELETE", "/api/demo-orders", "/api/demo-orders", {}),
 ]
 
 
