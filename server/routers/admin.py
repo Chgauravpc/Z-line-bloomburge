@@ -116,6 +116,10 @@ def read_metrics(username: str | None = None, user=Depends(require_admin)):
         "messages": {"connections": len(messages_router.CONNECTIONS)},
         "cache": cache_report,
         "llmBudget": llm_report,
+        "secrets": {
+            "stale": audit.stale_secrets(config.TRACKED_SECRETS, config.SECRET_ROTATION_MAX_AGE_DAYS),
+            "maxAgeDays": config.SECRET_ROTATION_MAX_AGE_DAYS,
+        },
         "loginAttempts": {
             "perIpLimit": config.RL_LOGIN_PER_IP[0],
             "perIpWindowSec": config.RL_LOGIN_PER_IP[1],

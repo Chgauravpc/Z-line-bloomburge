@@ -1943,6 +1943,13 @@ USER_DIRECTORY_MAX_RESULTS = 25
 # --- Live quote socket (O2) ------------------------------------------------------------
 STREAM_MAX_CLIENTS = _env_int("ZLCG_STREAM_MAX_CLIENTS", 64)
 
+# D9 (2.12): named so `admin_cli.py rotate-secret <name>` and audit.stale_secrets agree on
+# the same vocabulary. Deliberately NOT every env var this app reads -- only actual bearer
+# credentials. SEC_USER_AGENT is a public descriptive string, not a secret, and doesn't belong
+# here.
+TRACKED_SECRETS = ("OPENROUTER_API_KEY", "FERC_API_KEY", "EIA_API_KEY", "DATABASE_URL")
+SECRET_ROTATION_MAX_AGE_DAYS = 90
+
 # --- Housekeeping ----------------------------------------------------------------------
 HOUSEKEEPING_REFRESH_SEC = 6 * 60 * 60
 AUTH_EVENT_RETENTION_DAYS = _env_int("ZLCG_AUTH_EVENT_RETENTION_DAYS", 90)
