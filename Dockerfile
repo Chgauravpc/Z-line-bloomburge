@@ -10,7 +10,7 @@
 # so this is a manual, occasional task, not something that silently drifts.
 
 # ---- Stage 1: build the React client ---------------------------------------------------
-FROM node:22-slim@sha256:f32b81066cde10a75dbac96646099533316d94bac4150c55da1636e1f0ffdc46 AS frontend
+FROM node:25-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS frontend
 WORKDIR /build/zentinel-ai
 
 # Vite's build gets OOM-killed on a small build instance without this cap.
