@@ -144,8 +144,12 @@ def set_role(username: str, body: RoleBody, user=Depends(require_admin)):
             raise HTTPException(404, "no such user")
 
         if target["app_role"] == "admin" and body.appRole == "user":
+            # is_active = 1 matters: a deactivated admin still counts as an admin without it,
+            # so deactivating the only other admin via admin_cli then demoting yourself here
+            # would leave the deployment with no usable admin and no HTTP route back in.
             remaining = db.execute(
-                "SELECT COUNT(*) AS n FROM users WHERE app_role = 'admin' AND id != %s",
+                "SELECT COUNT(*) AS n FROM users "
+                "WHERE app_role = 'admin' AND is_active = 1 AND id != %s",
                 (target["id"],),
             ).fetchone()["n"]
             if remaining == 0:
@@ -224,6 +228,9 @@ def set_active(username: str, body: ActiveBody, user=Depends(require_admin)):
             # drift hazard, not a redundancy -- and they would otherwise accumulate (AC7).
             db.execute("DELETE FROM sessions WHERE user_id = %s", (target["id"],))
 
-    audit.record("account_reinstated" if body.isActive else "account_suspended",
+    # "deactivated" is already in audit.EVENTS (admin_cli.py's own deactivate emits "admin_cli"
+    # with a detail string instead, so this route is its first real emitter). "reactivated" is
+    # the one new name this task adds to the registry.
+    audit.record("reactivated" if body.isActive else "deactivated",
                  user_id=user["id"], username=user["username"], detail=username)
     return {"username": username, "isActive": body.isActive}

@@ -116,6 +116,21 @@ def test_cannot_remove_the_last_admin(admin_client):
     assert row["app_role"] == "admin"
 
 
+def test_cannot_demote_the_last_active_admin_when_the_other_is_suspended(admin_client, nonadmin_client):
+    # "boss" and "regular" are both admins, but "regular" is suspended -- a deactivated admin
+    # must not count toward "someone else is still around to run the deployment". Without the
+    # is_active filter on this guard, demoting "boss" here would leave zero USABLE admins even
+    # though the count of app_role='admin' rows is 2.
+    admin_client.put("/api/admin/users/regular/role", json={"appRole": "admin"})
+    admin_client.put("/api/admin/users/regular/active", json={"isActive": False})
+
+    res = admin_client.put("/api/admin/users/boss/role", json={"appRole": "user"})
+    assert res.status_code == 400
+    with db.get_db() as conn:
+        row = conn.execute("SELECT app_role FROM users WHERE username = 'boss'").fetchone()
+    assert row["app_role"] == "admin"
+
+
 # --- O3/OBS4: /api/admin/metrics --------------------------------------------------------
 
 def test_metrics_reports_cache_stream_and_llm_budget_shape(admin_client):
