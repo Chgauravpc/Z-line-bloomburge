@@ -87,6 +87,13 @@ Two ways, both single-origin (see ARCHITECTURE §8 for why that matters):
 cd zentinel-ai && npm run dev                   # then open http://127.0.0.1:8080
 #      ZLCG_BACKEND_URL=http://host:port  to proxy somewhere other than localhost:8000
 
+# AC11: Vite's proxy rewrites the Host header the backend sees to match its target
+# (localhost:8000, changeOrigin: true) but does NOT touch the Origin header, which stays
+# the real browser origin (http://localhost:8080). The backend's WebSocket same-origin
+# check therefore sees a mismatch and refuses /ws/quotes and /ws/messages under this dev
+# setup unless the Vite origin is explicitly allowlisted:
+export ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080   # before starting uvicorn, dev only
+
 # B -- self-hosted: build once, uvicorn serves the API and the UI
 cd zentinel-ai && npm run build          # emits zentinel-ai/dist/client
                                                 # then open http://127.0.0.1:8000

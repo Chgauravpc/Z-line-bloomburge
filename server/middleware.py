@@ -10,6 +10,7 @@ import base64
 import hashlib
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
 
@@ -64,6 +65,36 @@ def build_csp(base_dir: Path) -> str:
         "connect-src 'self'",
     ]
     return "; ".join(directives)
+
+
+def websocket_origin_allowed(origin: str | None, host: str | None) -> bool:
+    """AC11: is this WebSocket handshake allowed to come from `origin`?
+
+    The same-origin policy does not cover WebSocket handshakes and `SameSite=Lax` does not stop
+    a top-level-initiated cross-site upgrade, so `Origin` is the only unforgeable signal that a
+    socket was opened by our own page. Checked BEFORE accept() at both call sites.
+
+    A MISSING Origin is ALLOWED, and that is deliberate rather than an oversight. Every browser
+    sends Origin on a WebSocket handshake -- it is not optional in the protocol for browser
+    clients -- so a request without one is not a browser and therefore cannot be the confused
+    deputy this check exists to stop. Refusing it would buy nothing and would break two things
+    that matter: non-browser clients (a script, a monitor), and starlette's TestClient, which
+    sends no Origin and which every existing WebSocket test in tests/ relies on.
+    """
+    if origin is None:
+        return True
+
+    allowlist = [o.strip() for o in config.WS_ALLOWED_ORIGINS.split(",") if o.strip()]
+    if origin in allowlist:
+        return True
+
+    try:
+        origin_netloc = urlsplit(origin).netloc
+    except ValueError:
+        return False
+    if not origin_netloc or host is None:
+        return False
+    return origin_netloc.lower() == host.lower()
 
 
 _STATIC_HEADERS = (

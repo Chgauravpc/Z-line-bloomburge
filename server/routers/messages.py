@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from server import audit, config, pubsub, ratelimit
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
 from server.db import get_db
+from server.middleware import websocket_origin_allowed
 
 log = logging.getLogger("zlcg.messages")
 
@@ -207,6 +208,16 @@ async def _deliver_if_still_connected(websocket: WebSocket, user_id: int, payloa
 
 @router.websocket("/ws/messages")
 async def ws_messages(websocket: WebSocket):
+    # AC11, and it goes before the cookie check on purpose: a cross-site handshake must be
+    # refused whether or not it carried a valid session, and refusing it first means the
+    # rejection path never touches the database. This is the socket that carries message
+    # plaintext frames, so it matters even more here than on /ws/quotes.
+    if not websocket_origin_allowed(
+        websocket.headers.get("origin"), websocket.headers.get("host")
+    ):
+        await websocket.close(code=4403)
+        return
+
     token = websocket.cookies.get(SESSION_COOKIE)
     user = user_for_token(token)
     if user is None:

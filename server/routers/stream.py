@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from server import config, pubsub, stream_client
 from server.auth import SESSION_COOKIE, get_current_user, user_for_token
+from server.middleware import websocket_origin_allowed
 
 log = logging.getLogger("zlcg.stream.ws")
 
@@ -33,6 +34,15 @@ HEARTBEAT_TIMEOUT_SEC = 40.0
 
 @router.websocket("/ws/quotes")
 async def ws_quotes(websocket: WebSocket):
+    # AC11, and it goes before the cookie check on purpose: a cross-site handshake must be
+    # refused whether or not it carried a valid session, and refusing it first means the
+    # rejection path never touches the database.
+    if not websocket_origin_allowed(
+        websocket.headers.get("origin"), websocket.headers.get("host")
+    ):
+        await websocket.close(code=4403)
+        return
+
     # O2. A WebSocket route can't use a router-level HTTP dependency (a raised HTTPException
     # is not a clean way to refuse a handshake), so the cookie check is manual, copied from
     # messages.ws_messages, and done before accept().
