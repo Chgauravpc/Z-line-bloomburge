@@ -533,9 +533,11 @@ injection surface. Reuse the **existing 11 GICS sectors** for industry rather th
 second taxonomy that will drift from `config.py`.
 
 **P1-c · Authenticate the surfaces that will personalise — with the *optional* dependency.**
-Everything except MSG works logged-out today, and this feature must not change that. Use
-`get_current_user_optional` so an anonymous user gets the default terminal rather than a 401.
-A personalisation layer that forces a login is a worse product than no personalisation.
+Personalisation must not require an account: use `get_current_user_optional` so a signed-out
+caller gets the default terminal rather than a 401. This is a rule about the *personalisation*
+layer only — every data router requires a session since A1 landed, and `/ws/quotes` refuses an
+anonymous socket since AC3 (`stream.py:39`). Those are two rules answering two questions, and
+conflating them is what the correction below had to untangle.
 
 > **Corrected 2026-07-31.** "Everything except MSG works logged-out" stopped being true of
 > the API the moment A1 landed (§9) — every data router now requires a session, full stop.
@@ -653,6 +655,7 @@ helps (C). Revisit after both.
 | **D6 — positions, watchlist and demo orders moved from browser localStorage to the server** | ✅ Delivered | Migration 8 (`watchlist_items`, `positions`, `demo_orders`). Two deliberate reversals, decided explicitly rather than drifted into: `positions.ts`'s prior "local, on purpose, no custody" docstring is reversed (the file itself is deleted, not kept as a fallback — the server copy is now the only one); and the order-ticket feature, removed twice for being "shaped like a broker" (commit `924d2a3` and its recovery-undo), is reintroduced -- still explicitly a DEMO log that routes nothing to any market, same framing as the original, just server-backed now for the same cross-device/survives-clearing-data reason positions and the watchlist moved. `server/routers/{watchlist,positions,demo_orders}.py`; frontend hooks `use-watchlist.ts`/`use-positions.ts`/`use-demo-orders.ts` replace the deleted `lib/{watchlist,positions}.ts` |
 | **AC13 — collapse the two `claim_keys` 404s** | ✅ Done | `server/routers/keys.py`'s `claim_keys` raises the same `_NO_KEYS` message for "no such user" and "no keys published", matching `get_identity`'s wording so the two endpoints cannot be diffed against each other. New test asserts the parsed bodies are equal, not just that both are 404 |
 | **AC11 — Origin check on both WebSocket upgrades** | ✅ Done | `server/middleware.py`'s `websocket_origin_allowed`, checked before `accept()` in both `stream.py`'s `/ws/quotes` and `messages.py`'s `/ws/messages`, refusing with `4403`. A missing `Origin` is deliberately allowed (no browser omits it; non-browser clients and the test suite's `TestClient` do). `ZLCG_WS_ALLOWED_ORIGINS` added for reverse-proxy/dev-proxy deployments where `Host` and the real browser origin diverge — confirmed live against a real uvicorn + `npm run dev`: without the allowlist, Vite's `changeOrigin` proxy rewrites `Host` to the backend but leaves `Origin` as the Vite origin, and the handshake is refused; `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` fixes it, documented in `docs/RUNBOOK.md` |
+| **AC0 — the anonymous-access sentence now says what the code does** | ✅ Done | Editorial only, no code or test changes. The decision itself was already made in code by AC1 and AC3 and written up on 2026-07-31 (the "Corrected" block below P1-c); the qualification now sits **in** P1-c's opening sentence instead of four lines below it, so a reader who stops at the end of the paragraph gets the right answer |
 
 ## 9. Delivered: Authentication & Authorization Hardening
 
