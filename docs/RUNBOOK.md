@@ -118,10 +118,39 @@ the catch-all was registered before a router in `main.py`.
 
 ### Feature gates in `config.py`
 
-`FERC_ENABLED` and `SEC_ENABLED` are **Python constants, not read from the environment.**
-This has already caused a live incident: FERC returned empty through the server while
-working under `TestClient`, because `FERC_ENABLED` was still `False`. If a whole subsystem
-is silently absent, check these first.
+`FERC_ENABLED`, `SEC_ENABLED` and seven others (`ZLCG_STREAM_ENABLED`, `ZLCG_EIA_ENABLED`,
+`ZLCG_PUC_ENABLED`, `ZLCG_LLM_ENABLED`, `ZLCG_EMBEDDINGS_ENABLED`, `ZLCG_ANALYSIS_ENABLED`,
+`ZLCG_MODELING_ENABLED`) are environment-readable and default `true` — corrected here because
+an earlier version of this page said the opposite. If a whole subsystem is silently absent,
+check the corresponding `ZLCG_*_ENABLED` value first, and see `.env.example`'s "Feature
+gates" section for the full list. `_env_bool` (`server/config.py`) raises at startup on any
+value outside `1/true/yes/on/0/false/no/off` rather than reading it as `false` — an
+unrecognised spelling like `ZLCG_FERC_ENABLED=y` used to disable FERC silently; now it stops
+the process instead, which is the failure this incident actually needs.
+
+### Running the test suite locally
+
+`pytest -q` needs a **local test Postgres** since the D1 cutover moved `zlcg.db` off SQLite —
+roughly 25 test files reset a shared schema through the `zlcg_db` fixture
+(`tests/conftest.py`) instead of spinning up a per-test SQLite file. CI's `pytest`,
+`redis-backend-tests` and `docker-build` jobs each run a `postgres:16-alpine` service
+container and set `DATABASE_URL` to port `5432`; nothing stands one up for you locally, and
+`conftest.py`'s fallback expects one on port **5433** specifically, so it does not collide
+with a real `DATABASE_URL` you may already have exported for the application itself:
+
+```bash
+docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=zlcg_test postgres:16-alpine
+.venv/Scripts/python.exe -m pytest -q
+```
+
+That one-liner is the same image and pattern as the application's own local-Postgres recipe
+in `docker-compose.yml`'s comment, just on a different port and schema name so the two never
+collide if you run both at once. `TEST_DATABASE_URL` overrides the default
+(`postgresql://postgres:postgres@localhost:5433/zlcg_test`) if your local instance uses a
+different port, user or name; `DATABASE_URL` is read as a second fallback only because that
+is what CI's service containers set, never because you should point it at a real deployment's
+connection string — `reset_zlcg_schema` refuses to run against anything whose name does not
+contain `test`, specifically to stop that mistake from dropping real data.
 
 ---
 
