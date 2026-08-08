@@ -535,9 +535,15 @@ Each of these looks like a configuration issue and is not, or is not this task:
 
 | # | Item | Register row | State | Notes |
 | --- | --- | --- | --- | --- |
-| CD1 | `_env_bool` raises on an unrecognised value | *(none)* | ⬜ Open | Verified safe to land: every value in the repo today is canonical |
-| CD2 | `.env.example` completeness + the drift test | `CFG6` (**wrongly Shipped**) | ⬜ Open | 28 undocumented; 3 false statements; 7 sites for the personal address, not 4 |
-| CD5 | Local test Postgres documented; `CLAUDE.md:38` corrected | *(none)* | ⬜ Open | Port 5433 appears in no document |
-| CD4 | `bunfig.toml` deleted; `bun install` struck from both docs | `IMG7` (Open) | ⬜ Open | `bun.lock` already went in `5384545` |
-| CD3 | `vercel.json` resolved | *(none)*; `PLAT1` decides Hostinger | ⬜ Open | Platform is decided; the open question is whether a live Vercel project points here |
-| — | `DEPLOYMENT-PLATFORM.md` landed on `main` | `PLAT1` (**wrongly Shipped**) | ⬜ Noted | Exists only in an unmerged worktree; not this plan's scope, but CD3 depends on it being findable |
+| CD1 | `_env_bool` raises on an unrecognised value | *(none)* | ✅ Done | Verified safe to land: every value in the repo today was canonical. PR #103 |
+| CD2 | `.env.example` completeness + the drift test | `CFG6` (evidence corrected in the register) | ✅ Done | All 44 documented; 3 false statements fixed; regression test added. A follow-up review found the test's own detector too narrow (single-quoted calls, `os.getenv`, `os.environ["…"]` all slipped past it) — broadened, with a direct unit test on the detector. PR #103 |
+| CD5 | Local test Postgres documented; `CLAUDE.md:38` corrected | *(none)* | ✅ Done | Port 5433 recipe added. A follow-up review found the recipe's own explanation was backwards — an already-exported `DATABASE_URL` overrides the 5433 default rather than avoiding it — and that RUNBOOK undercounted the CI postgres-service jobs (four, not three). Both fixed. PR #103 |
+| CD4 | `bunfig.toml` deleted; `bun install` struck from both docs | `IMG7` (now `Done` in the register) | ✅ Done | `bun.lock` already went in `5384545`. Stale "delete bun.lock" directives in DEPLOYABILITY.md and RELIABILITY-OPS-PLAN.md marked done in the same follow-up. PR #103 |
+| CD3 | `vercel.json` resolved | *(none)*; `PLAT1` decides Hostinger | ✅ Done | Asked the user first per this plan's own caveat; confirmed no live Vercel project points here, then deleted. DEPLOYABILITY.md's stale "verified absent" line fixed alongside it. PR #103 |
+| — | `DEPLOYMENT-PLATFORM.md` landed on `main` | `PLAT1` (register downgraded `Shipped` → `Part` to reflect this) | ⬜ Open | Still exists only in an unmerged worktree; still not this plan's scope, but `PLAT1` cannot honestly read `Done` until it lands — see the register entry |
+
+**A follow-up review, 2026-08-08, also caught this ledger itself** — every row above read
+`⬜ Open` after all five commits had already landed, which is the exact defect §9 warns against
+("a plan that fixes the code and leaves the status artefact wrong has moved the problem rather
+than closed it"). Corrected here in the same pass as `DEPLOYMENT-READINESS-SHEET.csv`'s `CFG6`
+and `IMG7` rows, which still read `Not started`.
