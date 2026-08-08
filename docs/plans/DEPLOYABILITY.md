@@ -262,10 +262,12 @@ Five specifics that will otherwise be found the hard way:
 4. **Pin base images by digest**, matching the SHA-pinning discipline CI already applies to actions.
    Also add `.python-version` / `runtime.txt`: nothing in the repo declares a Python version today,
    though `X | None` syntax requires ≥3.10 and CI tests 3.10 and 3.13.
-5. **Two lockfiles coexist** — `zentinel-ai/bun.lock` (169 KB) and `package-lock.json` (343 KB),
-   plus `bunfig.toml`. CI uses npm, and `run-dev.sh:2-16` hard-requires node because bun's
-   `net.Socket` shim lacks `destroySoon()`. Delete `bun.lock` or the image build is one careless
-   `bun install` away from a different dependency tree.
+5. ~~Two lockfiles coexist — `zentinel-ai/bun.lock` (169 KB) and `package-lock.json` (343 KB),
+   plus `bunfig.toml`. Delete `bun.lock` or the image build is one careless `bun install` away
+   from a different dependency tree.~~ **Done.** `bun.lock` was deleted in `5384545`, and
+   `bunfig.toml` in CD4 (`docs/plans/CONFIG-HARDENING-PLAN.md`, register `IMG7`). Only
+   `package-lock.json` remains. CI uses npm, and `run-dev.sh:2-16` hard-requires node because
+   bun's `net.Socket` shim lacks `destroySoon()`.
 
 **Do not deploy the Cloudflare target.** `package.json:9` has `build:cloudflare` and
 `src/server.ts:45-59` is a Workers-shaped fetch handler, but there is no `wrangler.toml`, and
