@@ -9,6 +9,8 @@ the monkeypatched values.
 """
 
 import importlib
+import re
+from pathlib import Path
 
 import pytest
 
@@ -176,3 +178,52 @@ def test_every_false_spelling_parses_as_false(monkeypatch, value):
 def test_an_unset_boolean_still_returns_its_default():
     assert config.HSTS_ENABLED is False
     assert config.MODELING_ENABLED is True
+
+
+# --- CD2: .env.example must document every variable server/ actually reads ----------------
+#
+# Without this, .env.example drifts the moment someone adds an env read and forgets the
+# paperwork -- which is exactly how register CFG6 ended up marked Shipped while 28 of 44
+# variables went undocumented. Same shape as test_the_audit_covers_every_model_type: a test
+# whose only job is to fail when someone adds something and skips documenting it.
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_ENV_NAME_CALL = re.compile(r'_env_(?:str|int|bool)\("([A-Z_0-9]+)"')
+_ENVIRON_GET_CALL = re.compile(r'os\.environ\.get\("([A-Z_0-9]+)"')
+_TEMPLATE_ASSIGNMENT = re.compile(r'^#?\s*([A-Z_0-9]+)=', re.MULTILINE)
+
+# DATABASE_URL is read through server/db.py's DATABASE_URL_ENV constant, not a literal
+# `_env_*("DATABASE_URL", ...)` call or an `os.environ.get("DATABASE_URL")` call -- a regex
+# over call sites can't see it, so it's seeded here rather than silently missing from the
+# expected set.
+_READ_THROUGH_A_CONSTANT = {"DATABASE_URL"}
+
+# OPENAI_API_KEY is documented in .env.example only in prose, inside EMBEDDINGS_API_KEY's
+# paragraph, as a fallback variable name -- giving it its own `NAME=` assignment line would
+# imply it needs setting independently, which is wrong. Narrow, exact-name exemption, the
+# same precedent as test_modeling_no_fabrication.py's _COUNTER_SEED.
+_PROSE_ONLY_EXEMPTION = {"OPENAI_API_KEY"}
+
+
+def _env_names_read_by_the_server() -> set[str]:
+    names = set(_READ_THROUGH_A_CONSTANT)
+    for path in (_REPO_ROOT / "server").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        names.update(_ENV_NAME_CALL.findall(text))
+        names.update(_ENVIRON_GET_CALL.findall(text))
+    return names
+
+
+def _env_names_documented_in_the_template() -> set[str]:
+    text = (_REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    return set(_TEMPLATE_ASSIGNMENT.findall(text))
+
+
+def test_every_env_var_the_server_reads_is_documented_in_env_example():
+    read = _env_names_read_by_the_server() - _PROSE_ONLY_EXEMPTION
+    documented = _env_names_documented_in_the_template()
+    missing = read - documented
+    assert not missing, (
+        f".env.example is missing: {sorted(missing)} -- add a `NAME=` line (or a commented-out "
+        "one with a one-line explanation) or this test will not catch the next one either"
+    )
