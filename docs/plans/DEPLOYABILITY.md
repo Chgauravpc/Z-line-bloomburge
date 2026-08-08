@@ -213,7 +213,17 @@ broken twice by guessing.
 
 ### B6 · No container image, and nothing to build one from (2 d)
 
-Verified absent from the entire tree: `Dockerfile`, `.dockerignore`, `docker-compose*`, `Procfile`,
+> **Superseded by the O4 deployment work (`Dockerfile`, `docker-compose.yml`, `deploy.yml`) and
+> by CD3 (`docs/plans/CONFIG-HARDENING-PLAN.md`).** The list below was true against `00958c1`
+> and is not true of the tree anymore: `Dockerfile`, `.dockerignore` and `docker-compose.yml`
+> all exist now. `vercel.json` briefly was **not** absent either — `21a4f3b` added it after this
+> was written, describing a serverless split this single-process application cannot run and
+> contradicting the owner-confirmed Hostinger VPS decision (register `PLAT1`); CD3 deleted it
+> once confirmed no live Vercel project pointed at this repo. Kept here as history rather than
+> rewritten, since the two-stage build design a few paragraphs down is still the reasoning
+> `Dockerfile` actually followed.
+
+Verified absent at `00958c1`: `Dockerfile`, `.dockerignore`, `docker-compose*`, `Procfile`,
 `fly.toml`, `render.yaml`, `railway.json`, `vercel.json`, `netlify.toml`, `app.yaml`,
 `wrangler.toml`, any Helm chart, any `k8s/`, any `*.tf`, any ansible playbook, any systemd unit, any
 `Makefile`, `.nvmrc`, `.python-version`, `pyproject.toml`, and any entrypoint script. The deploy
