@@ -37,7 +37,7 @@ covered just below. `.env` and `.env.*` are gitignored.
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
-| `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
+| `EIA_API_KEY` | EIA overlay | Free, instant signup. **Without it** `ZLCG_EIA_ENABLED` still defaults true and every EIA call 403s, logged once at startup into a log nobody is watching — looks exactly like the upstream being down. |
 
 Nothing loads `.env` for you — no module in `server/` calls `load_dotenv`. Source it in the
 shell you start uvicorn from, or the copilot answers `COPILOT OFFLINE` while the key sits in
@@ -66,6 +66,7 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_RL_LOGIN_PER_IP` / `ZLCG_RL_LOGIN_FAILS_PER_USERNAME` / `ZLCG_RL_LOGIN_LOCKOUT_SEC` / `ZLCG_RL_REGISTER_PER_IP` | `.env.example` | Rate limits; the defaults are sane for a small deployment. |
 | `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
+| `ZLCG_SEC_USER_AGENT` | `ZLCG Terminal zlinecapital@gmail.com` | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. Read at import, not call time, unlike the four keys above; a bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
 | `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
 
 **Bootstrapping the first admin.** The very first registration on an empty `zlcg.db` becomes
@@ -135,24 +136,27 @@ the process instead, which is the failure this incident actually needs.
 `pytest -q` needs a **local test Postgres** since the D1 cutover moved `zlcg.db` off SQLite —
 roughly 25 test files reset a shared schema through the `zlcg_db` fixture
 (`tests/conftest.py`) instead of spinning up a per-test SQLite file. CI's `pytest`,
-`redis-backend-tests` and `docker-build` jobs each run a `postgres:16-alpine` service
-container and set `DATABASE_URL` to port `5432`; nothing stands one up for you locally, and
-`conftest.py`'s fallback expects one on port **5433** specifically, so it does not collide
-with a real `DATABASE_URL` you may already have exported for the application itself:
+`redis-backend-tests`, `docker-build` and `coverage` jobs each run their own
+`postgres:16-alpine` service container and set `DATABASE_URL` to port `5432`; nothing stands
+one up for you locally.
 
 ```bash
 docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=zlcg_test postgres:16-alpine
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/zlcg_test
 .venv/Scripts/python.exe -m pytest -q
 ```
 
-That one-liner is the same image and pattern as the application's own local-Postgres recipe
-in `docker-compose.yml`'s comment, just on a different port and schema name so the two never
-collide if you run both at once. `TEST_DATABASE_URL` overrides the default
-(`postgresql://postgres:postgres@localhost:5433/zlcg_test`) if your local instance uses a
-different port, user or name; `DATABASE_URL` is read as a second fallback only because that
-is what CI's service containers set, never because you should point it at a real deployment's
-connection string — `reset_zlcg_schema` refuses to run against anything whose name does not
-contain `test`, specifically to stop that mistake from dropping real data.
+**The `export` line is not optional, and skipping it fails in a way that looks like a Postgres
+problem rather than a missing-env-var one.** `conftest.py`'s fallback order is
+`TEST_DATABASE_URL` first, then `DATABASE_URL`, then the bare `localhost:5433/zlcg_test`
+default — and if you already `source`d `.env` per the Environment section above (which exports
+`DATABASE_URL` pointed at Supabase), that takes priority over the 5433 default, not the other
+way around. Every one of the ~25 DB-backed test files then errors, because
+`reset_zlcg_schema` refuses to touch a database whose name doesn't contain `test` — and
+Supabase's database is named `postgres`. Setting `TEST_DATABASE_URL` explicitly, every time,
+is what actually avoids that collision; port 5433 (vs. 5432) only keeps this container from
+colliding with the *application's own* local-Postgres recipe in `docker-compose.yml`'s
+comment, if you happen to run both at once.
 
 ---
 

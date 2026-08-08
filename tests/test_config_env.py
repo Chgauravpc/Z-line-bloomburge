@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from server import config
+from server import config, db
 
 
 @pytest.fixture(autouse=True)
@@ -175,7 +175,13 @@ def test_every_false_spelling_parses_as_false(monkeypatch, value):
     assert config.STREAM_ENABLED is False
 
 
-def test_an_unset_boolean_still_returns_its_default():
+def test_an_unset_boolean_still_returns_its_default(monkeypatch):
+    # Without the delenv, this reads whatever is ambient in the *runner's* shell -- a developer
+    # with ZLCG_MODELING_ENABLED=false already exported would fail this test for a reason that
+    # has nothing to do with the code under test.
+    monkeypatch.delenv("ZLCG_HSTS_ENABLED", raising=False)
+    monkeypatch.delenv("ZLCG_MODELING_ENABLED", raising=False)
+    importlib.reload(config)
     assert config.HSTS_ENABLED is False
     assert config.MODELING_ENABLED is True
 
@@ -188,15 +194,24 @@ def test_an_unset_boolean_still_returns_its_default():
 # whose only job is to fail when someone adds something and skips documenting it.
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-_ENV_NAME_CALL = re.compile(r'_env_(?:str|int|bool)\("([A-Z_0-9]+)"')
-_ENVIRON_GET_CALL = re.compile(r'os\.environ\.get\("([A-Z_0-9]+)"')
+
+# Both quote styles: ruff.toml selects only E4/E7/E9/F, no quote-style rule, and config.py
+# already mixes '...' and "..." (the UNIVERSE tuples are single-quoted), so a single-quoted
+# call site is not hypothetical. os.getenv(...) and os.environ["NAME"] are covered alongside
+# os.environ.get(...) -- unified into one accessor alternation so there is exactly one capture
+# group to worry about, rather than three patterns whose results have to be merged correctly.
+_ENV_NAME_CALL = re.compile(r'_env_(?:str|int|bool)\(\s*[\'"]([A-Z_0-9]+)[\'"]')
+_ENVIRON_READ = re.compile(
+    r'os\.(?:environ\.get\(|getenv\(|environ\[)\s*[\'"]([A-Z_0-9]+)[\'"]'
+)
 _TEMPLATE_ASSIGNMENT = re.compile(r'^#?\s*([A-Z_0-9]+)=', re.MULTILINE)
 
 # DATABASE_URL is read through server/db.py's DATABASE_URL_ENV constant, not a literal
 # `_env_*("DATABASE_URL", ...)` call or an `os.environ.get("DATABASE_URL")` call -- a regex
 # over call sites can't see it, so it's seeded here rather than silently missing from the
-# expected set.
-_READ_THROUGH_A_CONSTANT = {"DATABASE_URL"}
+# expected set. Reads the constant's actual value rather than a hardcoded literal, so a rename
+# of DATABASE_URL_ENV can't silently desync this exemption from what the code really reads.
+_READ_THROUGH_A_CONSTANT = {db.DATABASE_URL_ENV}
 
 # OPENAI_API_KEY is documented in .env.example only in prose, inside EMBEDDINGS_API_KEY's
 # paragraph, as a fallback variable name -- giving it its own `NAME=` assignment line would
@@ -205,13 +220,32 @@ _READ_THROUGH_A_CONSTANT = {"DATABASE_URL"}
 _PROSE_ONLY_EXEMPTION = {"OPENAI_API_KEY"}
 
 
+def _env_names_in_text(text: str) -> set[str]:
+    return set(_ENV_NAME_CALL.findall(text)) | set(_ENVIRON_READ.findall(text))
+
+
 def _env_names_read_by_the_server() -> set[str]:
     names = set(_READ_THROUGH_A_CONSTANT)
     for path in (_REPO_ROOT / "server").rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        names.update(_ENV_NAME_CALL.findall(text))
-        names.update(_ENVIRON_GET_CALL.findall(text))
+        names.update(_env_names_in_text(path.read_text(encoding="utf-8")))
     return names
+
+
+def test_the_detector_catches_single_quotes_and_getenv_and_subscript_access():
+    # This is the detector's own test, not a corpus scan -- it exists because the detector was
+    # once narrow enough (double-quoted os.environ.get/_env_* only) to let a differently-quoted
+    # or differently-spelled env read through undocumented with the suite green, which is
+    # exactly the CFG6 regression this whole file exists to prevent.
+    sample = '''
+FOO = _env_str('ZLCG_SINGLE_QUOTED', "x")
+BAR = os.getenv("ZLCG_VIA_GETENV")
+BAZ = os.environ['ZLCG_VIA_SUBSCRIPT']
+QUX = os.environ.get('ZLCG_GET_SINGLE_QUOTED', '')
+'''
+    found = _env_names_in_text(sample)
+    assert found == {
+        "ZLCG_SINGLE_QUOTED", "ZLCG_VIA_GETENV", "ZLCG_VIA_SUBSCRIPT", "ZLCG_GET_SINGLE_QUOTED",
+    }
 
 
 def _env_names_documented_in_the_template() -> set[str]:
