@@ -47,7 +47,7 @@ Python. `static/vendor/olm.js` and `olm.wasm` are committed, so there is nothing
 2. Install frontend dependencies:
 
    ```bash
-   cd zentinel-ai && npm install                  # or `bun install`
+   cd zentinel-ai && npm install
    ```
 
 Then pick one of two ways to run it. Both put the API and the UI on **one origin**, which

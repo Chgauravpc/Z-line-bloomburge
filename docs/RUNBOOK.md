@@ -15,7 +15,9 @@ committed static asset and there is nothing to vendor.
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements-dev.txt   # includes runtime deps
-cd zentinel-ai && npm install                       # or `bun install`; frontend only
+cd zentinel-ai && npm install                       # frontend only; bun is unsupported --
+                                                      # its net.Socket shim lacks destroySoon(),
+                                                      # which crashes the dev proxy (run-dev.sh)
 ```
 
 **On Windows, always use `.venv/Scripts/python.exe` explicitly.** A system `python` on
