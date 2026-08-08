@@ -132,3 +132,47 @@ def test_a_bad_integer_quota_raises_rather_than_silently_reverting(monkeypatch):
         # this file's own autouse reload -- the bad value must not be present when the
         # _restore_config fixture reloads config, or that reload raises too.
         monkeypatch.delenv("ZLCG_LLM_DAILY_REQUEST_BUDGET", raising=False)
+
+
+# --- CD1: _env_bool must raise on an unrecognised value, not silently read it as False ----
+
+
+def test_an_unrecognised_feature_flag_value_raises_rather_than_silently_disabling(monkeypatch):
+    # Before the fix, "y" fell through to False -- an operator writing ZLCG_FERC_ENABLED=y to
+    # be explicit about turning FERC ON would have silently turned it off.
+    monkeypatch.setenv("ZLCG_FERC_ENABLED", "y")
+    try:
+        with pytest.raises(RuntimeError):
+            importlib.reload(config)
+    finally:
+        monkeypatch.delenv("ZLCG_FERC_ENABLED", raising=False)
+
+
+def test_an_unrecognised_security_flag_value_raises_rather_than_silently_defaulting(monkeypatch):
+    # Before the fix, "enabled" fell through to False -- silently shipping a session cookie
+    # without Secure behind TLS, indistinguishable from a working deployment.
+    monkeypatch.setenv("ZLCG_SESSION_COOKIE_SECURE", "enabled")
+    try:
+        with pytest.raises(RuntimeError):
+            importlib.reload(config)
+    finally:
+        monkeypatch.delenv("ZLCG_SESSION_COOKIE_SECURE", raising=False)
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "TRUE", " yes ", "On"])
+def test_every_true_spelling_parses_as_true(monkeypatch, value):
+    monkeypatch.setenv("ZLCG_DOCS_ENABLED", value)
+    importlib.reload(config)
+    assert config.DOCS_ENABLED is True
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "off", "FALSE", " no ", "Off"])
+def test_every_false_spelling_parses_as_false(monkeypatch, value):
+    monkeypatch.setenv("ZLCG_STREAM_ENABLED", value)
+    importlib.reload(config)
+    assert config.STREAM_ENABLED is False
+
+
+def test_an_unset_boolean_still_returns_its_default():
+    assert config.HSTS_ENABLED is False
+    assert config.MODELING_ENABLED is True
