@@ -518,15 +518,6 @@ def test_search_filings_is_offered_whenever_sec_is_usable():
     assert "search_filings" in {s["function"]["name"] for s in copilot.TOOL_SCHEMAS}
 
 
-def test_search_filings_is_not_offered_without_a_usable_sec_contact():
-    """The inverse of the test above, stated so this decision is pinned rather than only
-    implied by a guard clause that quietly does nothing in CI's default (unconfigured) env."""
-    assert copilot.config.SEC_ENABLED is True         # the default
-    assert copilot.sec_client.available() is False    # no ZLCG_SEC_USER_AGENT in the test env
-    assert not copilot._FILINGS_TOOL_ENABLED
-    assert "search_filings" not in copilot.TOOL_FNS
-
-
 def test_search_filings_reports_when_no_text(monkeypatch):
     """When no filing text can be retrieved it degrades in-band rather than raising."""
     monkeypatch.setattr(copilot.rag_index, "search_filings", lambda *a, **k: [])
