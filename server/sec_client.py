@@ -26,6 +26,13 @@ _session.headers.update({
 _CIK: dict[str, str] = {}
 
 
+def available() -> bool:
+    """No API key is required, only a real contact string -- SEC 403s a request without one.
+    Mirrors ferc_client.available()/eia_client.available() so a subsystem with no usable
+    configuration degrades the same way theirs do, rather than sending a made-up address."""
+    return bool(config.SEC_ENABLED and config.SEC_USER_AGENT)
+
+
 class SECRateLimitError(Exception):
     pass
 

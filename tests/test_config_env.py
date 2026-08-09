@@ -40,7 +40,7 @@ def test_defaults_match_todays_hardcoded_values():
 def test_o4_deployment_defaults_match_todays_hardcoded_values():
     assert config.ZLCG_ENV == "development"
     assert config.ZLCG_DATA_DIR == ""
-    assert config.SEC_USER_AGENT == "ZLCG Terminal zlinecapital@gmail.com"
+    assert config.SEC_USER_AGENT == ""
     assert config.SPA_CLIENT_DIR == "zentinel-ai/dist/client"
     assert config.LOG_LEVEL == "INFO"
     assert config.STATE_BACKEND == "memory"

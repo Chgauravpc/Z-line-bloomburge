@@ -153,6 +153,7 @@ def _fake_filing(monkeypatch, text, accession="0001-24-000001", form="10-K",
     """Point sec_client at one canned filing whose primary document is `text`."""
     from server import sec_client
     monkeypatch.setattr(config, "SEC_ENABLED", True)
+    monkeypatch.setattr(sec_client, "available", lambda: True)
     monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [
         {"accession": accession, "form": form, "filed": filed, "cik": "320193", "doc": "x.htm"}])
     monkeypatch.setattr(sec_client, "rag_filing_text", lambda doc: text)
@@ -169,6 +170,7 @@ def test_search_filings_caches_raw_then_ranks(db_path, fake_embeddings, monkeypa
 def test_search_filings_is_scoped_by_ticker(db_path, fake_embeddings, monkeypatch):
     from server import sec_client
     monkeypatch.setattr(config, "SEC_ENABLED", True)
+    monkeypatch.setattr(sec_client, "available", lambda: True)
     monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [
         {"accession": f"{t}-1", "form": "10-K", "filed": "2025-01-01", "cik": "1",
          "doc": "x.htm"}])
@@ -221,5 +223,6 @@ def test_search_filings_degrades_to_keyword_without_embeddings(db_path, monkeypa
 def test_search_filings_empty_when_no_filing_text(db_path, fake_embeddings, monkeypatch):
     from server import sec_client
     monkeypatch.setattr(config, "SEC_ENABLED", True)
+    monkeypatch.setattr(sec_client, "available", lambda: True)
     monkeypatch.setattr(sec_client, "rag_filing_docs", lambda t, forms: [])
     assert rag_index.search_filings("NVDA", "alpha", db_path=db_path) == []

@@ -119,7 +119,7 @@ _UNEMBEDDED = ""
 
 
 def _cache_raw_filings(ticker: str, db_path=None) -> int:
-    if not config.SEC_ENABLED:
+    if not sec_client.available():
         return 0
     t = ticker.upper()
 
