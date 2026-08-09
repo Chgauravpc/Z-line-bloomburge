@@ -38,6 +38,8 @@ class SECRateLimitError(Exception):
 
 
 def _get(url: str, *, json: bool = True):
+    if not available():
+        return None
     try:
         resp = _session.get(url, timeout=(10, 30))
     except Exception as exc:
