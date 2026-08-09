@@ -35,7 +35,9 @@ engine, 923 lines and the single most important document here), [DATA-CONTRACTS.
 ## 2. Commands
 
 ```bash
-# Tests — 1085 passing on this branch, fully offline, no secrets needed. Run before every commit.
+# Tests — needs a LOCAL TEST POSTGRES since the D1 cutover (not fully offline; see
+# RUNBOOK.md section 1's "Running the test suite locally" for the one-line docker run and
+# why port 5433 rather than 5432). No API keys needed. Run before every commit.
 .venv/Scripts/python.exe -m pytest -q          # Windows
 .venv/bin/python -m pytest -q                  # POSIX
 

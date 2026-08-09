@@ -9,10 +9,12 @@ the monkeypatched values.
 """
 
 import importlib
+import re
+from pathlib import Path
 
 import pytest
 
-from server import config
+from server import config, db
 
 
 @pytest.fixture(autouse=True)
@@ -132,3 +134,130 @@ def test_a_bad_integer_quota_raises_rather_than_silently_reverting(monkeypatch):
         # this file's own autouse reload -- the bad value must not be present when the
         # _restore_config fixture reloads config, or that reload raises too.
         monkeypatch.delenv("ZLCG_LLM_DAILY_REQUEST_BUDGET", raising=False)
+
+
+# --- CD1: _env_bool must raise on an unrecognised value, not silently read it as False ----
+
+
+def test_an_unrecognised_feature_flag_value_raises_rather_than_silently_disabling(monkeypatch):
+    # Before the fix, "y" fell through to False -- an operator writing ZLCG_FERC_ENABLED=y to
+    # be explicit about turning FERC ON would have silently turned it off.
+    monkeypatch.setenv("ZLCG_FERC_ENABLED", "y")
+    try:
+        with pytest.raises(RuntimeError):
+            importlib.reload(config)
+    finally:
+        monkeypatch.delenv("ZLCG_FERC_ENABLED", raising=False)
+
+
+def test_an_unrecognised_security_flag_value_raises_rather_than_silently_defaulting(monkeypatch):
+    # Before the fix, "enabled" fell through to False -- silently shipping a session cookie
+    # without Secure behind TLS, indistinguishable from a working deployment.
+    monkeypatch.setenv("ZLCG_SESSION_COOKIE_SECURE", "enabled")
+    try:
+        with pytest.raises(RuntimeError):
+            importlib.reload(config)
+    finally:
+        monkeypatch.delenv("ZLCG_SESSION_COOKIE_SECURE", raising=False)
+
+
+@pytest.mark.parametrize("value", ["1", "true", "yes", "on", "TRUE", " yes ", "On"])
+def test_every_true_spelling_parses_as_true(monkeypatch, value):
+    monkeypatch.setenv("ZLCG_DOCS_ENABLED", value)
+    importlib.reload(config)
+    assert config.DOCS_ENABLED is True
+
+
+@pytest.mark.parametrize("value", ["0", "false", "no", "off", "FALSE", " no ", "Off"])
+def test_every_false_spelling_parses_as_false(monkeypatch, value):
+    monkeypatch.setenv("ZLCG_STREAM_ENABLED", value)
+    importlib.reload(config)
+    assert config.STREAM_ENABLED is False
+
+
+def test_an_unset_boolean_still_returns_its_default(monkeypatch):
+    # Without the delenv, this reads whatever is ambient in the *runner's* shell -- a developer
+    # with ZLCG_MODELING_ENABLED=false already exported would fail this test for a reason that
+    # has nothing to do with the code under test.
+    monkeypatch.delenv("ZLCG_HSTS_ENABLED", raising=False)
+    monkeypatch.delenv("ZLCG_MODELING_ENABLED", raising=False)
+    importlib.reload(config)
+    assert config.HSTS_ENABLED is False
+    assert config.MODELING_ENABLED is True
+
+
+# --- CD2: .env.example must document every variable server/ actually reads ----------------
+#
+# Without this, .env.example drifts the moment someone adds an env read and forgets the
+# paperwork -- which is exactly how register CFG6 ended up marked Shipped while 28 of 44
+# variables went undocumented. Same shape as test_the_audit_covers_every_model_type: a test
+# whose only job is to fail when someone adds something and skips documenting it.
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Both quote styles: ruff.toml selects only E4/E7/E9/F, no quote-style rule, and config.py
+# already mixes '...' and "..." (the UNIVERSE tuples are single-quoted), so a single-quoted
+# call site is not hypothetical. os.getenv(...) and os.environ["NAME"] are covered alongside
+# os.environ.get(...) -- unified into one accessor alternation so there is exactly one capture
+# group to worry about, rather than three patterns whose results have to be merged correctly.
+_ENV_NAME_CALL = re.compile(r'_env_(?:str|int|bool)\(\s*[\'"]([A-Z_0-9]+)[\'"]')
+_ENVIRON_READ = re.compile(
+    r'os\.(?:environ\.get\(|getenv\(|environ\[)\s*[\'"]([A-Z_0-9]+)[\'"]'
+)
+_TEMPLATE_ASSIGNMENT = re.compile(r'^#?\s*([A-Z_0-9]+)=', re.MULTILINE)
+
+# DATABASE_URL is read through server/db.py's DATABASE_URL_ENV constant, not a literal
+# `_env_*("DATABASE_URL", ...)` call or an `os.environ.get("DATABASE_URL")` call -- a regex
+# over call sites can't see it, so it's seeded here rather than silently missing from the
+# expected set. Reads the constant's actual value rather than a hardcoded literal, so a rename
+# of DATABASE_URL_ENV can't silently desync this exemption from what the code really reads.
+_READ_THROUGH_A_CONSTANT = {db.DATABASE_URL_ENV}
+
+# OPENAI_API_KEY is documented in .env.example only in prose, inside EMBEDDINGS_API_KEY's
+# paragraph, as a fallback variable name -- giving it its own `NAME=` assignment line would
+# imply it needs setting independently, which is wrong. Narrow, exact-name exemption, the
+# same precedent as test_modeling_no_fabrication.py's _COUNTER_SEED.
+_PROSE_ONLY_EXEMPTION = {"OPENAI_API_KEY"}
+
+
+def _env_names_in_text(text: str) -> set[str]:
+    return set(_ENV_NAME_CALL.findall(text)) | set(_ENVIRON_READ.findall(text))
+
+
+def _env_names_read_by_the_server() -> set[str]:
+    names = set(_READ_THROUGH_A_CONSTANT)
+    for path in (_REPO_ROOT / "server").rglob("*.py"):
+        names.update(_env_names_in_text(path.read_text(encoding="utf-8")))
+    return names
+
+
+def test_the_detector_catches_single_quotes_and_getenv_and_subscript_access():
+    # This is the detector's own test, not a corpus scan -- it exists because the detector was
+    # once narrow enough (double-quoted os.environ.get/_env_* only) to let a differently-quoted
+    # or differently-spelled env read through undocumented with the suite green, which is
+    # exactly the CFG6 regression this whole file exists to prevent.
+    sample = '''
+FOO = _env_str('ZLCG_SINGLE_QUOTED', "x")
+BAR = os.getenv("ZLCG_VIA_GETENV")
+BAZ = os.environ['ZLCG_VIA_SUBSCRIPT']
+QUX = os.environ.get('ZLCG_GET_SINGLE_QUOTED', '')
+'''
+    found = _env_names_in_text(sample)
+    assert found == {
+        "ZLCG_SINGLE_QUOTED", "ZLCG_VIA_GETENV", "ZLCG_VIA_SUBSCRIPT", "ZLCG_GET_SINGLE_QUOTED",
+    }
+
+
+def _env_names_documented_in_the_template() -> set[str]:
+    text = (_REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    return set(_TEMPLATE_ASSIGNMENT.findall(text))
+
+
+def test_every_env_var_the_server_reads_is_documented_in_env_example():
+    read = _env_names_read_by_the_server() - _PROSE_ONLY_EXEMPTION
+    documented = _env_names_documented_in_the_template()
+    missing = read - documented
+    assert not missing, (
+        f".env.example is missing: {sorted(missing)} -- add a `NAME=` line (or a commented-out "
+        "one with a one-line explanation) or this test will not catch the next one either"
+    )

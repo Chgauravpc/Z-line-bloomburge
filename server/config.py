@@ -10,6 +10,7 @@ from pathlib import Path
 # is a real difference and RUNBOOK section 1 must say so: nothing loads .env for you, so an
 # env var set after uvicorn started has no effect until a restart.
 _TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 
 def _env_str(name: str, default: str) -> str:
@@ -31,7 +32,17 @@ def _env_int(name: str, default: int) -> int:
 
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name, "").strip().lower()
-    return raw in _TRUE if raw else default
+    if not raw:
+        return default
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    # Loud, not silent -- the same reasoning _env_int gives above, and the same reason. Before
+    # this, ANY unrecognised value fell through to False: `ZLCG_FERC_ENABLED=y` silently
+    # disabled FERC, and `ZLCG_SESSION_COOKIE_SECURE=enabled` silently shipped a session
+    # cookie without Secure over TLS. Both look identical to a working deployment.
+    raise RuntimeError(f"{name}={raw!r} is not a boolean -- use one of {sorted(_TRUE | _FALSE)}")
 
 
 # (rank, symbol, name, GICS sector)

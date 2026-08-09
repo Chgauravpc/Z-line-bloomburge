@@ -344,10 +344,11 @@ finish `B1` rather than assume it's done because part of it is.
    the image; `docs/` must ship too or the copilot's retrieval corpus is empty; `.dockerignore`
    must exclude `.venv`, `node_modules`, `*.db`, `.env`, `dist` and `.git` — a stray `.env` or a
    copied `zlcg.db` (53 KB, easy to miss in a layer diff) baked into an image is a credential leak
-   into every registry that image reaches; two frontend lockfiles coexist
+   into every registry that image reaches; ~~two frontend lockfiles coexist
    (`zentinel-ai/bun.lock` and `package-lock.json`) while CI and `run-dev.sh` both require npm —
    delete `bun.lock` or the image build is one careless `bun install` away from a different
-   dependency tree; and `CMD` binds `--host 0.0.0.0 --port $PORT --workers 1 --proxy-headers` with
+   dependency tree~~ (done: `bun.lock` gone in `5384545`, `bunfig.toml` gone in CD4 — only
+   `package-lock.json` remains); and `CMD` binds `--host 0.0.0.0 --port $PORT --workers 1 --proxy-headers` with
    the `--forwarded-allow-ips` value item 3 decided — `--workers 1` is not a placeholder (O1).
 6. **`PLAT1`–`PLAT4` — platform decisions, mostly non-engineering — 1.5 d combined.** Choose a
    platform with the ability to pin to **exactly one replica** as a hard requirement (most

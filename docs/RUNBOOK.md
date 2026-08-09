@@ -15,7 +15,9 @@ committed static asset and there is nothing to vendor.
 ```bash
 python -m venv .venv
 .venv/Scripts/pip install -r requirements-dev.txt   # includes runtime deps
-cd zentinel-ai && npm install                       # or `bun install`; frontend only
+cd zentinel-ai && npm install                       # frontend only; bun is unsupported --
+                                                      # its net.Socket shim lacks destroySoon(),
+                                                      # which crashes the dev proxy (run-dev.sh)
 ```
 
 **On Windows, always use `.venv/Scripts/python.exe` explicitly.** A system `python` on
@@ -35,7 +37,7 @@ covered just below. `.env` and `.env.*` are gitignored.
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
-| `SEC_USER_AGENT` | SEC overlay | Mandatory descriptive UA. Currently `zlinecapital@gmail.com`. |
+| `EIA_API_KEY` | EIA overlay | Free, instant signup. **Without it** `ZLCG_EIA_ENABLED` still defaults true and every EIA call 403s, logged once at startup into a log nobody is watching — looks exactly like the upstream being down. |
 
 Nothing loads `.env` for you — no module in `server/` calls `load_dotenv`. Source it in the
 shell you start uvicorn from, or the copilot answers `COPILOT OFFLINE` while the key sits in
@@ -64,6 +66,7 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_RL_LOGIN_PER_IP` / `ZLCG_RL_LOGIN_FAILS_PER_USERNAME` / `ZLCG_RL_LOGIN_LOCKOUT_SEC` / `ZLCG_RL_REGISTER_PER_IP` | `.env.example` | Rate limits; the defaults are sane for a small deployment. |
 | `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
+| `ZLCG_SEC_USER_AGENT` | `ZLCG Terminal zlinecapital@gmail.com` | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. Read at import, not call time, unlike the four keys above; a bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
 | `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
 
 **Bootstrapping the first admin.** The very first registration on an empty `zlcg.db` becomes
@@ -118,10 +121,42 @@ the catch-all was registered before a router in `main.py`.
 
 ### Feature gates in `config.py`
 
-`FERC_ENABLED` and `SEC_ENABLED` are **Python constants, not read from the environment.**
-This has already caused a live incident: FERC returned empty through the server while
-working under `TestClient`, because `FERC_ENABLED` was still `False`. If a whole subsystem
-is silently absent, check these first.
+`FERC_ENABLED`, `SEC_ENABLED` and seven others (`ZLCG_STREAM_ENABLED`, `ZLCG_EIA_ENABLED`,
+`ZLCG_PUC_ENABLED`, `ZLCG_LLM_ENABLED`, `ZLCG_EMBEDDINGS_ENABLED`, `ZLCG_ANALYSIS_ENABLED`,
+`ZLCG_MODELING_ENABLED`) are environment-readable and default `true` — corrected here because
+an earlier version of this page said the opposite. If a whole subsystem is silently absent,
+check the corresponding `ZLCG_*_ENABLED` value first, and see `.env.example`'s "Feature
+gates" section for the full list. `_env_bool` (`server/config.py`) raises at startup on any
+value outside `1/true/yes/on/0/false/no/off` rather than reading it as `false` — an
+unrecognised spelling like `ZLCG_FERC_ENABLED=y` used to disable FERC silently; now it stops
+the process instead, which is the failure this incident actually needs.
+
+### Running the test suite locally
+
+`pytest -q` needs a **local test Postgres** since the D1 cutover moved `zlcg.db` off SQLite —
+roughly 25 test files reset a shared schema through the `zlcg_db` fixture
+(`tests/conftest.py`) instead of spinning up a per-test SQLite file. CI's `pytest`,
+`redis-backend-tests`, `docker-build` and `coverage` jobs each run their own
+`postgres:16-alpine` service container and set `DATABASE_URL` to port `5432`; nothing stands
+one up for you locally.
+
+```bash
+docker run -d -p 5433:5432 -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=zlcg_test postgres:16-alpine
+export TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/zlcg_test
+.venv/Scripts/python.exe -m pytest -q
+```
+
+**The `export` line is not optional, and skipping it fails in a way that looks like a Postgres
+problem rather than a missing-env-var one.** `conftest.py`'s fallback order is
+`TEST_DATABASE_URL` first, then `DATABASE_URL`, then the bare `localhost:5433/zlcg_test`
+default — and if you already `source`d `.env` per the Environment section above (which exports
+`DATABASE_URL` pointed at Supabase), that takes priority over the 5433 default, not the other
+way around. Every one of the ~25 DB-backed test files then errors, because
+`reset_zlcg_schema` refuses to touch a database whose name doesn't contain `test` — and
+Supabase's database is named `postgres`. Setting `TEST_DATABASE_URL` explicitly, every time,
+is what actually avoids that collision; port 5433 (vs. 5432) only keeps this container from
+colliding with the *application's own* local-Postgres recipe in `docker-compose.yml`'s
+comment, if you happen to run both at once.
 
 ---
 
