@@ -240,7 +240,7 @@ Every authenticated page renders inside `AppShell`. The measurements are exact.
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
 │ TopNav — sticky, z-40, bg-background/90 + backdrop-blur                   │
-│  ├ 56px row: [logo 40px] [CommandBar, centred, max-w-2xl] [controls]      │
+│  ├ 56px row: [logo 40px] [CommandBar, centred, max-w-2xl] [controls §7.4] │
 │  ├ TerminalTabs — horizontal strip, hairline-b, bg-surface/60             │
 │  ├ TickerTape   — scrolling live quotes                                   │
 │  └ NewsTicker   — scrolling headlines                                     │
@@ -399,7 +399,8 @@ Tabs 3–13 **reorder** per profile. 1 and 2 are pinned (home, and current conte
 solid `bg-primary` with `text-primary-foreground`; inactive is muted text on hover-`surface`.
 Style: `mono`, 11px, `font-semibold`, `tracking-wide`, separated by `hairline-r`.
 
-Not in the strip but reachable: `/profile`, `/instrument/$symbol`.
+**Not in the strip but reachable:** `/profile` — settings rather than a market surface, entered
+from the toolbar badge (§7.4) and documented in full at §8.6 — and `/instrument/$symbol`.
 
 ### 7.2 Function keys
 
@@ -431,6 +432,48 @@ and shows the detected mode as a chip on the right:
 Focused state: `border-primary/60` + `ring-2 ring-primary/15`. The dropdown is a `popover`-filled
 panel at `top-11` with a `hairline-t` footer reading *"Auto-detects symbol vs. command vs.
 natural language."* Placeholder text rotates every 3.8s through five examples.
+
+### 7.4 The toolbar cluster
+
+Right-aligned in the 56px header row, `gap-1`. Six controls, and one of them is the only
+permanent door to a whole page — so this cluster carries more weight than it looks.
+
+The shared shape for icon buttons: **`h-8 w-8`, `rounded-md`, `text-muted-foreground`, hover
+`bg-surface` + `text-foreground`, a `lucide` icon at `h-4 w-4`.** Every one has both an
+`aria-label` and a `title`.
+
+| Control | Icon | Behaviour | Visibility |
+| --- | --- | --- | --- |
+| `StatusPill` | `Terminal` | Backend health + market clock — see below | `md:` and up |
+| `ShortcutsButton` | `Keyboard` | Opens the shortcut dialog (same as `?`) | `sm:` and up |
+| `AiConsoleToggle` | `Sparkles` | Toggles the AI console. **Active state is `bg-primary/15 text-primary`** — the only toolbar button with an on-state | always |
+| `MobileSidebarToggle` | `PanelRight` | Opens the sidebar Sheet | **`xl:hidden`** — only when the sidebar is gone |
+| `ThemeToggle` | `Sun`/`Moon` | Light ⇄ dark. This is the **only** theme control in the product | always |
+| `ProfileBadge` | avatar + name | Links to `/profile` | always |
+| *(logout)* | `LogOut` | Ends the session immediately, no confirm | always |
+
+**`StatusPill`** is the most distinctive element here and worth designing around rather than
+replacing. It is a bordered pill showing, in order: a 6px status dot (`bg-up` + `animate-pulse`
+when online, `bg-down` when not), a blue `Terminal` glyph, the word `LIVE` or `OFFLINE`, and a
+monospace `NYSE · HH:MM:SS ET` clock ticking every second in America/New_York regardless of the
+user's own timezone. Offline flips the whole pill to `border-down/40 bg-down/10 text-down`.
+
+It is a live honesty signal, not decoration — the same principle as §2.1. If the backend is
+unreachable the user is told, rather than left reading a stale grid.
+
+**`ProfileBadge`** is a 24px circular `bg-primary/10` avatar showing the first two characters of
+the username uppercased, plus the username at `text-xs` (hidden below `sm:`). It links to
+`/profile` with an `activeProps` highlight.
+
+Two details a redesign must preserve:
+
+- **It is the only permanent link to `/profile` anywhere in the UI.** The other link lives in the
+  first-run panel, which renders on `/` alone and whose dismissal is sticky per browser — and the
+  affordance that brings that panel back lives *on the profile page*. Before this badge was
+  wired, one click on Dismiss locked a user out of their own profile until they guessed the URL.
+  **Do not remove this link, and do not make it the second entry point to something.**
+- **Signed out, the badge is inert rather than a link** (it renders `guest`), because
+  `/api/profile` answers 401 without a session and a link would promise a page it cannot open.
 
 ---
 
@@ -522,21 +565,65 @@ The `/model` page, full width, no sidebar chrome of its own:
 5. Conversation continues until the model has every required input — **a missing input produces a
    question, not a guess** — then returns a downloadable workbook.
 
-### 8.6 Personalising
+### 8.6 Personalising — the `/profile` page
 
-`/profile`, reachable from the toolbar badge or the welcome panel. Header: *"What you work on"*,
+**Not in the tab strip, and deliberately so** — it is settings, not a market surface. Two ways
+in: the toolbar `ProfileBadge` (permanent, §7.4) and a link in the first-run welcome panel
+(transient). Nothing else links to it.
+
+**Page states**, all three real and all three shipped:
+
+- *loading* → `<PanelLoading />`
+- *error / no session* → `<PanelEmpty>` reading *"Sign in to tell the terminal what you work on.
+  Everything else works without an account."* (unreachable in practice behind `<LoginGate>`, kept
+  so the page cannot render a broken form)
+- *loaded* → the form below
+
+**Header** uses the standard eyebrow stack: `PROFILE` / *"What you work on"* / the monospace
 subtitle *"The terminal arranges itself around this. It never hides anything — it only changes
-what comes first."*, plus the current arrangement reason if personalised.
+what comes first."*, with `Currently arranged for <reason>.` appended when personalisation is
+active. That sentence is the §2.2 disclosure obligation being met in copy — keep it.
 
-Three choice sections — **Role**, **Working on right now**, **Sectors you follow** — as toggle
-chips (selected = `bg-primary`, unselected = `border-hairline` muted). All bounded vocabularies,
-no free text (free text reaching a system prompt is an injection surface).
+**Four sections**, each a `mono` 11px muted label above its content, `mb-6` apart:
 
-Above them, when available, a **suggestion card**: the terminal proposes sectors derived from the
-user's watchlist, with `Add <sectors>` and `No thanks`. It is proposed, never applied — nothing
-changes until the user clicks. Copy this pattern for any future AI suggestion.
+| Section | Content |
+| --- | --- |
+| **Role** | single-select chips |
+| **Working on right now** | single-select chips (the user's current *intent*) |
+| **Sectors you follow** | multi-select chips, wrapped `flex-wrap gap-2` |
+| **Getting started** | prose + a text button, *"Show the welcome panel again"*, which resets the first-run panel |
 
-Effects: tab order, screener sector default, alert thresholds. Reversible from the tab strip.
+Chip shape: `h-8 rounded-md border px-3 text-[11.5px]`. Selected is `border-primary bg-primary
+text-primary-foreground`; unselected is `border-hairline text-muted-foreground` with a
+`hover:text-foreground`. **Every change saves immediately** — there is no Save button and no
+dirty state to design.
+
+All three vocabularies are **bounded and server-supplied** (`options.roles`, `options.intents`,
+`options.industries`). There is no free-text field anywhere on this page, and adding one would be
+a security regression, not a feature: free text on a profile reaches both copilot system prompts,
+which is a prompt-injection surface. Sectors are derived from the live universe's GICS sectors,
+not a second hand-maintained taxonomy.
+
+**The suggestion card** sits above the sections when available: a plain `border-hairline bg-card`
+panel with the suggestion's own explanatory `note`, then `Add <sectors>` (primary) and `No
+thanks` (bordered). Below the sectors section, a muted text button asks for one — reading
+*"Suggest from my watchlist"*, or, when the watchlist is empty and the button is disabled,
+*"Add names to your watchlist and the terminal can suggest sectors"* (the disabled state explains
+itself rather than just greying out).
+
+Three properties of this card are the point of it, and any future AI suggestion should copy all
+three:
+
+1. **It proposes and never applies.** Accepting fires the ordinary profile-update call — the same
+   one the chips fire — so there is no separate apply path that could drift from what the user
+   was shown.
+2. **It states its evidence** in the `note`, and flags when that evidence is thin.
+3. **Only aggregate counts leave the browser.** The endpoint receives `{Utilities: 4, Energy: 2}`,
+   never the ticker list.
+
+**Effects of a saved profile:** tab order, the screener's default sector, and alert thresholds.
+Filters may only ever *widen*. All of it is reversible in one click from the tab strip's
+`ARRANGED FOR YOU` / `DEFAULT ORDER` toggle.
 
 ### 8.7 Messaging
 
