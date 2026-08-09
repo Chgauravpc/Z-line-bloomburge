@@ -611,6 +611,14 @@ Still needs a privacy disclosure or a no-training tier before any public launch.
 
 ### Identity provider (Supabase/Auth0/etc.) — decided against, for now
 
+> **Reversed 2026-08-09 (AUTH1).** The owner has decided the opposite: Supabase Auth is now
+> the identity provider. See the new section immediately below this one for the boundary
+> that decision requires. This section is kept, unedited, because the reasoning it contains
+> is exactly what AUTH1's own text argues was *wrong in its conclusion, right in its fact* —
+> the cross-database-join objection below is real, and the fix is not to pretend it isn't but
+> to make sure the join never has to happen (no FK between the two databases, ever). Read
+> this section for that fact; read the one below for the corrected conclusion.
+
 Considered and rejected during the auth-hardening plan. Walk findings A1–A11: A1 is router
 dependencies, A2 is a per-user counter, A3 is an owner check on a `TTLStore`, A4 is one
 column and a dependency, A6 is a limiter on five routes, A10 is an append table — **every
@@ -656,6 +664,69 @@ join" objection above does not apply to D1: all six tables move together as one 
 is unchanged and still runs in this process — nothing here is Supabase Auth, SSO, or an
 identity provider. The two decisions are independent; this section's rejection stands
 unmodified.
+
+> **This paragraph describes D1 as originally shipped. AUTH1 (below) reverses D1's hosting
+> half too** — `zlcg.db`'s application tables are moving off Supabase-managed Postgres onto a
+> self-hosted Hostinger VPS, as part of the same identity overhaul, not a separate decision.
+> Left here for the historical record of why D1 chose Supabase's Postgres in the first place;
+> that reasoning (backup/PITR/encryption-at-rest) still stands on its own merits, it is just
+> outweighed now by the boundary requirement below.
+
+### Identity provider — reversed 2026-08-09 (AUTH1): Supabase Auth owns identity, a self-hosted VPS Postgres owns application data
+
+**The decision, stated once so nothing downstream has to re-derive it:** Supabase Auth is the
+identity provider. Every other application table — `identity_keys`, `one_time_keys`,
+`messages`, `user_profiles`, `watchlist_items`, `positions`, `demo_orders`, the audit log,
+model-upload/workbook ownership — lives in PostgreSQL on a self-hosted Hostinger VPS.
+Hostinger is the deployment target for the application itself. **These are two separate
+database instances, and there is no foreign key between them.**
+
+**Why the previous rejection above got its conclusion wrong.** That section reasoned that
+self-hosting Postgres removes Supabase Auth as an option, because `auth.users` is a table
+inside a Supabase project and a self-hosted database cannot join to a table it does not
+contain. The fact is correct — a cross-database join really doesn't exist here — but the
+conclusion does not follow. Nothing requires the join. The Supabase project keeps existing
+and keeps running Postgres under the hood; this deployment simply **keeps nothing of its own
+in that instance**. Supabase's Postgres holds `auth.users`, `auth.sessions`, and nothing else
+of ours. The Hostinger VPS's Postgres holds everything in the table list above, and nothing
+resembling an identity or a credential. What the reversal removes is not the Auth product —
+it's the join.
+
+**Which database owns which identifier.**
+
+| Identifier | Owned by | How the other side sees it |
+| --- | --- | --- |
+| Password, credential verification, session/JWT issuance and refresh | Supabase Auth (`auth.users`, `auth.sessions`) | The VPS never stores a password or verifies one. It verifies a JWT's signature (AUTH2). |
+| `sub` claim (a UUID) — the durable identity | Supabase Auth | Stored on the VPS as a plain, unconstrained column (e.g. `supabase_user_id uuid`) on every application table that used to key on the local integer `users.id`. Re-keying the existing tables is AUTH5's job, not this one. |
+| Everything a user has done, sent, saved, or been assigned in this product | VPS Postgres | Supabase never sees it. There is nothing in the Supabase project a VPS query could join to it even by accident. |
+
+**The rule this table exists to enforce: no migration or query on the VPS Postgres may
+reference `auth.users`, `auth.jwt()`, `auth.uid()`, or any other Supabase-schema object.**
+Those functions and tables live in a database this deployment does not operate and, per the
+table above, does not connect to. A row-level-security policy that needs the caller's
+identity reads it from `current_setting('app.user_id', true)`, set by `SET LOCAL` from the
+JWT claim AUTH2 already verified in-process — never from a Supabase-side function that does
+not exist outside a Supabase project (this is AUTH6, and it exists specifically because a
+copied Supabase RLS policy is the most likely way this rule gets violated by accident).
+
+**What this changes about D1 and about the identity-provider rejection above.** Both stand as
+correct records of decisions made at the time, and both are superseded by this one:
+
+- The identity-provider rejection immediately above this section was right about every local
+  finding it walked (A1–A11 were enforcement code an outsourced identity provider would have
+  left untouched) and wrong only in treating self-hosted Postgres and Supabase Auth as
+  mutually exclusive. They are not — see above.
+- D1 moved `zlcg.db` onto Supabase-managed Postgres for backup/PITR/encryption-at-rest. That
+  reasoning is sound on its own; it is outweighed now by the requirement that application
+  data and identity have no shared project to accidentally join across. The re-hosting onto
+  the Hostinger VPS is tracked as its own piece of work outside the 15-item AUTH register
+  (the `DB*`-prefixed rows several AUTH tasks depend on), not part of AUTH1 itself — AUTH1 is
+  the decision and the boundary; moving the bytes is separate.
+
+**What does not move.** Same list D1 and the rejection above both already named, for the same
+reasons: FERC/EIA/PUC/RAG caches, the quote cache, Olm ciphertext and key material (AUTH3
+covers why the *password* specifically stays load-bearing even after this move), and the
+unpersisted modeling stores.
 
 ## 10. Design decisions worth preserving
 
