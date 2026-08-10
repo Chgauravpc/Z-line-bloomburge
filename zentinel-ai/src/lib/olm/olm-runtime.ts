@@ -14,6 +14,10 @@ export interface OlmAccount {
   remove_one_time_keys(session: OlmSession): void;
   pickle(key: string): string;
   unpickle(key: string, pickle: string): void;
+  // A WASM object, like OlmUtility -- does not participate in JS garbage collection and must
+  // be explicitly freed once no longer needed (AUTH4's rewrapPickleKey is the first caller
+  // that constructs short-lived Account/Session objects rather than one long-lived instance).
+  free(): void;
 }
 
 export interface OlmUtility {
@@ -29,6 +33,7 @@ export interface OlmSession {
   decrypt(messageType: number, message: string): string;
   pickle(key: string): string;
   unpickle(key: string, pickle: string): void;
+  free(): void;
 }
 
 type OlmModuleShape = {
