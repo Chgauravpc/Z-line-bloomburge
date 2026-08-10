@@ -105,6 +105,18 @@ _INTENT_PROMPT: dict[str, str] = {
     "unstated": "",
 }
 
+# Sequential workflows, sub-plan E (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md TRAP 4). One constant
+# rather than a table keyed by intent: which STEPS exist is already said by the intent line above
+# and by the per-question aiContext suffix the frontend appends (app-shell.tsx); this sentence only
+# discloses that a suggested sequence exists at all, so a future intent needs no matching entry
+# here to stay covered. Appended INSIDE `prompt_lines`, never at a second injection site -- that is
+# what keeps it ranked below the data caveats in `_build_system_prompt`, the same as every other
+# line this function returns.
+_WORKFLOW_PROMPT_LINE = (
+    "The terminal is showing them a suggested sequence of steps for this. Reference it only if "
+    "it helps answer the question; never assume they followed it in order, and never treat a step "
+    "they have not opened as work they have not done.")
+
 
 # --- surfaces, and the order they are offered in -----------------------------------------------
 #
@@ -446,4 +458,12 @@ def prompt_lines(profile: dict | None) -> list[str]:
         out.append(
             "They follow these GICS sectors: " + ", ".join(sorted(sectors)) + ". Prefer examples "
             "and comparables from those sectors when the question does not name a company.")
+
+    # Reuses workflow_for rather than re-deriving "does this intent have a sequence", so this
+    # line respects the same ZLCG_WORKFLOW_RAIL_ENABLED gate the rail itself does (section 12) --
+    # off, workflow_for returns no steps and the prompt stays byte-identical to before this line
+    # existed, same as everything else this feature ships inert behind.
+    if workflow_for(profile)["steps"]:
+        out.append(_WORKFLOW_PROMPT_LINE)
+
     return out

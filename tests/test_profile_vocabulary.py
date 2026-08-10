@@ -349,6 +349,22 @@ def test_a_route_step_carries_its_own_label():
                 assert step["label"], "a route step has no tab to fall back on for a label"
 
 
+def test_the_workflow_prompt_line_is_off_by_default_regardless_of_intent(monkeypatch):
+    """The flag gates the copilot's awareness the same way it gates the rail (section 12) --
+    off, the prompt is byte-identical to before sub-plan E existed."""
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", False)
+    for intent in profile.INTENTS:
+        assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({"intent": intent})
+
+
+def test_the_workflow_prompt_line_appears_only_for_an_intent_with_a_sequence(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", True)
+    assert profile._WORKFLOW_PROMPT_LINE in profile.prompt_lines({"intent": "value_a_company"})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({"intent": "unstated"})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines(None)
+
+
 def test_suggesting_cannot_write_anything():
     """The guarantee of the whole sub-plan, asserted against the source rather than the result:
     the only way a profile changes is the user submitting PUT /api/profile."""
