@@ -1,10 +1,11 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Star } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
 import { useWatchlist } from "@/hooks/use-watchlist";
+import { useProfile } from "@/hooks/use-profile";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
@@ -55,6 +56,24 @@ export function UniverseTable() {
     return [...new Set(data.map((r) => r.s))].sort();
   }, [data]);
 
+  // A sector from the profile is applied ONCE, as a starting point, and only while the filter is
+  // still untouched -- ported from the former Screener tab when its filters merged in here. A
+  // pre-applied filter genuinely removes rows from view, so it has to be visible and escapable:
+  // the select shows the value, and the subtitle below says where it came from.
+  const { data: profile } = useProfile();
+  const profileSector = profile?.defaults?.universe?.sector;
+  const appliedProfileSector = useRef(false);
+  const [fromProfile, setFromProfile] = useState(false);
+
+  useEffect(() => {
+    if (appliedProfileSector.current || !profileSector) return;
+    if (!sectors.includes(profileSector)) return;
+    appliedProfileSector.current = true;
+    if (sector !== "All") return; // the user got there first; leave them alone
+    setSector(profileSector);
+    setFromProfile(true);
+  }, [profileSector, sectors, sector]);
+
   const rows = useMemo(() => {
     if (!data) return [];
     let out = data.map((r) => mergedRow(r, quotes[r.t]));
@@ -103,6 +122,7 @@ export function UniverseTable() {
           <h2 className="text-[13px] font-semibold text-foreground">Overview</h2>
           <p className="text-[10.5px] text-muted-foreground">
             {rows.length} of {data?.length ?? 0} companies
+            {fromProfile && sector !== "All" ? ` · ${sector} from your profile` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-end gap-2">

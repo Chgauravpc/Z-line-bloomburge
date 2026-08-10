@@ -21,7 +21,8 @@ export const FUNCTION_KEYS: FunctionKey[] = [
   { key: "F7", label: "Earnings", to: "/earnings" },
   { key: "F8", label: "World Markets", to: "/world" },
   { key: "F9", label: "News & Alerts", to: "/news" },
-  { key: "F10", label: "Screener", to: "/screener" },
+  // F10 (Screener) was removed once it and Universe converged on the same filters -- a gap,
+  // not a renumbering, so a reader who knows F13 is Analyser does not have to re-learn it.
   { key: "F11", label: "Modeling", to: "/model" },
   { key: "F12", label: "Toggle AI Console", action: () => aiConsoleState.toggle() },
   { key: "F13", label: "Stock Analyser", to: "/analysis" },

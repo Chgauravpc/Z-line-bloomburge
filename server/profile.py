@@ -124,23 +124,29 @@ _WORKFLOW_PROMPT_LINE = (
 # full set: personalisation reorders it and may never shorten it (see `surface_order`).
 #
 # The `key` is the surface, not its position. That distinction is load-bearing on the frontend,
-# where each tab carries a function-key number -- F7 is ECON, F11 is SCREENER -- and those are
-# bound to the SURFACE. Reordering the strip must not move F7 onto whatever now sits seventh, or
+# where each tab carries a function-key number -- F6 is ECON, F13 is ANALYSER -- and those are
+# bound to the SURFACE. Reordering the strip must not move F6 onto whatever now sits sixth, or
 # personalisation would silently break the primary navigation of a keyboard-driven terminal for
 # the sake of a nicer running order.
+#
+# "screener" was removed from this set (and from every table below) once it and "universe"
+# converged on an identical filter vocabulary -- cap band, day move, P/E, sector -- and the
+# separate tab read as a redundant copy rather than a distinct surface. Every promotion that used
+# to name "screener" now names "universe" instead; see the git history for the merge if you need
+# the exact mapping.
 CANONICAL_SURFACES: tuple[str, ...] = (
     "universe", "feed", "portfolio", "heatmap", "messages", "econ",
-    "earnings", "world", "news", "screener", "model", "analysis",
+    "earnings", "world", "news", "model", "analysis",
 )
 
 # What each role wants nearest to hand, most important first. Only surfaces that exist.
 _ROLE_SURFACES: dict[str, tuple[str, ...]] = {
-    "equity_research": ("earnings", "model", "screener"),
-    "investment_banking": ("model", "screener"),
-    "private_equity": ("model", "screener"),
-    "credit": ("model", "screener", "econ"),
+    "equity_research": ("earnings", "model", "universe"),
+    "investment_banking": ("model", "universe"),
+    "private_equity": ("model", "universe"),
+    "credit": ("model", "universe", "econ"),
     "corporate_finance": ("model",),
-    "portfolio_management": ("portfolio", "heatmap", "screener"),
+    "portfolio_management": ("portfolio", "heatmap", "universe"),
     "trading": ("feed", "world", "heatmap"),
     "generalist": (),
 }
@@ -148,7 +154,7 @@ _ROLE_SURFACES: dict[str, tuple[str, ...]] = {
 _INTENT_SURFACES: dict[str, tuple[str, ...]] = {
     "value_a_company": ("model",),
     "monitor_positions": ("portfolio", "heatmap"),
-    "find_ideas": ("screener", "universe"),
+    "find_ideas": ("universe",),
     "diligence_filings": ("news",),
     "track_macro": ("econ", "world"),
     "unstated": (),
@@ -189,9 +195,14 @@ _INTENT_STEPS: dict[str, tuple[dict, ...]] = {
         {"surface": "econ", "why": "See the macro backdrop your positions sit in."},
     ),
     "find_ideas": (
-        {"surface": "screener", "why": "Filter down to names worth a look."},
+        # Was two separate steps (a dedicated "screener" surface, then a later "compare the
+        # candidates side by side" revisit to "universe") before the screener/universe merge.
+        # Both jobs land on the same tab now, so they are one step, not a step repeated later in
+        # the same sequence -- the rail would otherwise show "OVERVIEW" twice with nothing
+        # between them explaining why you are back.
+        {"surface": "universe",
+         "why": "Filter down to names worth a look, then compare the candidates side by side."},
         {"surface": "heatmap", "why": "See where the moves are concentrated."},
-        {"surface": "universe", "why": "Compare the candidates side by side."},
         {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
          "why": "Read the detail on the one you like."},
         {"surface": "model", "why": "Size it up with a workbook."},
@@ -316,8 +327,12 @@ def alert_threshold_pct(profile: dict | None, default: float) -> float:
     return min(default, wanted) if wanted is not None else default
 
 
-def screener_defaults(profile: dict | None) -> dict:
-    """Where to start the screener's filters for this user.
+def universe_defaults(profile: dict | None) -> dict:
+    """Where to start the Overview/universe table's filters for this user.
+
+    Named `universe_defaults` since the screener/universe merge -- this used to pre-fill the
+    now-removed Screener tab specifically; the Universe tab absorbed that job along with the
+    rest of Screener's filters (cap band, day move, P/E), so this pre-fills it there instead.
 
     Only the sector, and only when the profile names **exactly one** industry. Two or more is
     not a default, it is a guess about which of them they meant today -- and unlike a tab order,

@@ -11,8 +11,10 @@ export type SurfaceLayout = {
 };
 
 export type SurfaceDefaults = {
-  /** Starting filters. `sector` is only present when the profile names exactly one industry. */
-  screener: { sector?: string };
+  /** Starting filters for the Overview/universe table. `sector` is only present when the
+   * profile names exactly one industry. Named `universe` since the screener/universe merge --
+   * this used to pre-fill the now-removed Screener tab specifically. */
+  universe: { sector?: string };
   /**
    * The move a price must make before it is worth an alert. Personalisation only ever LOWERS
    * this, never raises it -- see server/profile.py. The server sends the number it actually

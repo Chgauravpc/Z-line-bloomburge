@@ -132,7 +132,7 @@ def read_profile(user=Depends(get_current_user)):
         # so there is one definition of what a profile means, and so the alert threshold the UI
         # displays is the same number the endpoint actually applied.
         "defaults": {
-            "screener": vocab.screener_defaults(stored),
+            "universe": vocab.universe_defaults(stored),
             "alertThresholdPct": vocab.alert_threshold_pct(stored, config.ALERT_THRESHOLD_PCT),
         },
         "options": {

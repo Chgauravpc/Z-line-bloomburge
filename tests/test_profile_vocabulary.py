@@ -150,7 +150,7 @@ def test_no_profile_is_exactly_the_order_everyone_gets_today():
 
 def test_a_promoted_surface_comes_first_and_the_rest_keep_their_order():
     """Stable, so the difference between two profiles is legible rather than a reshuffle."""
-    promoted = ["portfolio", "heatmap", "screener"]
+    promoted = ["portfolio", "heatmap", "universe"]
     got = profile.surface_order({"role": "portfolio_management"})
     assert got["order"][:3] == promoted
     assert got["order"][3:] == [s for s in profile.CANONICAL_SURFACES if s not in promoted]
@@ -209,21 +209,21 @@ def test_a_lower_house_default_is_not_raised_to_meet_a_role():
     assert profile.alert_threshold_pct({"role": "trading"}, 1.0) == 1.0
 
 
-def test_the_screener_defaults_only_when_one_industry_is_unambiguous():
+def test_the_universe_defaults_only_when_one_industry_is_unambiguous():
     """Two industries is not a default, it is a guess about which they meant today -- and unlike
     a tab order, a pre-applied filter genuinely removes rows from view."""
-    assert profile.screener_defaults({"industries": ["Utilities"]}) == {"sector": "Utilities"}
-    assert profile.screener_defaults({"industries": ["Utilities", "Energy"]}) == {}
-    assert profile.screener_defaults({"industries": []}) == {}
-    assert profile.screener_defaults(None) == {}
+    assert profile.universe_defaults({"industries": ["Utilities"]}) == {"sector": "Utilities"}
+    assert profile.universe_defaults({"industries": ["Utilities", "Energy"]}) == {}
+    assert profile.universe_defaults({"industries": []}) == {}
+    assert profile.universe_defaults(None) == {}
 
 
-def test_a_screener_default_is_always_a_sector_the_universe_actually_has():
+def test_a_universe_default_is_always_a_sector_the_universe_actually_has():
     """A stored value that predates a taxonomy change must not preselect a filter matching
     nothing, which would read as 'no results' rather than 'that sector is gone'."""
-    assert profile.screener_defaults({"industries": ["Cryptocurrency"]}) == {}
+    assert profile.universe_defaults({"industries": ["Cryptocurrency"]}) == {}
     for sector in profile.industries():
-        assert profile.screener_defaults({"industries": [sector]}) == {"sector": sector}
+        assert profile.universe_defaults({"industries": [sector]}) == {"sector": sector}
 
 
 # --- suggestions (sub-plan D): propose, never apply ---------------------------------------------

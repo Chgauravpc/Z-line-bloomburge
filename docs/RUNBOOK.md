@@ -187,7 +187,7 @@ hour. This is normal.** The per-feature figures below were measured 2026-07-24 o
 
 | Feature | First data | ~Full 1,513 coverage | Notes |
 |---|---|---|---|
-| **Quotes / prices** (grid, screener, heatmap, chart price, synthetic depth) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
+| **Quotes / prices** (grid, heatmap, chart price, synthetic depth) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
 | **Fundamentals** (mkt cap, P/E, div, 52w, beta) | seconds | **~1.5–2 min** | 0.53 s/call, now run at `FETCH_CONCURRENCY=8` (no lock) — ~8× faster than when serialized. |
 | **Earnings tab** (EPS estimate, next date) | after fundamentals' first pass (or a 30 min cap) | ~6–8 min from then | 2.53 s/call at `FETCH_CONCURRENCY=8`, so ~5× slower per call than fundamentals. **Held back** until the fundamentals sweep finishes once (`_earnings_loop`, `config.EARNINGS_START_MAX_WAIT_SEC`) so the two per-ticker sweeps don't double the concurrent yfinance load at cold start. 24 h cadence after that. A few names legitimately have no yfinance earnings date. |
 | **SEC facts + filings** (SEC panel) | ~1 min | ~4–6 min each loop | CIK map loads in one fetch (**1,513/1,513 = 100% coverage**, measured); facts/filings then sweep per-ticker at `FETCH_CONCURRENCY=8` on SEC's own session. |

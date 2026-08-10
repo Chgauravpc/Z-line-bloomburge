@@ -24,7 +24,8 @@ export const TABS: Tab[] = [
   { n: 8, label: "EARN", to: "/earnings", surface: "earnings" },
   { n: 9, label: "WORLD", to: "/world", surface: "world" },
   { n: 10, label: "NEWS", to: "/news", surface: "news" },
-  { n: 11, label: "SCREENER", to: "/screener", surface: "screener" },
+  // n=11 (SCREENER) was removed once it and OVERVIEW converged on the same filters -- a gap,
+  // not a renumbering, per this file's own rule above that a tab's number travels WITH it.
   { n: 12, label: "MODEL", to: "/model", surface: "model" },
   { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
 ];

@@ -29,7 +29,6 @@ const VERB_ROUTES: Record<string, string> = {
   MESSAGES: "/messages",
   RISK: "/portfolio",
   PORTFOLIO: "/portfolio",
-  SCREENER: "/screener",
 };
 
 type Command = { kind: "route"; to: string } | { kind: "watch"; symbol: string } | null;

@@ -523,12 +523,19 @@ shape (subscribe/persist/list), all empty until the user acts:
   `Blotter` tab). Nothing is routed anywhere — the button reads "Log demo ticket" and the
   header says "Demo ticket · not routed" — it replaced a hardcoded blotter of invented fills.
 
-The screener (`routes/screener.tsx`) is the fourth surface Category-A work touched, though it
-holds no local store: it filters/sorts the same 1,513-row universe the Universe tab shows
-(search, sector, market-cap band, day move, P/E), re-pricing every row from
-`useQuoteStream()` the same way the portfolio does. It replaced eight hardcoded rows with an
-invented "AI signals" column (`1d3be8d`); there is no signals column now because there is no
-sentiment/flow pipeline behind one.
+The screener was the fourth surface Category-A work touched: it filtered/sorted the same
+1,513-row universe the Universe tab shows (search, sector, market-cap band, day move, P/E),
+re-pricing every row from `useQuoteStream()` the same way the portfolio does. It replaced
+eight hardcoded rows with an invented "AI signals" column (`1d3be8d`); there was no signals
+column even then, because there is no sentiment/flow pipeline behind one.
+
+It no longer exists as a separate route. Once its filter vocabulary and the Universe tab's had
+converged completely (both offering cap band/day move/P-E/sector over the same data), the
+separate tab read as a redundant copy rather than a distinct surface, so `routes/screener.tsx`
+was removed and its filters merged into `universe-table.tsx` -- see `lib/market-filters.ts`
+and `components/market-table-bits.tsx` for the shared pieces both tabs now draw from (Universe
+being the only one left). `server/profile.py`'s `screener_defaults` became `universe_defaults`
+for the same reason.
 
 ### Sector taxonomy and the sector filter
 
@@ -537,13 +544,16 @@ sectors, tagged in `server/config.py`. The values were sourced from the S&P 500/
 constituent tables (with yfinance as the fallback for the handful of non-index names), not
 hand-assigned — see the generation note in that file's history.
 
-Six tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
+Four tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
 option list is always derived from the live rows (`sectorsOf()` → `new Set(rows.map(r => r.s))`),
 never a hardcoded constant, so it reflects exactly what the backend tags and cannot drift
 out of sync with `config.py`:
 
-- **Universe** (`universe-table.tsx`), **Screener**, **Earnings**, **Heatmap** filter their
-  rows/tiles directly on `r.s`.
+- **Earnings** and **Heatmap** filter their tiles directly on `r.s` through `SectorFilter`.
+  **Universe** (`universe-table.tsx`) filters on the same field but through its own
+  `LabeledSelect` (`market-table-bits.tsx`) instead, paired with the Cap/Move/P-E filters it
+  absorbed from the former Screener tab -- a richer control for a page that needs more than
+  one filter, not a second implementation of the same one.
 - **Feed** (`routes/feed.tsx`) and **News** (`routes/news.tsx`) are not universe grids —
   their rows are ticks and headlines — so they map to a sector *through* the universe:
   Feed looks up each `sym`'s sector; News keeps a headline when any ticker it is tagged with
