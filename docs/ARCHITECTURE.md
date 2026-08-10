@@ -640,6 +640,33 @@ standalone now, the same way AUTH2's JWT verifier was, so that flow is "call thi
 collects the old and new password together and calls `rewrapPickleKey` before handing off to
 Supabase's own `updateUser` — is separate follow-up work once that UI exists to build.
 
+**AUTH7 — decided in writing: there are no existing accounts to import, as of 2026-08-10.**
+AUTH7's own text poses this as a real choice — import existing bcrypt hashes into Supabase
+Auth and keep every password working, or force a reset (expensive, since per AUTH4 a forced
+reset with no old password in hand cannot re-wrap the Olm store). Checked directly against
+the real production database (`DATABASE_URL`, read-only): `users` is empty, and so is every
+identity-adjacent table that would show otherwise if it weren't — `identity_keys`,
+`one_time_keys`, `messages`, `sessions`, `user_profiles`. **There is currently nothing to
+migrate and nothing that a forced reset could destroy.**
+
+**This is a snapshot, not a permanent fact, and must be re-checked at the moment of actual
+cutover, not assumed from this paragraph.** `ZLCG_REGISTRATION_MODE=invite` means registration
+is open to anyone holding a minted invite code right now — a real account could exist by the
+time AUTH7's actual migration work happens. Re-run the same check (`SELECT COUNT(*) FROM
+users`) immediately before that cutover; if it comes back non-zero, this section's "nothing to
+migrate" conclusion no longer holds and the import-vs-reset choice AUTH7 originally posed has
+to be made for real, reading AUTH4 first as its own text says.
+
+**A separate finding from the same check, unrelated to AUTH7 but worth recording here since it
+surfaced while checking:** the real production database is missing several tables two already-
+merged migrations created — `invite_codes` and `auth_events` (migration 3, the auth-hardening
+plan) and `watchlist_items`/`positions`/`demo_orders` (migration 8, D6). Production's schema is
+behind what the deployed code expects; registration and D6's features would fail against it as
+of this writing. Not fixed here — `server.db.init_db()` run against production is the fix, and
+AUTH1 already means this database is being replaced by a self-hosted Hostinger Postgres, so
+whether it is worth migrating in place versus simply standing up the replacement correctly from
+the start is a deployment-sequencing call, not a code change.
+
 All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
 2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).
 The XSS guarantee was checked in a real browser: an `<img onerror=…>` in a
