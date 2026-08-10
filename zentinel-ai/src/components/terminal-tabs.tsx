@@ -3,31 +3,10 @@ import { useMemo } from "react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useProfile } from "@/hooks/use-profile";
 import { tabOrderStore, usePrefersDefaultTabOrder } from "@/lib/tab-order";
+import { TABS } from "@/lib/tabs";
 
 // Shown in tab 2 before any stock is picked, and as a fallback while the universe loads.
 const DEFAULT_SYMBOL = "AAPL";
-
-// `surface` matches server/profile.py's CANONICAL_SURFACES, which is how the server's running
-// order is applied here without the client deciding what any role means.
-//
-// `n` travels WITH the tab and is never recomputed from position. A reader who knows MODEL is 12
-// must still find 12 beside MODEL after the strip is rearranged, or personalisation has taken
-// something away while claiming to help. (These numbers are the tab strip's own; the F-keys are a
-// separate mapping in function-key-bar.tsx, keyed by route, and are untouched by any of this.)
-const TABS: { n: number; label: string; to: string; surface: string }[] = [
-  { n: 1, label: "OVERVIEW", to: "/", surface: "universe" },
-  { n: 3, label: "LIVE FEED", to: "/feed", surface: "feed" },
-  { n: 4, label: "PORT&RISK", to: "/portfolio", surface: "portfolio" },
-  { n: 5, label: "HEATMAP", to: "/heatmap", surface: "heatmap" },
-  { n: 6, label: "MSG", to: "/messages", surface: "messages" },
-  { n: 7, label: "ECON", to: "/econ", surface: "econ" },
-  { n: 8, label: "EARN", to: "/earnings", surface: "earnings" },
-  { n: 9, label: "WORLD", to: "/world", surface: "world" },
-  { n: 10, label: "NEWS", to: "/news", surface: "news" },
-  { n: 11, label: "SCREENER", to: "/screener", surface: "screener" },
-  { n: 12, label: "MODEL", to: "/model", surface: "model" },
-  { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
-];
 
 export function TerminalTabs() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });

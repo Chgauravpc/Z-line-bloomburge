@@ -1,0 +1,30 @@
+/**
+ * The tab strip's own definitions -- lifted out of `terminal-tabs.tsx` so the workflow rail
+ * (server/profile.py's `_INTENT_STEPS`, resolved client-side per TRAP 1 in
+ * docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md) can resolve a `surface` key to a route without a
+ * second copy of the tab set. This is a pure lift: same array, same shape, no behaviour change.
+ *
+ * `surface` matches server/profile.py's CANONICAL_SURFACES, which is how the server's running
+ * order is applied here without the client deciding what any role means.
+ *
+ * `n` travels WITH the tab and is never recomputed from position. A reader who knows MODEL is 12
+ * must still find 12 beside MODEL after the strip is rearranged, or personalisation has taken
+ * something away while claiming to help. (These numbers are the tab strip's own; the F-keys are a
+ * separate mapping in function-key-bar.tsx, keyed by route, and are untouched by any of this.)
+ */
+export type Tab = { n: number; label: string; to: string; surface: string };
+
+export const TABS: Tab[] = [
+  { n: 1, label: "OVERVIEW", to: "/", surface: "universe" },
+  { n: 3, label: "LIVE FEED", to: "/feed", surface: "feed" },
+  { n: 4, label: "PORT&RISK", to: "/portfolio", surface: "portfolio" },
+  { n: 5, label: "HEATMAP", to: "/heatmap", surface: "heatmap" },
+  { n: 6, label: "MSG", to: "/messages", surface: "messages" },
+  { n: 7, label: "ECON", to: "/econ", surface: "econ" },
+  { n: 8, label: "EARN", to: "/earnings", surface: "earnings" },
+  { n: 9, label: "WORLD", to: "/world", surface: "world" },
+  { n: 10, label: "NEWS", to: "/news", surface: "news" },
+  { n: 11, label: "SCREENER", to: "/screener", surface: "screener" },
+  { n: 12, label: "MODEL", to: "/model", surface: "model" },
+  { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
+];
