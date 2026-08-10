@@ -134,8 +134,14 @@ _WORKFLOW_PROMPT_LINE = (
 # separate tab read as a redundant copy rather than a distinct surface. Every promotion that used
 # to name "screener" now names "universe" instead; see the git history for the merge if you need
 # the exact mapping.
+#
+# "feed" was removed for a different reason: its Bid/Ask columns were the one thing it had that
+# Overview did not, and both were synthetic (server/routers/feed.py's deterministic spread
+# formula, honestly flagged `bidAskSynthetic=True`) -- once that went, the page had nothing left
+# that Overview's live-repriced rows do not already show. Every promotion that used to name
+# "feed" now names "universe" instead, same as the screener merge.
 CANONICAL_SURFACES: tuple[str, ...] = (
-    "universe", "feed", "portfolio", "heatmap", "messages", "econ",
+    "universe", "portfolio", "heatmap", "messages", "econ",
     "earnings", "world", "news", "model", "analysis",
 )
 
@@ -147,7 +153,7 @@ _ROLE_SURFACES: dict[str, tuple[str, ...]] = {
     "credit": ("model", "universe", "econ"),
     "corporate_finance": ("model",),
     "portfolio_management": ("portfolio", "heatmap", "universe"),
-    "trading": ("feed", "world", "heatmap"),
+    "trading": ("universe", "world", "heatmap"),
     "generalist": (),
 }
 
@@ -218,7 +224,9 @@ _INTENT_STEPS: dict[str, tuple[dict, ...]] = {
         {"surface": "econ", "why": "Start with rates and the macro calendar."},
         {"surface": "world", "why": "See how that is landing across markets."},
         {"surface": "heatmap", "why": "Find where it is showing up in prices."},
-        {"surface": "feed", "why": "Watch it play out live."},
+        # Was "feed" -- repointed to "universe" when that surface was removed (Overview's own
+        # rows already re-price live off the same quote stream Live Feed read from).
+        {"surface": "universe", "why": "Watch it play out live."},
     ),
     "unstated": (),   # P0-e: a user who declined to say what they are working on gets no rail.
 }

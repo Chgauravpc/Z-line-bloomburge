@@ -21,7 +21,9 @@ export type Tab = { n: number; label: string; to: string; surface: string };
 
 export const TABS: Tab[] = [
   { n: 1, label: "OVERVIEW", to: "/", surface: "universe" },
-  { n: 3, label: "LIVE FEED", to: "/feed", surface: "feed" },
+  // n=3 (LIVE FEED) was removed -- its only distinguishing content was a synthetic bid/ask
+  // spread (server/routers/feed.py, deleted); Overview already reaches the same ticker via a
+  // row click. A gap, not a renumbering, same as every other removal in this file.
   { n: 4, label: "PORT&RISK", to: "/portfolio", surface: "portfolio" },
   { n: 5, label: "HEATMAP", to: "/heatmap", surface: "heatmap" },
   { n: 6, label: "MSG", to: "/messages", surface: "messages" },

@@ -1,12 +1,10 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { ChartPanel } from "@/components/chart-panel";
-import { DepthLadder } from "@/components/depth-ladder";
 import { SecPanel } from "@/components/sec-panel";
 import { OptionsPanel } from "@/components/options-panel";
 import { OrderTicket } from "@/components/order-ticket";
 import { useUniverse } from "@/hooks/use-universe";
-import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useNews } from "@/hooks/use-news";
 import { fmtNum } from "@/lib/format";
 import { Sparkles, ExternalLink } from "lucide-react";
@@ -19,7 +17,7 @@ export const Route = createFileRoute("/company/$symbol")({
         { title: `${s} · Z Terminal` },
         {
           name: "description",
-          content: `Chart, indicators, order-book depth, and SEC filings for ${s}.`,
+          content: `Chart, indicators, and SEC filings for ${s}.`,
         },
         { property: "og:title", content: `${s} · Z Terminal` },
         { property: "og:description", content: `Ticker detail for ${s}.` },
@@ -33,11 +31,9 @@ function CompanyPage() {
   const { symbol } = Route.useParams();
   const sym = symbol.toUpperCase();
   const { data: universe } = useUniverse();
-  const quotes = useQuoteStream();
   const { data: news } = useNews();
 
   const row = universe?.find((r) => r.t === sym);
-  const price = quotes[sym]?.price ?? row?.p ?? null;
   const relevantNews = (news ?? []).filter((n) => n.tickers.includes(sym)).slice(0, 5);
 
   return (
@@ -75,7 +71,6 @@ function CompanyPage() {
       <div className="grid grid-cols-12 gap-4">
         <div className="col-span-12 xl:col-span-8 flex flex-col gap-4">
           <ChartPanel symbol={sym} />
-          <DepthLadder symbol={sym} price={price} />
           <SecPanel symbol={sym} />
 
           {relevantNews.length > 0 && (

@@ -167,7 +167,7 @@ def test_a_reordered_terminal_says_so_and_offers_the_way_back():
 def test_role_and_intent_compose_without_duplicating():
     got = profile.surface_order({"role": "trading", "intent": "monitor_positions"})
     assert got["order"].count("heatmap") == 1, "promoted by both, listed once"
-    assert got["order"][0] == "feed", "the role leads"
+    assert got["order"][0] == "universe", "the role leads"
     assert "and" in got["because"], "both reasons are disclosed"
 
 

@@ -13,7 +13,7 @@ export type FunctionKey = { key: string; label: string; to?: string; action?: ()
  */
 export const FUNCTION_KEYS: FunctionKey[] = [
   { key: "F1", label: "Universe", to: "/" },
-  { key: "F2", label: "Live Feed", to: "/feed" },
+  // F2 (Live Feed) was removed along with the tab -- see lib/tabs.ts.
   { key: "F3", label: "Portfolio & Risk", to: "/portfolio" },
   { key: "F4", label: "Heatmap", to: "/heatmap" },
   { key: "F5", label: "Messages", to: "/messages" },

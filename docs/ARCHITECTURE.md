@@ -458,7 +458,7 @@ In their place:
 
 - `hooks/tracked-query.ts` exports `tracked()`, which wraps a repository call, pings
   `backend-status.ts`'s `setOnline()`/`setOffline()`, and **re-throws** rather than
-  swallowing the error. Every read hook — `use-universe.ts`, `use-feed.ts`, `use-world.ts`,
+  swallowing the error. Every read hook — `use-universe.ts`, `use-world.ts`,
   `use-econ.ts`, `use-news.ts`, `use-sec.ts`, `use-history.ts` — wraps its `queryFn` in it.
   The copilot mutations (`use-copilot.ts`, `use-model-copilot.ts`) call their repositories
   directly and are not wrapped in `tracked()` — a failed LLM turn is not a backend-offline
@@ -472,7 +472,7 @@ In their place:
   derived from the thrown error, plus a `Retry` button when `onRetry` is passed), and
   `PanelEmpty` (a real "nothing here" state, not a placeholder built to look occupied).
   Eleven files consume them: `universe-table.tsx`, `chart-panel.tsx`, `sec-panel.tsx`,
-  `news-feed.tsx`, and the `feed`/`world`/`econ`/`news`/`earnings`/`heatmap` routes.
+  `news-feed.tsx`, and the `world`/`econ`/`news`/`earnings`/`heatmap` routes.
 - The status pill (`components/top-nav-controls.tsx` `StatusPill`) reads `useBackendOnline()`
   from `lib/backend-status.ts` and renders `LIVE` or `OFFLINE` — the same store `tracked()`
   updates, so any read hook's failure is what flips it, not a fetch a component runs itself.
@@ -554,25 +554,28 @@ out of sync with `config.py`:
   `LabeledSelect` (`market-table-bits.tsx`) instead, paired with the Cap/Move/P-E filters it
   absorbed from the former Screener tab -- a richer control for a page that needs more than
   one filter, not a second implementation of the same one.
-- **Feed** (`routes/feed.tsx`) and **News** (`routes/news.tsx`) are not universe grids —
-  their rows are ticks and headlines — so they map to a sector *through* the universe:
-  Feed looks up each `sym`'s sector; News keeps a headline when any ticker it is tagged with
-  is in the chosen sector (wire headlines with no ticker drop out of a specific-sector view,
-  which is intended). The News price-move alerts filter directly on `AlertItem.s`, which the
-  backend already fills from the universe (`routers/news.py`).
+- **News** (`routes/news.tsx`) is not a universe grid — its rows are headlines, not
+  tickers — so it maps to a sector *through* the universe: it keeps a headline when any
+  ticker it is tagged with is in the chosen sector (wire headlines with no ticker drop out
+  of a specific-sector view, which is intended). The News price-move alerts filter directly
+  on `AlertItem.s`, which the backend already fills from the universe (`routers/news.py`).
 
 The Portfolio tab consumes the same field for its sector-concentration panel (no filter — a
 book is small enough to read whole).
 
 ### What is still sample data
 
-`components/depth-ladder.tsx` (used on the company page, `routes/company.$symbol.tsx`) is
-the one surface that still fabricates numbers, and it is the model the rest of this section
-followed: a seeded PRNG (`mulberry32`, keyed off the symbol and price) generates bid/ask
-levels around the live price. The panel is titled **"Simulated Depth (L2)"** with the copy
-"Synthetic order book — real L2 data requires a paid market-data feed, not available here"
-directly in the UI. Real L2 is out of scope without a paid feed; this is the honest way to
-show a depth-ladder-shaped panel without one.
+Nothing, as of this writing. Two surfaces used to fabricate numbers and were removed rather
+than kept behind a label: `server/routers/feed.py`'s `_synthetic_bid_ask(price)` (the Live
+Feed tab's bid/ask spread, a formula around the live price, not a real quote) and
+`components/depth-ladder.tsx` (the company page's "Simulated Depth (L2)" panel, a seeded PRNG
+generating an order book around the live price). Both were honestly labeled while they
+existed — the depth ladder said "Synthetic order book — real L2 data requires a paid
+market-data feed" directly in the UI — but honest labeling of a fake number is still a
+narrower guarantee than not showing one, and neither panel's real content (as opposed to its
+fabricated part) was distinguishable from what Overview and the company page already show
+from real data. Real L2 and real NBBO remain out of scope without a paid market-data feed;
+if that is ever bought, wire it here rather than reintroducing a synthetic version of it.
 
 ## 9. Security posture
 

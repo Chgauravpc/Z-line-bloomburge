@@ -14,7 +14,6 @@ import { Route as AiAgentsRouteImport } from './routes/ai-agents'
 import { Route as AnalysisRouteImport } from './routes/analysis'
 import { Route as EarningsRouteImport } from './routes/earnings'
 import { Route as EconRouteImport } from './routes/econ'
-import { Route as FeedRouteImport } from './routes/feed'
 import { Route as HeatmapRouteImport } from './routes/heatmap'
 import { Route as MessagesRouteImport } from './routes/messages'
 import { Route as ModelRouteImport } from './routes/model'
@@ -48,11 +47,6 @@ const EarningsRoute = EarningsRouteImport.update({
 const EconRoute = EconRouteImport.update({
   id: '/econ',
   path: '/econ',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FeedRoute = FeedRouteImport.update({
-  id: '/feed',
-  path: '/feed',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HeatmapRoute = HeatmapRouteImport.update({
@@ -107,7 +101,6 @@ export interface FileRoutesByFullPath {
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
@@ -124,7 +117,6 @@ export interface FileRoutesByTo {
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
@@ -142,7 +134,6 @@ export interface FileRoutesById {
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
@@ -161,7 +152,6 @@ export interface FileRouteTypes {
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
@@ -178,7 +168,6 @@ export interface FileRouteTypes {
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
@@ -195,7 +184,6 @@ export interface FileRouteTypes {
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
@@ -213,7 +201,6 @@ export interface RootRouteChildren {
   AnalysisRoute: typeof AnalysisRoute
   EarningsRoute: typeof EarningsRoute
   EconRoute: typeof EconRoute
-  FeedRoute: typeof FeedRoute
   HeatmapRoute: typeof HeatmapRoute
   MessagesRoute: typeof MessagesRoute
   ModelRoute: typeof ModelRoute
@@ -260,13 +247,6 @@ declare module '@tanstack/react-router' {
       path: '/econ'
       fullPath: '/econ'
       preLoaderRoute: typeof EconRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/feed': {
-      id: '/feed'
-      path: '/feed'
-      fullPath: '/feed'
-      preLoaderRoute: typeof FeedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/heatmap': {
@@ -341,7 +321,6 @@ const rootRouteChildren: RootRouteChildren = {
   AnalysisRoute: AnalysisRoute,
   EarningsRoute: EarningsRoute,
   EconRoute: EconRoute,
-  FeedRoute: FeedRoute,
   HeatmapRoute: HeatmapRoute,
   MessagesRoute: MessagesRoute,
   ModelRoute: ModelRoute,

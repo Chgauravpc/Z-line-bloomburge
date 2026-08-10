@@ -75,7 +75,6 @@ PROTECTED = [
     ("GET", "/api/auth/me", "/api/auth/me", {}),
     ("GET", "/api/econ", "/api/econ", {}),
     ("GET", "/api/eia/state/{state}", "/api/eia/state/TX", {}),
-    ("GET", "/api/feed", "/api/feed", {}),
     ("GET", "/api/ferc/{ticker}", "/api/ferc/AAPL", {}),
     ("GET", "/api/history/{ticker}", "/api/history/AAPL", {}),
     ("GET", "/api/keys/claim/{username}", "/api/keys/claim/someone", {}),

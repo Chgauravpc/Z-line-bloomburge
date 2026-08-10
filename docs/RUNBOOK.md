@@ -187,7 +187,7 @@ hour. This is normal.** The per-feature figures below were measured 2026-07-24 o
 
 | Feature | First data | ~Full 1,513 coverage | Notes |
 |---|---|---|---|
-| **Quotes / prices** (grid, heatmap, chart price, synthetic depth) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
+| **Quotes / prices** (grid, heatmap, chart price) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
 | **Fundamentals** (mkt cap, P/E, div, 52w, beta) | seconds | **~1.5–2 min** | 0.53 s/call, now run at `FETCH_CONCURRENCY=8` (no lock) — ~8× faster than when serialized. |
 | **Earnings tab** (EPS estimate, next date) | after fundamentals' first pass (or a 30 min cap) | ~6–8 min from then | 2.53 s/call at `FETCH_CONCURRENCY=8`, so ~5× slower per call than fundamentals. **Held back** until the fundamentals sweep finishes once (`_earnings_loop`, `config.EARNINGS_START_MAX_WAIT_SEC`) so the two per-ticker sweeps don't double the concurrent yfinance load at cold start. 24 h cadence after that. A few names legitimately have no yfinance earnings date. |
 | **SEC facts + filings** (SEC panel) | ~1 min | ~4–6 min each loop | CIK map loads in one fetch (**1,513/1,513 = 100% coverage**, measured); facts/filings then sweep per-ticker at `FETCH_CONCURRENCY=8` on SEC's own session. |
@@ -210,7 +210,6 @@ name. Three features are deliberately narrower, and this is by design:
 | Feature | Scope | Why |
 |---|---|---|
 | Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All 1,513 tickers** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution is 100%. |
-| **Bid/ask depth** (`depth-ladder.tsx`) | All priced tickers, but **synthetic** | Labelled "Simulated Depth (L2)". A seeded PRNG draws a book around the live price — real L2 needs a paid market-data feed. It is *not* a real quote, for any ticker. |
 | **FRED macro** (ECON tab: yield curve, PCE, unemployment, GDP, VIX, DXY) | **Global, not per-stock** | FRED here is macroeconomic series, universe-independent. There is no per-company or "energy-stock" FRED data — the ECON tab is the same regardless of universe size. |
 | **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. The 990 added mid/small-caps get **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
 | **EIA energy data** (`/api/eia/state/{state}`) | **By US state, not by ticker** | Keyed on state, not company; universe growth does not change it. Gated on `EIA_API_KEY`. |
@@ -624,7 +623,6 @@ is ever added without a dependency.
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
 | `/api/universe` | GET | ✓ | 1,513 tickers + all overlays. `X-As-Of` header. |
-| `/api/feed` | GET | ✓ | Feed panel (F2) |
 | `/api/alerts` | GET | ✓ | Movers |
 | `/api/news` | GET | ✓ | Wire + ticker news (F10) |
 | `/api/econ` | GET | ✓ | Yields, macro (F6) |

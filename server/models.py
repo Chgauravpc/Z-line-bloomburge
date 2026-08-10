@@ -26,16 +26,6 @@ class UniverseItem(BaseModel):
     epsTTM: Optional[float] = None
 
 
-class FeedItem(BaseModel):
-    sym: str
-    p: float
-    bid: float
-    ask: float
-    chg: float
-    vol: int
-    bidAskSynthetic: bool
-
-
 class HistoryPoint(BaseModel):
     t: str
     o: float
