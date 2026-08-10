@@ -1,9 +1,12 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
 import { useProfile } from "@/hooks/use-profile";
+import { useUniverse } from "@/hooks/use-universe";
 import { TABS } from "@/lib/tabs";
 import { workflowProgressStore, useWorkflowProgress } from "@/lib/workflow-progress";
 import type { WorkflowStep } from "@/lib/repositories/profile-repository";
+
+const COMPANY_ROUTE_PATTERN = /^\/company\/([^/]+)$/;
 
 /**
  * A rail, not a wizard (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md section 3). It suggests an order
@@ -23,12 +26,35 @@ export function WorkflowRail() {
   const { data: profile } = useProfile();
   const workflow = profile?.workflow;
   const progress = useWorkflowProgress();
+  const { data: universe } = useUniverse();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
 
+  // Re-validated on every read, not just on write (TRAP 8): a ticker that has left the universe
+  // since it was stored must resolve to pending-with-a-reason, never a dead link. Until the
+  // universe has loaded there is nothing to validate against yet, so the stored value is kept
+  // rather than provisionally treated as invalid -- it will be re-checked the moment data
+  // arrives, on this same render path.
+  const subject = useMemo(() => {
+    if (!progress.subject || !universe) return progress.subject;
+    return universe.some((u) => u.t === progress.subject) ? progress.subject : null;
+  }, [progress.subject, universe]);
+
   const resolved = useMemo(
-    () => (workflow?.steps ?? []).map((step) => resolveStep(step)),
-    [workflow],
+    () => (workflow?.steps ?? []).map((step) => resolveStep(step, subject)),
+    [workflow, subject],
   );
+
+  // The subject slot is filled by an explicit act -- opening a company page -- never inferred
+  // from what the user merely looked at (section 5.3). Watched centrally here rather than
+  // threaded into company.$symbol.tsx, the same reasoning TRAP 3 gives for sub-plan E: one seam
+  // beats a diff in a route file that the next new route forgets to repeat.
+  useEffect(() => {
+    const match = COMPANY_ROUTE_PATTERN.exec(pathname);
+    const opened = match?.[1];
+    if (opened && universe?.some((u) => u.t === opened)) {
+      workflowProgressStore.setSubject(opened);
+    }
+  }, [pathname, universe]);
 
   // Mark the step matching the current page visited, however the user got here -- the rail's
   // own link, a tab, an F-key, or a direct URL. Runs even while dismissed, so a workflow the
@@ -58,6 +84,16 @@ export function WorkflowRail() {
           <StepItem key={step.key} step={step} visited={progress.visited.includes(step.label)} />
         ))}
       </div>
+      {subject ? (
+        <button
+          type="button"
+          onClick={() => workflowProgressStore.setSubject(null)}
+          title="Clear the name this workflow is carrying"
+          className="mono shrink-0 self-center px-2 text-[10px] tracking-wide text-muted-foreground/60 hover:text-foreground"
+        >
+          Subject: {subject} &times;
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={() => workflow.intent && workflowProgressStore.dismiss(workflow.intent)}
@@ -79,10 +115,11 @@ type ResolvedStep = {
 
 /**
  * Surface -> route+label is looked up in `lib/tabs.ts`, never carried by the server (TRAP 1).
- * A route step has no tab to resolve a label from, so it keeps the server's own `label`. Until
- * sub-plan C lands, a route step has no subject to fill its slot with and is always pending.
+ * A route step has no tab to resolve a label from, so it keeps the server's own `label`, and its
+ * one named slot is filled from the carried, universe-validated subject -- absent that, it is
+ * pending-with-a-reason rather than a dead link, the one disabled-looking state the plan allows.
  */
-function resolveStep(step: WorkflowStep): ResolvedStep {
+function resolveStep(step: WorkflowStep, subject: string | null): ResolvedStep {
   if (step.surface) {
     const tab = TABS.find((t) => t.surface === step.surface);
     return {
@@ -93,12 +130,14 @@ function resolveStep(step: WorkflowStep): ResolvedStep {
       pending: !tab,
     };
   }
+  const href =
+    step.route && step.slot && subject ? step.route.replace(`$${step.slot}`, subject) : null;
   return {
     key: step.route ?? step.label,
     label: step.label,
-    href: null,
+    href,
     why: step.why,
-    pending: true,
+    pending: !href,
   };
 }
 
