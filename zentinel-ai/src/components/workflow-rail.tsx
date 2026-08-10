@@ -111,7 +111,19 @@ type ResolvedStep = {
   href: string | null;
   why: string;
   pending: boolean;
+  /** Why this step can't be a link yet. Only meaningful when `pending` -- carried on the step
+   * rather than hardcoded in the view, because the two pending causes have different reasons
+   * and a message naming the wrong one is the panel-state lie section 2.1 warns about, just in
+   * copy instead of a number. */
+  pendingReason: string;
 };
+
+const ROUTE_PENDING_REASON = "Pick a name first";
+// Unreachable today -- a test asserts every step's surface is one of CANONICAL_SURFACES and
+// TABS covers all twelve -- but section 12 explicitly allows the backend to deploy ahead of the
+// frontend, so a surface added server-side first must not tell the user to "pick a name" when
+// the real cause is a build that doesn't know that surface yet.
+const SURFACE_PENDING_REASON = "Not available in this build yet";
 
 /**
  * Surface -> route+label is looked up in `lib/tabs.ts`, never carried by the server (TRAP 1).
@@ -128,6 +140,7 @@ function resolveStep(step: WorkflowStep, subject: string | null): ResolvedStep {
       href: tab?.to ?? null,
       why: step.why,
       pending: !tab,
+      pendingReason: SURFACE_PENDING_REASON,
     };
   }
   const href =
@@ -138,6 +151,7 @@ function resolveStep(step: WorkflowStep, subject: string | null): ResolvedStep {
     href,
     why: step.why,
     pending: !href,
+    pendingReason: ROUTE_PENDING_REASON,
   };
 }
 
@@ -146,10 +160,11 @@ function StepItem({ step, visited }: { step: ResolvedStep; visited: boolean }) {
     "mono hairline-r flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[10px] tracking-wide";
 
   if (step.pending || !step.href) {
+    const reason = step.pendingReason.charAt(0).toLowerCase() + step.pendingReason.slice(1);
     return (
-      <span className={`${base} text-muted-foreground/50`} title="Pick a name first">
+      <span className={`${base} text-muted-foreground/50`} title={step.pendingReason}>
         <Dot visited={false} />
-        {step.label} · pick a name first
+        {step.label} · {reason}
       </span>
     );
   }

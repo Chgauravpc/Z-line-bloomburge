@@ -13,6 +13,13 @@ import { useSyncExternalStore } from "react";
  * server-supplied one) rather than a surface key, because the terminal can only observe that a
  * page was opened -- never that the work behind it was done. See section 5.4: no checkmark, no
  * percentage, no "N of 5" is ever built on top of this, only the word "visited".
+ *
+ * Deliberately GLOBAL, not scoped per intent the way `dismissedIntent` is (TRAP 8 only requires
+ * that of dismissal). "A route was opened" is a fact about this browser, true regardless of
+ * which workflow you view it through -- opening MODEL under `value_a_company` and then switching
+ * to `find_ideas` (which also has a MODEL step) means MODEL really has been opened, so it shows
+ * visited under both. Section 10.4's shape is `visited: string[]`, not a per-intent structure,
+ * and inventing one here would be exactly the shape section 10 warns against inventing.
  */
 export type WorkflowProgress = {
   dismissedIntent: string | null;
