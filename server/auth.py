@@ -3,6 +3,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from uuid import UUID
 
 import bcrypt
 from fastapi import Cookie, Depends, HTTPException
@@ -47,7 +48,7 @@ def verify_password(password: str, password_hash: bytes) -> bool:
         return False
 
 
-def create_session(user_id: int, *, ip: Optional[str] = None,
+def create_session(user_id: UUID, *, ip: Optional[str] = None,
                     user_agent: Optional[str] = None) -> str:
     # The raw token is what the caller gets (it becomes the cookie value); only its hash is
     # ever written to disk. Nothing downstream of this function should see the raw value again.
@@ -70,7 +71,7 @@ def delete_session(token: str) -> None:
         db.execute("DELETE FROM sessions WHERE token = %s", (_hash_token(token),))
 
 
-def delete_sessions_for_user(user_id: int, *, except_token: Optional[str] = None) -> int:
+def delete_sessions_for_user(user_id: UUID, *, except_token: Optional[str] = None) -> int:
     """Sign out everywhere. A9's missing DELETE ... WHERE user_id = ?."""
     with get_db() as db:
         if except_token:

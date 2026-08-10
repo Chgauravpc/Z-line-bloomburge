@@ -12,16 +12,29 @@ Two SQLite files, split by durability class. See
 
 ## 1. `zlcg.db` — auth and messaging
 
-Created by `db.py`. **No migration system** — uses `CREATE TABLE IF NOT EXISTS`, so
-`user_version` is 0 and a schema change requires manual intervention. This is a known
-limitation; `ferc.db` does it properly.
+Created by `db.py`.
+
+> **This section is stale and has been for a while — read `server/db.py` for the real
+> schema.** Two claims below were true when written and are not now. (1) "No migration
+> system": P1-a added a versioned ladder and D1 moved it to a `schema_migrations` table on
+> Postgres; there are nine migrations as of AUTH5, append-only, and `CREATE TABLE IF NOT
+> EXISTS` is only migration 1's baseline. (2) The five tables listed are the original five —
+> `user_profiles`, `auth_events`, `invite_codes`, `usage_counters`, `identity_key_history`,
+> `watchlist_items`, `positions` and `demo_orders` have all landed since. The column list is
+> corrected for AUTH5 below because a wrong KEY TYPE is the kind of error that gets written
+> into a new query; the missing tables are left to `db.py` rather than duplicated here to go
+> stale again.
 
 ```sql
-users        (id, username UNIQUE, password_hash, created_at)
-sessions     (token PRIMARY KEY, user_id, created_at, expires_at)
-identity_keys(user_id PRIMARY KEY, curve25519_key, ed25519_key, updated_at)
-one_time_keys(id, user_id, key_id, public_key, claimed DEFAULT 0)
-messages     (id, sender_id, recipient_id, msg_type, ciphertext, created_at)
+-- AUTH5: users.id is a UUID (the Supabase Auth `sub`), not an integer, and so is every
+-- column below that references it. DEFAULT gen_random_uuid() until a Supabase sign-in flow
+-- writes the verified `sub` explicitly. There is NO foreign key to Supabase and cannot be --
+-- identity and application data are two separate databases (docs/ARCHITECTURE.md §9).
+users        (id UUID PRIMARY KEY, username UNIQUE, password_hash, created_at, app_role, is_active)
+sessions     (token PRIMARY KEY, user_id UUID, created_at, expires_at, last_seen_at, ip, user_agent)
+identity_keys(user_id UUID PRIMARY KEY, curve25519_key, ed25519_key, updated_at)
+one_time_keys(id, user_id UUID, key_id, public_key, claimed DEFAULT 0, signature)
+messages     (id, sender_id UUID, recipient_id UUID, msg_type, ciphertext, created_at, ...)
 ```
 
 **`messages.ciphertext` is opaque to the server.** Olm encryption happens in the browser;
