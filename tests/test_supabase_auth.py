@@ -194,3 +194,25 @@ def test_default_fetch_jwks_refuses_when_supabase_url_is_unconfigured(monkeypatc
     monkeypatch.setattr(config, "SUPABASE_URL", "")
     with pytest.raises(supabase_auth.SupabaseJWTError, match="SUPABASE_URL"):
         supabase_auth._default_fetch_jwks()
+
+
+def test_verification_never_touches_the_network_when_a_fetcher_is_supplied(monkeypatch):
+    """AUTH11. A full, successful verification, with `requests.get` replaced by something
+    that fails the test outright if it is ever called -- not merely unmocked (which could
+    pass by accident if a real network happened to be reachable), but provably unreachable.
+    This is the guarantee CI7 depends on: JWT verification must not turn the offline suite
+    into one that needs a live Supabase project."""
+    import server.supabase_auth as sa_module
+
+    def _must_not_be_called(*args, **kwargs):
+        raise AssertionError("verify_supabase_jwt must not reach the network when a "
+                              "fetch_jwks override is supplied")
+
+    monkeypatch.setattr(sa_module.requests, "get", _must_not_be_called)
+
+    private_key, public_key = _new_ec_keypair()
+    token = _sign(private_key, "key-1", claims=_claims())
+    fetch, _ = _counting_fetcher([{"keys": [_jwk(public_key, "key-1")]}])
+
+    claims = supabase_auth.verify_supabase_jwt(token, fetch_jwks=fetch)
+    assert claims["sub"] == "0a11ce00-0000-4000-8000-000000000001"
