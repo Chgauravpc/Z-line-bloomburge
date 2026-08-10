@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Star, Search } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
@@ -279,11 +279,15 @@ function UniverseRowImpl({
   watched: boolean;
   toggleWatchlist: (symbol: string) => void;
 }) {
+  const navigate = useNavigate();
   const priceFlash = useFlash(row.p ?? undefined);
   const up = (row.chg ?? 0) >= 0;
 
   return (
-    <tr className="hairline-t transition hover:bg-surface">
+    <tr
+      onClick={() => navigate({ to: "/company/$symbol", params: { symbol: row.t } })}
+      className="hairline-t cursor-pointer transition hover:bg-surface"
+    >
       <td className="px-2 py-1 text-center">
         <button
           onClick={(e) => {
@@ -300,9 +304,13 @@ function UniverseRowImpl({
       </td>
       <td className="mono px-3 py-1 text-[11px] text-muted-foreground">{row.r}</td>
       <td className="px-3 py-1">
+        {/* Kept as a real Link, not just relying on the row's onClick -- this is what lets a
+            row still be reachable by keyboard Tab, and still support middle-click/ctrl-click
+            to open in a new tab, neither of which a div-level onClick alone provides. */}
         <Link
           to="/company/$symbol"
           params={{ symbol: row.t }}
+          onClick={(e) => e.stopPropagation()}
           className="mono text-[12px] font-semibold text-foreground hover:text-primary"
         >
           {row.t}
