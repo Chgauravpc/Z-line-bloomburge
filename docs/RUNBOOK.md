@@ -907,14 +907,21 @@ never called out explicitly.
 
 **Do not trust the convention that the service-role key never reaches the frontend — check
 the built bundle.** No frontend code uses a Supabase client yet, so there is nothing to leak
-today; this is a guard against the day a Supabase client is added to `zentinel-ai/` and
-someone reaches for the wrong key out of habit (the service-role key is the one that "just
-works" locally with none of RLS's friction, which is exactly the trap). CI's `frontend` job
-now greps `dist/client/` for Supabase's `sb_secret` key prefix and fails the build if it
-appears anywhere in the shipped bundle — see `.github/workflows/tests.yml`'s `frontend` job,
-step "Scan the built bundle for a leaked Supabase secret key". A real service-role key set as
-a `VITE_*` build-time env var would also be caught the same way, since Vite inlines any
-`VITE_*` variable directly into the built JS.
+today; the risk is the day a Supabase client is added to `zentinel-ai/` and someone reaches
+for the wrong key out of habit (the service-role key is the one that "just works" locally with
+none of RLS's friction, which is exactly the trap). **Not yet automated in CI** — the natural
+place is a grep over `dist/client/` for the `sb_secret` prefix in the `frontend` job, right
+after "Verify the build output" in `.github/workflows/tests.yml`, but this session's git
+credentials lack the `workflow` OAuth scope needed to push a change to that file. Until
+someone with that scope adds it, run it by hand before any deploy that touches frontend auth:
+
+```bash
+grep -r "sb_secret" zentinel-ai/dist/client/ --include="*.js"
+```
+
+A real service-role key set as a `VITE_*` build-time env var would show up the same way, since
+Vite inlines any `VITE_*` variable directly into the built JS — which is also why the check
+has to run against the built OUTPUT, not the source tree.
 
 ### Client-IP trust model (RL9)
 
