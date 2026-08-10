@@ -21,6 +21,13 @@ import { TABS } from "@/lib/tabs";
  * TRAP 3. `AppShell` already receives `aiContext` and hands it to `AiConsole`, so this is one
  * seam rather than seventeen diffs the next new route would forget to repeat.
  *
+ * Appends the step's own PURPOSE (its `why`), not an ordinal position. An earlier version said
+ * "step 3 of 5" -- a positional fact, not a completion claim, so section 5.4's checklist (which
+ * greps rail code for "N of 5") doesn't literally catch it, but it is fed to a model rather than
+ * shown to a user, and "step 3 of 5" invites the same inference the rail is built to avoid: that
+ * steps 1 and 2 were done. The step's purpose gives the model equally useful grounding with no
+ * number to over-read.
+ *
  * Returns `aiContext` unchanged whenever there is no workflow, the page is not one of its
  * steps, or the flag is off (`profile.workflow.steps` is already empty then -- section 12) --
  * which is what keeps a user with no intent, and every route today, byte-identical to before
@@ -57,7 +64,9 @@ function useAiContextWithWorkflowStep(aiContext: string | undefined): string | u
     const basis = workflow.label
       ? workflow.label.charAt(0).toLowerCase() + workflow.label.slice(1)
       : "";
-    return `${aiContext} · step ${index + 1} of ${workflow.steps.length}, ${basis}`;
+    const purpose = workflow.steps[index].why;
+    const onClause = purpose ? purpose.charAt(0).toLowerCase() + purpose.slice(1) : "";
+    return onClause ? `${aiContext} · ${basis}, on: ${onClause}` : `${aiContext} · ${basis}`;
   }, [aiContext, workflow, pathname, progress.subject, universe]);
 }
 

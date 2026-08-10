@@ -76,8 +76,12 @@ class WorkflowProgressStore {
     this.persist();
   }
 
-  /** The one carried subject (sub-plan C). Filled by an explicit act, cleared by the user. */
+  /** The one carried subject (sub-plan C). Filled by an explicit act, cleared by the user.
+   * Guarded like `visit()`: without the equality check, `workflow-rail.tsx`'s company-page
+   * effect re-fires on every 30s universe refetch (a fresh array identity, not a real change)
+   * and writes localStorage + notifies every subscriber for no state change. */
   setSubject(ticker: string | null) {
+    if (this.state.subject === ticker) return;
     this.state = { ...this.state, subject: ticker };
     this.persist();
   }

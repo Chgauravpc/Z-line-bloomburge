@@ -158,7 +158,7 @@ function StepItem({ step, visited }: { step: ResolvedStep; visited: boolean }) {
     <Link
       to={step.href}
       className={`${base} text-muted-foreground transition hover:bg-surface hover:text-foreground`}
-      title={step.why}
+      title={visited ? `${step.why} (visited)` : step.why}
     >
       <Dot visited={visited} />
       {step.label}
