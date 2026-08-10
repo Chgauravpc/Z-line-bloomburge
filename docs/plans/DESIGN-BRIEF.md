@@ -492,6 +492,10 @@ unauthenticated visitor never sees any part of the product.
 3. Register mode reveals the advisory strength meter (three segments, `bg-down`/`bg-primary`/
    `bg-up`).
 4. Submit button reads `Connect` / `Connecting…`.
+   **The two modes land in different places:** logging in goes to `/` (the grid a returning user
+   came for), registering goes to `/profile` (a new account has no profile, and nothing else would
+   send it looking for one). Registering also sets an in-memory flag that turns `/profile` into
+   the closing step of signup — see §8.6.
 5. Two footnotes, both load-bearing: the MSG tab will ask for this password again to unlock
    encryption keys held only in this browser; and **there is no self-serve password reset**,
    because accounts carry no email address — it says to ask an administrator rather than
@@ -567,9 +571,29 @@ The `/model` page, full width, no sidebar chrome of its own:
 
 ### 8.6 Personalising — the `/profile` page
 
-**Not in the tab strip, and deliberately so** — it is settings, not a market surface. Two ways
-in: the toolbar `ProfileBadge` (permanent, §7.4) and a link in the first-run welcome panel
-(transient). Nothing else links to it.
+**Not in the tab strip, and deliberately so** — it is settings, not a market surface. Three ways
+in: the toolbar `ProfileBadge` (permanent, §7.4), a link in the first-run welcome panel
+(transient), and **registration, which routes here directly** (§8.1). Nothing else links to it.
+
+**It has two personalities, and the difference is the whole onboarding flow.** An in-memory flag
+(`lib/just-registered.ts`, set only by the register branch of the login gate) switches the page
+between them:
+
+| | Ordinary visit | Straight after registering |
+| --- | --- | --- |
+| Eyebrow | `PROFILE` | `WELCOME` |
+| Extra copy | — | *"Your account is ready. Answering these three questions now means the terminal opens closer to your work — but none of it is required…"* |
+| Footer | — | A `hairline-t` bar with a primary **`Continue to terminal →`** button and a note that the grid takes a few minutes to fill |
+
+Two properties of that footer are deliberate and should survive a redesign. It appears **only**
+during signup — on a normal visit the tab strip is already the way out, and a button duplicating
+it would just be a worse `OVERVIEW` tab. And it **works with every choice left untouched**,
+because the copy promises the step is optional and a button that refused to proceed would make
+that copy a lie (§2.3).
+
+The flag is not persisted, which is the correct behaviour rather than a gap: a reload mid-signup
+lands on an ordinary profile page, which is exactly what it then is. Persisting it would greet
+someone opening their own settings a week later with a finish-signing-up button.
 
 **Page states**, all three real and all three shipped:
 
@@ -653,8 +677,12 @@ Stated so a designer does not mistake a gap for a decision:
 - **There is no categorical colour scale**, so any multi-series chart or sector map currently has
   nothing principled to draw from.
 - **The subtitle slot on the Overview page header is empty** (`subtitle=""`).
-- **No onboarding step asks for role/industry on first run** — the welcome panel links to
-  `/profile`, but a user who dismisses it has to find the page themselves.
+- **A deep link is not resumed after login.** Both auth branches navigate explicitly, so someone
+  opening a shared `/company/NVDA` link lands on the overview instead of the page they wanted.
+  A deliberate trade for the register→profile routing, and a one-line change to revisit.
+- **`/profile` has no exit outside signup.** The `Continue to terminal` button is gated on the
+  just-registered flag, so a user who lands there from the toolbar badge leaves via the tab strip.
+  Correct for now — see §8.6 — but it means the page's only affordance is "change something".
 
 ---
 

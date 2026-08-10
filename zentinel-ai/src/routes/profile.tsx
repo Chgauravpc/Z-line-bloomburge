@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
@@ -8,6 +9,7 @@ import { useWatchlist } from "@/hooks/use-watchlist";
 import { apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
+import { justRegisteredStore, useJustRegistered } from "@/lib/just-registered";
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -50,6 +52,12 @@ function ProfilePage() {
   const { data: universe } = useUniverse();
   const { symbols: watchlist } = useWatchlist();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
+
+  // Set by the register branch of the login gate. When true this page is the last step of
+  // signing up rather than settings someone navigated to, which changes the framing and adds
+  // an explicit way out -- see lib/just-registered.ts for why it is not persisted.
+  const justRegistered = useJustRegistered();
 
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -103,7 +111,7 @@ function ProfilePage() {
     <AppShell aiContext="Profile">
       <div className="mb-5">
         <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-          Profile
+          {justRegistered ? "Welcome" : "Profile"}
         </div>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight">What you work on</h1>
         <p className="mono mt-1 text-[11.5px] text-muted-foreground">
@@ -111,6 +119,17 @@ function ProfilePage() {
           comes first.
           {layout.personalised ? ` Currently arranged for ${layout.because}.` : ""}
         </p>
+        {/* Said once, plainly, at the only moment a user is entitled to think this is a required
+            step. Nothing below is mandatory and the button at the foot of the page works with
+            every choice left untouched, so claiming otherwise would be a rule the backend does
+            not have. */}
+        {justRegistered && (
+          <p className="mt-2 text-[11.5px] text-muted-foreground">
+            Your account is ready. Answering these three questions now means the terminal opens
+            closer to your work — but none of it is required, and you can change any of it later
+            from the badge in the top-right.
+          </p>
+        )}
       </div>
 
       {/* Sub-plan 6.6: proposed, never applied. */}
@@ -195,6 +214,25 @@ function ProfilePage() {
           Show the welcome panel again
         </button>
       </Section>
+
+      {/* Only during signup. On an ordinary visit the tab strip is the way out and a button
+          duplicating it would just be a second, worse OVERVIEW tab. */}
+      {justRegistered && (
+        <div className="hairline-t mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 pt-4">
+          <button
+            onClick={() => {
+              justRegisteredStore.set(false);
+              navigate({ to: "/" });
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-4 text-[12.5px] font-semibold text-primary-foreground transition hover:opacity-90"
+          >
+            Continue to terminal <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+          <p className="text-[11px] text-muted-foreground">
+            The grid takes a few minutes to fill on a cold start — panels say so while they load.
+          </p>
+        </div>
+      )}
     </AppShell>
   );
 }
