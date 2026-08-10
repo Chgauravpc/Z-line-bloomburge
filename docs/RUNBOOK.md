@@ -501,6 +501,29 @@ here because it will otherwise be reported as one.
 | `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
 | An empty grid under `npm run dev`, with the socket reconnecting forever and **no console error naming a cause** | AC11's Origin check refusing the WebSocket upgrade (`4403`) — but `quotes-stream.ts` and `messages-stream.ts` both ignore the close code in `onclose` and just retry on a fixed timer, so this does not look like an origin problem. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
 
+### 4.9 Supabase project paused — everything looks healthy and no one can log in (AUTH15)
+
+The failure mode a free-tier Supabase project creates once AUTH1 makes Supabase Auth the sole
+identity provider. A project on the free plan **pauses itself after roughly a week with no
+activity** — a normal Supabase behaviour, not an incident on their end.
+
+**Symptom, and why it is confusing:** the Hostinger VPS keeps running and keeps answering
+`/api/healthz`/`/api/readyz` perfectly, because those checks never touch Supabase (§3). Every
+login attempt fails, for every user including the admin, with no distinguishing error the
+frontend surfaces specially — it looks identical to a generic auth failure. There is nothing
+in `zlcg`'s own logs pointing at Supabase, because the VPS-side code has nothing to log beyond
+"the token request failed."
+
+**Fix:** un-pause the project from the Supabase dashboard. Takes a minute or two to come back;
+existing sessions whose access token has not yet expired keep working the whole time (see
+AUTH13 for the general shape of "Supabase is unreachable" — a pause is one specific cause of
+that same class of outage).
+
+**Prevention, not recovery:** this is exactly why the Pro plan is a launch requirement, not a
+nice-to-have — see "Before the first TLS deploy" below. Pro-tier projects do not pause on
+inactivity. Free tier is the right choice only while still building, where a pause is
+survivable and self-inflicted (just log back into the dashboard).
+
 ---
 
 ## 5. Recovery
@@ -827,6 +850,7 @@ deliberately, not something to flip because the code now supports it.
 | Set `ZLCG_TRUST_PROXY_IP=true` **only** if the reverse proxy in front sets `X-Forwarded-For` itself | An unconditionally trusted XFF defeats every per-IP rate limit (login, register) with one request header. Off by default for exactly that reason. |
 | Decide `ZLCG_REGISTRATION_MODE` | `invite` (default) needs `admin_cli.py mint-invite` per person; `closed` once everyone is in; `open` only for a deployment that genuinely wants self-serve signup (see the Supabase-adoption trigger table below). |
 | Confirm Supabase backups/PITR are actually configured for this project | §5.1 — accounts, sessions and E2EE key material live there now. Backups are a dashboard setting, not automatic just because the project exists. |
+| **Upgrade the Supabase project to the Pro plan** | AUTH15. A free-tier project pauses after roughly a week of inactivity. Under the pre-AUTH1 architecture that only cost a rebuildable cache; now that Supabase Auth is the sole identity provider, a paused project means **nobody can log in, including the admin** — see §4.9 for the symptom. Free tier is fine during the build, where a pause is survivable and just means restarting it from the dashboard; it is not fine once this is the only door into the terminal. Do this before the first real user, not after the first support ticket. |
 | Bootstrap the first admin | The very first registration on an empty database becomes one automatically. On an EXISTING database, `python -m server.admin_cli grant-admin <username>` instead. |
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
