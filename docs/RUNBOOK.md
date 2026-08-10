@@ -886,6 +886,35 @@ deliberately, not something to flip because the code now supports it.
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
 | Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
+| Confirm the rotation record below is current | AUTH14. Two top-severity secrets now exist (the Supabase service-role key, `DATABASE_URL`); a compromise of either is a full identity-store or full-application-data breach respectively. |
+
+### Secrets & rotation record (AUTH14)
+
+Two secrets carry the same severity, for different reasons, and each needs a named owner —
+not because ownership changes how they're handled today, but because "someone should rotate
+this" with no name attached is how a secret goes three years without ever being rotated.
+
+| Secret | Why it's top severity | Owner | Last rotated | Next rotation |
+|---|---|---|---|---|
+| Supabase service-role key | Bypasses every RLS policy on the Supabase project outright — full identity-store compromise if it ever reaches a browser or the SPA bundle. **Never** the `anon`/publishable key, which is the only Supabase key any frontend code may hold. | Clinton | — | TBD before launch — no fixed cadence decided yet |
+| `DATABASE_URL` | Grants read AND write on every user's application data (SEC2) — messages, keys, positions, profile, audit log, all of it, for every account at once. | Clinton | — | TBD before launch — no fixed cadence decided yet |
+
+**This table is the record, not a formality — keep it current when either secret actually
+rotates.** Both are the same category of secret DATABASE_URL always was (§9's "API keys" row:
+environment only, read at call time or import time, never written to disk), just re-stated
+here on their own because AUTH1/AUTH14 raise them to a severity the general API-keys row
+never called out explicitly.
+
+**Do not trust the convention that the service-role key never reaches the frontend — check
+the built bundle.** No frontend code uses a Supabase client yet, so there is nothing to leak
+today; this is a guard against the day a Supabase client is added to `zentinel-ai/` and
+someone reaches for the wrong key out of habit (the service-role key is the one that "just
+works" locally with none of RLS's friction, which is exactly the trap). CI's `frontend` job
+now greps `dist/client/` for Supabase's `sb_secret` key prefix and fails the build if it
+appears anywhere in the shipped bundle — see `.github/workflows/tests.yml`'s `frontend` job,
+step "Scan the built bundle for a leaked Supabase secret key". A real service-role key set as
+a `VITE_*` build-time env var would also be caught the same way, since Vite inlines any
+`VITE_*` variable directly into the built JS.
 
 ### Client-IP trust model (RL9)
 

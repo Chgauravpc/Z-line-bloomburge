@@ -348,6 +348,19 @@ jobs:
       - name: Verify the build output
         run: test -f dist/client/_shell.html && test -d dist/client/assets
 
+      # AUTH14. The Supabase service-role key bypasses every RLS policy and must never reach
+      # a browser -- only the anon/publishable key may. No frontend code holds a Supabase
+      # client yet, so this has nothing to catch today; it exists so the day one is added, a
+      # `VITE_*` env var pointed at the wrong key fails the build instead of shipping. Vite
+      # inlines any `VITE_*` value directly into the built JS, which is exactly why this scans
+      # the OUTPUT rather than trusting that nobody would do that on purpose.
+      - name: Scan the built bundle for a leaked Supabase secret key
+        run: |
+          if grep -r "sb_secret" dist/client/ --include="*.js" -l; then
+            echo "::error::Supabase secret-role key prefix (sb_secret) found in the built frontend bundle -- see docs/RUNBOOK.md's Secrets & rotation record (AUTH14)"
+            exit 1
+          fi
+
       # Advisory only (O7, S7): `npm ci --no-audit` above disabled the install-time check
       # because npm audit fails on transitive advisories with no available fix -- confirmed
       # live, brace-expansion via eslint's own dependency chain, fixable only by an eslint
