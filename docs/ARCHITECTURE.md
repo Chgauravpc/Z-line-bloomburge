@@ -589,6 +589,34 @@ show a depth-ladder-shaped panel without one.
 | Copilot ↔ `zlcg.db` | No copilot code path imports `server.db`. Backstopped by the `ATTACH` denial above — **the file split alone was not sufficient**, see §6 |
 | Copilot ↔ filesystem | No file-read tool exists. The copilot reaches cache keys, `ferc.db`'s curated objects, and `sec_client`'s public fetches — nothing else |
 
+**AUTH3 — the password is key material, not just a credential, and AUTH1 just made that
+constraint live rather than hypothetical.** The Olm pickle key wrapping every local session
+(`messenger.ts:79-98`, `derivePickleKey`) is PBKDF2-SHA256 over the user's **password**,
+150,000 iterations, and since HRD4 that same key also unlocks the encrypted IndexedDB message
+log. There is no way to decrypt local message history except by re-deriving this key from the
+plaintext password — the server holds ciphertext only, by design (Message content row above),
+so there is nothing there to recover from either. AUTH1 has just introduced a provider that
+can authenticate a user **without** the password ever passing through anything that could
+re-derive it.
+
+**Until AUTH4 resolves this, the following Supabase sign-in methods are disabled and must stay
+disabled:** Magic Link, every OAuth provider (Google, GitHub, etc.), phone/SMS OTP, and SAML
+SSO. Only `signInWithPassword` (email + password) may be enabled in the Supabase project's
+Auth settings. Each disabled method either never puts the plaintext password in the browser at
+all (magic link, OAuth, SSO) or replaces it through a channel this app's code never sees (a
+provider-side password reset) — any of them succeeding is cryptographic data loss, not an
+inconvenience.
+
+**The failure mode is silent, which is why this is written down before it can happen rather
+than after.** A user whose message history has gone dark because of a sign-in method looks,
+from every angle the terminal exposes, identical to a user with ordinary empty history — no
+error, no warning, nothing to click, and nothing to point at afterward. AUTH4 is the row that
+decides the actual long-term fix (restrict sign-in to password plus an app-owned reset flow
+that re-wraps the key, or move the pickle key off the password entirely onto a device-held key
+with a recovery phrase); this entry exists only to make sure the fact is on record before that
+decision, not discovered by whoever enables a sign-in method in a dashboard because it looked
+like ordinary configuration.
+
 All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
 2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).
 The XSS guarantee was checked in a real browser: an `<img onerror=…>` in a
