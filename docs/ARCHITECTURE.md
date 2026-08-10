@@ -599,23 +599,46 @@ so there is nothing there to recover from either. AUTH1 has just introduced a pr
 can authenticate a user **without** the password ever passing through anything that could
 re-derive it.
 
-**Until AUTH4 resolves this, the following Supabase sign-in methods are disabled and must stay
-disabled:** Magic Link, every OAuth provider (Google, GitHub, etc.), phone/SMS OTP, and SAML
-SSO. Only `signInWithPassword` (email + password) may be enabled in the Supabase project's
-Auth settings. Each disabled method either never puts the plaintext password in the browser at
-all (magic link, OAuth, SSO) or replaces it through a channel this app's code never sees (a
-provider-side password reset) — any of them succeeding is cryptographic data loss, not an
-inconvenience.
+**The following Supabase sign-in methods are disabled and must stay disabled, permanently —
+not just until AUTH4, since AUTH4 is now decided (below) and this is the decision, not an
+interim measure:** Magic Link, every OAuth provider (Google, GitHub, etc.), phone/SMS OTP, and
+SAML SSO. Only `signInWithPassword` (email + password) may be enabled in the Supabase
+project's Auth settings. Each disabled method either never puts the plaintext password in the
+browser at all (magic link, OAuth, SSO) or replaces it through a channel this app's code never
+sees (a provider-side password reset) — any of them succeeding is cryptographic data loss, not
+an inconvenience. **Disabling them in the Supabase dashboard's Auth settings is a manual step,
+not yet confirmed done as of this writing** — add it to the "Before the first TLS deploy"
+checklist in RUNBOOK.md and check it off there once verified, the same way AUTH15's Pro-plan
+upgrade is tracked.
 
-**The failure mode is silent, which is why this is written down before it can happen rather
+**The failure mode is silent, which is why this was written down before it could happen rather
 than after.** A user whose message history has gone dark because of a sign-in method looks,
 from every angle the terminal exposes, identical to a user with ordinary empty history — no
-error, no warning, nothing to click, and nothing to point at afterward. AUTH4 is the row that
-decides the actual long-term fix (restrict sign-in to password plus an app-owned reset flow
-that re-wraps the key, or move the pickle key off the password entirely onto a device-held key
-with a recovery phrase); this entry exists only to make sure the fact is on record before that
-decision, not discovered by whoever enables a sign-in method in a dashboard because it looked
-like ordinary configuration.
+error, no warning, nothing to click, and nothing to point at afterward.
+
+**AUTH4 — decided: password-only sign-in, with an app-owned password-reset flow that re-wraps
+the key.** The two options this section used to leave open: restrict sign-in to
+`signInWithPassword` and own the reset flow end to end (cheaper, permanently forecloses SSO),
+or move the pickle key off the password entirely onto a device-held key with a recovery phrase
+(more work, keeps passwordless/SSO options open). **Chosen: the first** — password-only,
+app-owned reset. The primitive that flow will call already exists and is tested:
+`OlmMessenger.rewrapPickleKey(oldPassword, newPassword)` in `messenger.ts` re-pickles the Olm
+account, every peer session, and re-encrypts every stored message under a key derived from the
+new password — all in one atomic IndexedDB transaction (`idbPutMany`), so an interrupted or
+failed call leaves every local key exactly as it was under the OLD password, never a mix of
+old and new. Covered by `messenger.test.ts` against real Olm WASM and a real (in-memory)
+IndexedDB: a full round trip (old messages and an existing session both survive and remain
+usable after re-wrap, verified by a second peer actually decrypting a post-rewrap message), a
+wrong-old-password refusal that mutates nothing on disk, and a legacy plaintext row passed
+through untouched.
+
+**Not yet wired into anything, because there is nothing to wire it into yet.** No frontend
+code calls into Supabase for sign-in at all — AUTH12 (WebSocket/cookie token transport) and an
+actual Supabase-backed sign-in UI need to exist first. `rewrapPickleKey` is built and proven
+standalone now, the same way AUTH2's JWT verifier was, so that flow is "call this" rather than
+"invent this alongside everything else it needs." The actual reset-flow UI — the page that
+collects the old and new password together and calls `rewrapPickleKey` before handing off to
+Supabase's own `updateUser` — is separate follow-up work once that UI exists to build.
 
 All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
 2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).
