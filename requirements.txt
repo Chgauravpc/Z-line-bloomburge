@@ -31,3 +31,9 @@ starlette==1.3.1
 # installs from (see Dockerfile), and STATE_BACKEND is an env var a deployment can set without
 # a rebuild.
 redis==8.1.0
+
+# AUTH2. server/supabase_auth.py's local verification of Supabase-issued JWTs -- signature,
+# algorithm allow-list (refuses alg=none structurally), issuer/audience/exp/nbf. [crypto]
+# pulls in `cryptography` for the ES256 keys Supabase's JWKS actually serves; already present
+# transitively today, pinned directly here because this module now depends on it outright.
+PyJWT[crypto]==2.13.0
