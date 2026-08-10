@@ -7,6 +7,7 @@ only path from the LLM to a workbook, so if that path refuses to guess, nothing 
 
 import csv
 import io
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -275,7 +276,12 @@ def test_download_serves_the_workbook_with_the_right_content_type(authed):
 def test_download_of_someone_elses_token_404s_identically_to_an_expired_one(authed):
     """A distinguishable response would be an oracle telling an attacker which tokens exist."""
     client, owner_id = authed
-    s = model_copilot.Session(None, owner_id=owner_id + 1000)  # a different owner
+    # A fresh uuid4 rather than `owner_id + 1000`: AUTH5 made owner ids UUIDs, which have no
+    # arithmetic. `uuid4()` is a stronger statement of intent anyway -- "some other owner",
+    # not "the neighbouring id" -- and the collision probability is nil.
+    other_owner = uuid4()
+    assert other_owner != owner_id
+    s = model_copilot.Session(None, owner_id=other_owner)
     model_copilot._build_model(s, good_spec())
     res = client.get(f"/api/model/download/{s.download['token']}")
     expired = client.get("/api/model/download/nope")

@@ -11,7 +11,11 @@ the user rebuilds in one turn. Under `STATE_BACKEND=redis` (O1), an upload minte
 process is now visible to a build request landed on another -- the exact "downloads roughly
 half the time" failure `docs/RUNBOOK.md` names is what this closes, once that's turned on.
 
-**A3.** Every entry is bound to the `owner` (a `users.id`) who created it. The token itself
+**A3.** Every entry is bound to the `owner` (a `users.id`, a UUID since AUTH5) who created
+it. Under `STATE_BACKEND=redis` that value round-trips through `pickle`, not JSON, so a
+`UUID` comes back as a `UUID` and the `entry[1] != owner` identity check below still compares
+like with like -- a JSON-encoding backend would return a `str`, silently match nothing, and
+turn every cross-process download into a 404. The token itself
 was never guessable (`secrets.token_urlsafe(16)`, 128 bits) -- what owner-binding fixes is a
 *shared* URL, a far more likely leak than a brute force. `owner` is required on both `put`
 and `get`, never defaulted: a defaulted `owner=None` that matched everything would be a hole
@@ -27,6 +31,7 @@ import itertools
 import secrets
 import threading
 import time
+from uuid import UUID
 
 from server import config
 from server.state_backend import kv_backend
@@ -64,7 +69,7 @@ class TTLStore:
             key, _exp = live.pop(0)
             self._backend.delete(key)
 
-    def put(self, value, *, owner: int | None) -> str:
+    def put(self, value, *, owner: UUID | None) -> str:
         token = secrets.token_urlsafe(16)
         now = time.time()
         with self._lock:
@@ -75,7 +80,7 @@ class TTLStore:
             self._reap(now)
         return token
 
-    def get(self, token: str, *, owner: int | None):
+    def get(self, token: str, *, owner: UUID | None):
         """None when the token is missing, expired, OR owned by someone else. A token owned
         by another user must be indistinguishable from an expired one -- a caller that could
         tell the difference would have an oracle for which tokens exist."""
