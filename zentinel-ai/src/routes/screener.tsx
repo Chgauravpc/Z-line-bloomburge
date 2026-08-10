@@ -1,12 +1,31 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { useUniverse } from "@/hooks/use-universe";
 import { useProfile } from "@/hooks/use-profile";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { fmtCompact, fmtNum } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
-import { Filter, Search, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import {
+  CAP_BANDS,
+  CAP_BAND_TITLES,
+  MOVE_FILTERS,
+  PE_FILTERS,
+  toggleSort,
+  type CapBandKey,
+  type MoveKey,
+  type PeKey,
+  type SortDir,
+} from "@/lib/market-filters";
+import {
+  SortableTh,
+  SectorLabel,
+  WatchStarButton,
+  TickerLink,
+  SearchBox,
+  LabeledSelect,
+} from "@/components/market-table-bits";
 
 export const Route = createFileRoute("/screener")({
   head: () => ({
@@ -33,64 +52,31 @@ export const Route = createFileRoute("/screener")({
  * backend pipeline that does not exist, and a decorative tag claiming otherwise was the
  * whole problem with the old version.
  *
- * Market cap (`mc`) arrives in billions of dollars (AAPL ~= 4709.6).
+ * Filter definitions and table pieces are shared with universe-table.tsx via
+ * lib/market-filters.ts and components/market-table-bits.tsx -- see those files' docstrings
+ * for why: this page and OVERVIEW render the same data and had drifted into duplicated (and
+ * in one case incorrect -- the page title used to be a hardcoded string regardless of which
+ * cap band was selected) copies of the same filters.
  */
 
-// Every band but "All" requires a known cap: an unknown market cap is not "small", and
-// coalescing it to 0 wrongly dropped names like KR into the <$2B band.
-const CAP_BANDS = {
-  All: () => true,
-  "Mega · >$200B": (mc: number | null) => mc != null && mc > 200,
-  "Large · $10–200B": (mc: number | null) => mc != null && mc >= 10 && mc <= 200,
-  "Small & Mid · <$10B": (mc: number | null) => mc != null && mc < 10,
-  "Mid · $2–10B": (mc: number | null) => mc != null && mc >= 2 && mc < 10,
-  "Small · <$2B": (mc: number | null) => mc != null && mc < 2,
-} as const;
-
-const MOVE_FILTERS = {
-  All: () => true,
-  Gainers: (chg: number) => chg > 0,
-  Losers: (chg: number) => chg < 0,
-  "Big movers · ±3%": (chg: number) => Math.abs(chg) >= 3,
-} as const;
-
-const PE_FILTERS = {
-  All: () => true,
-  "Profitable (P/E > 0)": (pe: number | null) => pe != null && pe > 0,
-  "Value · P/E < 15": (pe: number | null) => pe != null && pe > 0 && pe < 15,
-  "P/E 15–30": (pe: number | null) => pe != null && pe >= 15 && pe <= 30,
-  "Growth · P/E > 30": (pe: number | null) => pe != null && pe > 30,
-} as const;
-
 type SortKey = "t" | "p" | "chg" | "mc" | "pe";
-
-/** How each sortable column reads a value; nulls sort last regardless of direction. */
-const SORT_VALUE: Record<SortKey, (r: ScreenerRow) => number | string | null> = {
-  t: (r) => r.t,
-  p: (r) => r.price,
-  chg: (r) => r.chg,
-  mc: (r) => r.mc,
-  pe: (r) => r.pe,
-};
-
 type ScreenerRow = UniverseItem & { price: number; chg: number };
 
 const MAX_ROWS = 400;
-const DEFAULT_CAP: keyof typeof CAP_BANDS = "Small & Mid · <$10B";
+const DEFAULT_CAP: CapBandKey = "Small & Mid · <$10B";
 
 function ScreenerPage() {
   const { data: universe } = useUniverse();
   const quotes = useQuoteStream();
+  const { symbols: watched, toggle: toggleWatchlist } = useWatchlist();
+  const watchedSet = useMemo(() => new Set(watched), [watched]);
 
   const [q, setQ] = useState("");
   const [sector, setSector] = useState("All");
-  const [cap, setCap] = useState<keyof typeof CAP_BANDS>(DEFAULT_CAP);
-  const [move, setMove] = useState<keyof typeof MOVE_FILTERS>("All");
-  const [pe, setPe] = useState<keyof typeof PE_FILTERS>("All");
-  const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({
-    key: "mc",
-    dir: "desc",
-  });
+  const [cap, setCap] = useState<CapBandKey>(DEFAULT_CAP);
+  const [move, setMove] = useState<MoveKey>("All");
+  const [pe, setPe] = useState<PeKey>("All");
+  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "mc", dir: "desc" });
 
   const sectors = useMemo(
     () => ["All", ...Array.from(new Set((universe ?? []).map((r) => r.s))).sort()],
@@ -136,7 +122,17 @@ function ScreenerPage() {
         (needle === "" || r.t.toLowerCase().includes(needle) || r.n.toLowerCase().includes(needle)),
     );
 
-    const read = SORT_VALUE[sort.key];
+    const dir = sort.dir === "asc" ? 1 : -1;
+    const read = (r: ScreenerRow): number | string | null =>
+      sort.key === "t"
+        ? r.t
+        : sort.key === "p"
+          ? r.price
+          : sort.key === "chg"
+            ? r.chg
+            : sort.key === "mc"
+              ? r.mc
+              : r.pe;
     rows.sort((a, b) => {
       const av = read(a);
       const bv = read(b);
@@ -144,22 +140,15 @@ function ScreenerPage() {
       if (av == null) return 1; // nulls always last
       if (bv == null) return -1;
       if (typeof av === "string" || typeof bv === "string") {
-        const cmp = String(av).localeCompare(String(bv));
-        return sort.dir === "asc" ? cmp : -cmp;
+        return String(av).localeCompare(String(bv)) * dir;
       }
-      return sort.dir === "asc" ? av - bv : bv - av;
+      return (av - bv) * dir;
     });
     return rows;
   }, [priced, q, sector, cap, move, pe, sort]);
 
   const shown = filtered.slice(0, MAX_ROWS);
-
-  const toggleSort = (key: SortKey) =>
-    setSort((s) =>
-      s.key === key
-        ? { key, dir: s.dir === "asc" ? "desc" : "asc" }
-        : { key, dir: key === "t" ? "asc" : "desc" },
-    );
+  const onSort = (key: SortKey) => setSort((s) => toggleSort(s, key, key === "t" ? "asc" : "desc"));
 
   const reset = () => {
     setQ("");
@@ -180,9 +169,7 @@ function ScreenerPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Screener
           </div>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            Small &amp; Mid Cap Companies
-          </h1>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">{CAP_BAND_TITLES[cap]}</h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             {filtered.length} of {priced.length} names
             {filtered.length > MAX_ROWS ? ` · showing top ${MAX_ROWS}` : ""} · live prices
@@ -199,30 +186,25 @@ function ScreenerPage() {
         )}
       </div>
 
-      <div className="mb-3 flex flex-wrap gap-2">
-        <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
-          <Search className="h-3.5 w-3.5 text-muted-foreground" />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Symbol or name"
-            className="w-44 bg-transparent text-[12.5px] outline-none placeholder:text-muted-foreground/70"
-          />
-        </div>
-        <SelectFilter icon value={sector} onChange={setSector} options={sectors} />
-        <SelectFilter
+      <div className="mb-3 flex flex-wrap items-end gap-2">
+        <SearchBox value={q} onChange={setQ} placeholder="Symbol or name" widthClassName="w-44" />
+        <LabeledSelect label="Sector" value={sector} onChange={setSector} options={sectors} />
+        <LabeledSelect
+          label="Cap"
           value={cap}
-          onChange={(v) => setCap(v as keyof typeof CAP_BANDS)}
+          onChange={(v) => setCap(v as CapBandKey)}
           options={Object.keys(CAP_BANDS)}
         />
-        <SelectFilter
+        <LabeledSelect
+          label="Move"
           value={move}
-          onChange={(v) => setMove(v as keyof typeof MOVE_FILTERS)}
+          onChange={(v) => setMove(v as MoveKey)}
           options={Object.keys(MOVE_FILTERS)}
         />
-        <SelectFilter
+        <LabeledSelect
+          label="P/E"
           value={pe}
-          onChange={(v) => setPe(v as keyof typeof PE_FILTERS)}
+          onChange={(v) => setPe(v as PeKey)}
           options={Object.keys(PE_FILTERS)}
         />
       </div>
@@ -233,36 +215,60 @@ function ScreenerPage() {
             <caption className="sr-only">Screener results</caption>
             <thead className="bg-surface/60 text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
               <tr className="hairline-b">
-                <SortHeader label="Symbol" col="t" sort={sort} onClick={toggleSort} align="left" />
+                <th scope="col" className="w-8 px-2 py-2" />
+                <SortableTh
+                  label="Symbol"
+                  active={sort.key === "t"}
+                  dir={sort.dir}
+                  onClick={() => onSort("t")}
+                  align="left"
+                />
                 <th scope="col" className="px-4 py-2 text-left font-medium">
                   Sector
                 </th>
-                <SortHeader label="Price" col="p" sort={sort} onClick={toggleSort} align="right" />
-                <SortHeader
+                <SortableTh
+                  label="Price"
+                  active={sort.key === "p"}
+                  dir={sort.dir}
+                  onClick={() => onSort("p")}
+                  align="right"
+                />
+                <SortableTh
                   label="Chg %"
-                  col="chg"
-                  sort={sort}
-                  onClick={toggleSort}
+                  active={sort.key === "chg"}
+                  dir={sort.dir}
+                  onClick={() => onSort("chg")}
                   align="right"
                 />
-                <SortHeader
+                <SortableTh
                   label="Mkt Cap"
-                  col="mc"
-                  sort={sort}
-                  onClick={toggleSort}
+                  active={sort.key === "mc"}
+                  dir={sort.dir}
+                  onClick={() => onSort("mc")}
                   align="right"
                 />
-                <SortHeader label="P/E" col="pe" sort={sort} onClick={toggleSort} align="right" />
+                <SortableTh
+                  label="P/E"
+                  active={sort.key === "pe"}
+                  dir={sort.dir}
+                  onClick={() => onSort("pe")}
+                  align="right"
+                />
               </tr>
             </thead>
             <tbody>
               {shown.map((r) => (
-                <ScreenerRowView key={r.t} r={r} />
+                <ScreenerRowView
+                  key={r.t}
+                  r={r}
+                  watched={watchedSet.has(r.t)}
+                  toggleWatchlist={toggleWatchlist}
+                />
               ))}
               {shown.length === 0 && (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="px-4 py-10 text-center text-[12px] text-muted-foreground"
                   >
                     No names match these filters.
@@ -283,17 +289,30 @@ function ScreenerPage() {
  * of which symbol actually moved. Memoize on the fields that actually change tick-to-tick.
  */
 const ScreenerRowView = memo(
-  function ScreenerRowView({ r }: { r: ScreenerRow }) {
+  function ScreenerRowView({
+    r,
+    watched,
+    toggleWatchlist,
+  }: {
+    r: ScreenerRow;
+    watched: boolean;
+    toggleWatchlist: (symbol: string) => void;
+  }) {
     const up = r.chg >= 0;
     return (
       <tr className="hairline-t transition hover:bg-surface">
-        <td className="px-4 py-2.5">
-          <Link to="/company/$symbol" params={{ symbol: r.t }} className="flex items-center gap-2">
-            <span className="mono text-[12.5px] font-semibold text-foreground">{r.t}</span>
-            <span className="max-w-[220px] truncate text-[11px] text-muted-foreground">{r.n}</span>
-          </Link>
+        <td className="px-2 py-2.5 text-center">
+          <WatchStarButton watched={watched} onToggle={() => toggleWatchlist(r.t)} />
         </td>
-        <td className="px-4 py-2.5 text-[11px] text-muted-foreground">{r.s}</td>
+        <td className="px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <TickerLink symbol={r.t} />
+            <span className="max-w-[220px] truncate text-[11px] text-muted-foreground">{r.n}</span>
+          </div>
+        </td>
+        <td className="px-4 py-2.5">
+          <SectorLabel sector={r.s} />
+        </td>
         <td className="mono px-4 py-2.5 text-right text-[12.5px]">{fmtNum(r.price)}</td>
         <td className={`mono px-4 py-2.5 text-right text-[12px] ${up ? "text-up" : "text-down"}`}>
           {up ? "+" : ""}
@@ -309,67 +328,10 @@ const ScreenerRowView = memo(
     );
   },
   (prev, next) =>
+    prev.watched === next.watched &&
     prev.r.t === next.r.t &&
     prev.r.price === next.r.price &&
     prev.r.chg === next.r.chg &&
     prev.r.mc === next.r.mc &&
     prev.r.pe === next.r.pe,
 );
-
-function SelectFilter({
-  value,
-  onChange,
-  options,
-  icon,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  options: string[];
-  icon?: boolean;
-}) {
-  return (
-    <div className="flex h-9 items-center gap-2 rounded-md border border-hairline bg-card px-3">
-      {icon && <Filter className="h-3.5 w-3.5 text-muted-foreground" />}
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="bg-transparent text-[12.5px] outline-none"
-      >
-        {options.map((o) => (
-          <option key={o}>{o}</option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
-function SortHeader({
-  label,
-  col,
-  sort,
-  onClick,
-  align,
-}: {
-  label: string;
-  col: SortKey;
-  sort: { key: SortKey; dir: "asc" | "desc" };
-  onClick: (c: SortKey) => void;
-  align: "left" | "right";
-}) {
-  const active = sort.key === col;
-  const Icon = !active ? ArrowUpDown : sort.dir === "asc" ? ArrowUp : ArrowDown;
-  return (
-    <th
-      scope="col"
-      className={`px-4 py-2 font-medium ${align === "right" ? "text-right" : "text-left"}`}
-    >
-      <button
-        onClick={() => onClick(col)}
-        className={`inline-flex items-center gap-1 uppercase ${align === "right" ? "flex-row-reverse" : ""} ${active ? "text-foreground" : "hover:text-foreground"}`}
-      >
-        {label}
-        <Icon className="h-3 w-3" />
-      </button>
-    </th>
-  );
-}

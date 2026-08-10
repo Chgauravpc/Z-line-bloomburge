@@ -1,6 +1,6 @@
 import { memo, useMemo, useState } from "react";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { Star, Search } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { Star } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
 import { useFlash } from "@/hooks/use-flash";
@@ -8,9 +8,26 @@ import { useWatchlist } from "@/hooks/use-watchlist";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { UniverseItem } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
+import {
+  CAP_BANDS,
+  MOVE_FILTERS,
+  PE_FILTERS,
+  toggleSort,
+  type CapBandKey,
+  type MoveKey,
+  type PeKey,
+  type SortDir,
+} from "@/lib/market-filters";
+import {
+  SortableTh,
+  SectorLabel,
+  WatchStarButton,
+  TickerLink,
+  SearchBox,
+  LabeledSelect,
+} from "@/components/market-table-bits";
 
 type SortKey = "r" | "t" | "p" | "chg" | "mc" | "pe" | "div" | "beta";
-type SortDir = "asc" | "desc";
 
 function mergedRow(row: UniverseItem, live: { price: number; chg: number } | undefined) {
   return live ? { ...row, p: live.price, chg: live.chg } : row;
@@ -23,10 +40,15 @@ export function UniverseTable() {
   const watchedSet = useMemo(() => new Set(watched), [watched]);
 
   const [query, setQuery] = useState("");
-  const [sector, setSector] = useState("ALL");
+  const [sector, setSector] = useState("All");
   const [watchOnly, setWatchOnly] = useState(false);
-  const [sortKey, setSortKey] = useState<SortKey>("r");
-  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  // Screener-style filters, added alongside the existing ones -- OVERVIEW's own default stays
+  // "All" for every one of them, unlike SCREENER's narrower default, because this page's whole
+  // job is "show everything, let me sort and watch," not "start from a candidate shortlist."
+  const [cap, setCap] = useState<CapBandKey>("All");
+  const [move, setMove] = useState<MoveKey>("All");
+  const [pe, setPe] = useState<PeKey>("All");
+  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir }>({ key: "r", dir: "asc" });
 
   const sectors = useMemo(() => {
     if (!data) return [];
@@ -36,31 +58,28 @@ export function UniverseTable() {
   const rows = useMemo(() => {
     if (!data) return [];
     let out = data.map((r) => mergedRow(r, quotes[r.t]));
-    if (sector !== "ALL") out = out.filter((r) => r.s === sector);
+    if (sector !== "All") out = out.filter((r) => r.s === sector);
     if (watchOnly) out = out.filter((r) => watchedSet.has(r.t));
+    out = out.filter(
+      (r) => CAP_BANDS[cap](r.mc) && MOVE_FILTERS[move](r.chg) && PE_FILTERS[pe](r.pe),
+    );
     if (query.trim()) {
       const q = query.trim().toUpperCase();
       out = out.filter((r) => r.t.includes(q) || r.n.toUpperCase().includes(q));
     }
-    const dir = sortDir === "asc" ? 1 : -1;
+    const dir = sort.dir === "asc" ? 1 : -1;
     out = [...out].sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
+      const av = a[sort.key];
+      const bv = b[sort.key];
       if (typeof av === "string" && typeof bv === "string") return av.localeCompare(bv) * dir;
       const an = av == null ? -Infinity : Number(av);
       const bn = bv == null ? -Infinity : Number(bv);
       return (an - bn) * dir;
     });
     return out;
-  }, [data, quotes, sector, watchOnly, watchedSet, query, sortKey, sortDir]);
+  }, [data, quotes, sector, watchOnly, watchedSet, cap, move, pe, query, sort]);
 
-  const toggleSort = (key: SortKey) => {
-    if (key === sortKey) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    else {
-      setSortKey(key);
-      setSortDir("asc");
-    }
-  };
+  const onSort = (key: SortKey) => setSort((s) => toggleSort(s, key, "asc"));
 
   if (isLoading) {
     return (
@@ -79,17 +98,17 @@ export function UniverseTable() {
 
   return (
     <section className="rounded-lg border border-hairline bg-card">
-      <div className="hairline-b flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+      <div className="hairline-b flex flex-wrap items-end justify-between gap-3 px-4 py-3">
         <div>
           <h2 className="text-[13px] font-semibold text-foreground">Overview</h2>
           <p className="text-[10.5px] text-muted-foreground">
             {rows.length} of {data?.length ?? 0} companies
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-end gap-2">
           <button
             onClick={() => setWatchOnly((v) => !v)}
-            className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-medium tracking-wide uppercase transition ${
+            className={`flex h-9 items-center gap-1 rounded-md border px-2.5 text-[10.5px] font-medium tracking-wide uppercase transition ${
               watchOnly
                 ? "border-primary/60 bg-primary/10 text-primary"
                 : "border-hairline text-muted-foreground hover:text-foreground"
@@ -97,27 +116,31 @@ export function UniverseTable() {
           >
             <Star className="h-3 w-3" /> Watchlist
           </button>
-          <select
+          <LabeledSelect
+            label="Sector"
             value={sector}
-            onChange={(e) => setSector(e.target.value)}
-            className="mono rounded-md border border-hairline bg-background px-2 py-1 text-[11px] outline-none focus:border-primary"
-          >
-            <option value="ALL">All sectors</option>
-            {sectors.map((s) => (
-              <option key={s} value={s}>
-                {s}
-              </option>
-            ))}
-          </select>
-          <div className="flex items-center gap-1.5 rounded-md border border-hairline bg-background px-2 py-1">
-            <Search className="h-3 w-3 text-muted-foreground" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter…"
-              className="w-28 bg-transparent text-[11px] outline-none placeholder:text-muted-foreground/70"
-            />
-          </div>
+            onChange={setSector}
+            options={["All", ...sectors]}
+          />
+          <LabeledSelect
+            label="Cap"
+            value={cap}
+            onChange={(v) => setCap(v as CapBandKey)}
+            options={Object.keys(CAP_BANDS)}
+          />
+          <LabeledSelect
+            label="Move"
+            value={move}
+            onChange={(v) => setMove(v as MoveKey)}
+            options={Object.keys(MOVE_FILTERS)}
+          />
+          <LabeledSelect
+            label="P/E"
+            value={pe}
+            onChange={(v) => setPe(v as PeKey)}
+            options={Object.keys(PE_FILTERS)}
+          />
+          <SearchBox value={query} onChange={setQuery} placeholder="Filter…" />
         </div>
       </div>
 
@@ -129,18 +152,18 @@ export function UniverseTable() {
           <thead className="sticky top-0 z-10 bg-surface text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
             <tr className="hairline-b">
               <th scope="col" className="w-8 px-2 py-1.5" />
-              <Th
+              <SortableTh
                 label="#"
-                onClick={() => toggleSort("r")}
-                active={sortKey === "r"}
-                dir={sortDir}
+                onClick={() => onSort("r")}
+                active={sort.key === "r"}
+                dir={sort.dir}
                 align="left"
               />
-              <Th
+              <SortableTh
                 label="Sym"
-                onClick={() => toggleSort("t")}
-                active={sortKey === "t"}
-                dir={sortDir}
+                onClick={() => onSort("t")}
+                active={sort.key === "t"}
+                dir={sort.dir}
                 align="left"
               />
               <th scope="col" className="px-3 py-1.5 text-left font-medium">
@@ -149,49 +172,49 @@ export function UniverseTable() {
               <th scope="col" className="px-3 py-1.5 text-left font-medium">
                 Sector
               </th>
-              <Th
+              <SortableTh
                 label="Last"
-                onClick={() => toggleSort("p")}
-                active={sortKey === "p"}
-                dir={sortDir}
+                onClick={() => onSort("p")}
+                active={sort.key === "p"}
+                dir={sort.dir}
                 align="right"
               />
-              <Th
+              <SortableTh
                 label="Chg %"
-                onClick={() => toggleSort("chg")}
-                active={sortKey === "chg"}
-                dir={sortDir}
+                onClick={() => onSort("chg")}
+                active={sort.key === "chg"}
+                dir={sort.dir}
                 align="right"
               />
-              <Th
+              <SortableTh
                 label="MCap"
-                onClick={() => toggleSort("mc")}
-                active={sortKey === "mc"}
-                dir={sortDir}
+                onClick={() => onSort("mc")}
+                active={sort.key === "mc"}
+                dir={sort.dir}
                 align="right"
               />
-              <Th
+              <SortableTh
                 label="P/E"
-                onClick={() => toggleSort("pe")}
-                active={sortKey === "pe"}
-                dir={sortDir}
+                onClick={() => onSort("pe")}
+                active={sort.key === "pe"}
+                dir={sort.dir}
                 align="right"
               />
-              <Th
+              <SortableTh
                 label="Div"
-                onClick={() => toggleSort("div")}
-                active={sortKey === "div"}
-                dir={sortDir}
+                onClick={() => onSort("div")}
+                active={sort.key === "div"}
+                dir={sort.dir}
                 align="right"
               />
               <th scope="col" className="px-3 py-1.5 text-right font-medium">
                 52W Range
               </th>
-              <Th
+              <SortableTh
                 label="β"
-                onClick={() => toggleSort("beta")}
-                active={sortKey === "beta"}
-                dir={sortDir}
+                onClick={() => onSort("beta")}
+                active={sort.key === "beta"}
+                dir={sort.dir}
                 align="right"
               />
             </tr>
@@ -219,31 +242,6 @@ export function UniverseTable() {
         </table>
       </div>
     </section>
-  );
-}
-
-function Th({
-  label,
-  onClick,
-  active,
-  dir,
-  align,
-}: {
-  label: string;
-  onClick: () => void;
-  active: boolean;
-  dir: SortDir;
-  align: "left" | "right";
-}) {
-  return (
-    <th
-      scope="col"
-      onClick={onClick}
-      className={`cursor-pointer select-none px-3 py-1.5 font-medium hover:text-foreground ${align === "right" ? "text-right" : "text-left"}`}
-    >
-      {label}
-      {active && <span className="ml-0.5">{dir === "asc" ? "▲" : "▼"}</span>}
-    </th>
   );
 }
 
@@ -289,40 +287,17 @@ function UniverseRowImpl({
       className="hairline-t cursor-pointer transition hover:bg-surface"
     >
       <td className="px-2 py-1 text-center">
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleWatchlist(row.t);
-          }}
-          aria-label={watched ? "Remove from watchlist" : "Add to watchlist"}
-          className={
-            watched ? "text-primary" : "text-muted-foreground/40 hover:text-muted-foreground"
-          }
-        >
-          <Star className="h-3 w-3" fill={watched ? "currentColor" : "none"} />
-        </button>
+        <WatchStarButton watched={watched} onToggle={() => toggleWatchlist(row.t)} />
       </td>
       <td className="mono px-3 py-1 text-[11px] text-muted-foreground">{row.r}</td>
       <td className="px-3 py-1">
-        {/* Kept as a real Link, not just relying on the row's onClick -- this is what lets a
-            row still be reachable by keyboard Tab, and still support middle-click/ctrl-click
-            to open in a new tab, neither of which a div-level onClick alone provides. */}
-        <Link
-          to="/company/$symbol"
-          params={{ symbol: row.t }}
-          onClick={(e) => e.stopPropagation()}
-          className="mono text-[12px] font-semibold text-foreground hover:text-primary"
-        >
-          {row.t}
-        </Link>
+        <TickerLink symbol={row.t} />
       </td>
       <td className="max-w-[180px] truncate px-3 py-1 text-[11.5px] text-muted-foreground">
         {row.n}
       </td>
       <td className="px-3 py-1">
-        <span className="mono rounded border border-hairline px-1.5 py-0.5 text-[9.5px] tracking-wider text-muted-foreground uppercase">
-          {row.s}
-        </span>
+        <SectorLabel sector={row.s} />
       </td>
       <td className={`mono px-3 py-1 text-right text-[12px] text-foreground ${priceFlash}`}>
         {row.p != null ? fmtNum(row.p) : "—"}
