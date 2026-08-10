@@ -21,6 +21,25 @@ export type SurfaceDefaults = {
   alertThresholdPct: number;
 };
 
+export type WorkflowStep = {
+  /** A flat surface, resolved to a route by the CLIENT (lib/tabs.ts) -- never routed by the
+   * server. Mutually exclusive with `route`. */
+  surface: string | null;
+  /** A parameterised route with one named `slot`, filled from the carried subject. */
+  route: string | null;
+  slot: string | null;
+  /** "" for a surface step -- the client already owns that label; never invented here. */
+  label: string;
+  /** Why this step is in the sequence. The rail is a bookmark list without this. */
+  why: string;
+};
+
+export type Workflow = {
+  intent: string | null;
+  label: string;
+  steps: WorkflowStep[];
+};
+
 export type ProfileResponse = {
   profile: { role: string | null; intent: string | null; industries: string[] };
   layout: SurfaceLayout;
@@ -30,6 +49,9 @@ export type ProfileResponse = {
     intents: Record<string, string>;
     industries: string[];
   };
+  /** Optional on purpose: a frontend deployed ahead of the backend must not crash on its
+   * absence (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md sections 10.3, 12). */
+  workflow?: Workflow;
 };
 
 export const profileRepository = {
