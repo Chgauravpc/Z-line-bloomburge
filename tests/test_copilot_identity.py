@@ -1,14 +1,21 @@
-"""The copilots know who is asking -- and still answer when nobody is.
+"""The copilot HANDLERS still answer when nobody is logged in -- at the handler layer only.
 
 P1-c of the adaptive terminal (CLAUDE.md section 6.2). This step makes identity AVAILABLE in the
 two copilot endpoints and changes no answer; consuming it is section 6.4.
 
-The assertion that matters is the anonymous one. Everything except the MSG tab works logged-out
-today, and the easy mistake here is `get_current_user`, which turns the AI console into a 401 for
-every anonymous visitor -- a worse product than no personalisation at all. So `None` is an
-ordinary supported state rather than a failure, and these tests pin the behaviour (a real answer
-comes back) rather than the wiring (a dependency is declared), because only the first of those is
-what anyone actually cares about.
+**AUTH10 correction.** This file's `app_client` fixture mounts a BARE router
+(`FastAPI(); app.include_router(copilot.router)`), the same pattern
+`tests/test_auth_authorization.py`'s own docstring warns about: a dependency added at
+`include_router()` in `server/main.py` reaches nothing mounted this way. Since A1,
+`server/main.py` wires `copilot.router`/`model_copilot.router` through the strict
+`AUTHENTICATED` dependency -- so in the REAL, wired app, an anonymous caller gets a 401 before
+`ask`/`chat` ever runs, and `tests/test_auth_authorization.py` is what pins that. Everything
+below tests a narrower, still-true claim: the handlers THEMSELVES declare the optional
+dependency and degrade gracefully to `user=None` if that router-level guard is ever removed or
+if this router is ever mounted somewhere it isn't. That is worth pinning on its own -- the
+easy mistake inside the handler is still `get_current_user`, which would 401 unconditionally
+regardless of what wraps it -- but it is no longer, and should not be read as, a description of
+what an anonymous production caller experiences today.
 """
 
 import pytest
@@ -53,8 +60,11 @@ _ENDPOINTS = [
 
 
 @pytest.mark.parametrize("path,body", _ENDPOINTS)
-def test_an_anonymous_question_still_gets_a_real_answer(app_client, path, body):
-    """The regression that matters. `get_current_user` here would 401 every logged-out visitor."""
+def test_the_handler_itself_still_answers_an_anonymous_question(app_client, path, body):
+    """Pins the HANDLER's own fallback, against the bare router this fixture mounts -- not
+    what an anonymous caller gets from the real app (that's 401 since A1; see
+    tests/test_auth_authorization.py). `get_current_user` here would 401 unconditionally,
+    which is the regression this guards against at the handler layer specifically."""
     r = app_client.post(path, json=body)
     assert r.status_code == 200, f"{path} refused an anonymous question"
     assert r.json().get("answer"), "an anonymous question came back with no answer"
@@ -99,12 +109,26 @@ def test_a_logged_in_user_actually_arrives_in_the_handler(authed_client, path, b
 
 
 def test_an_invalid_session_cookie_is_anonymous_rather_than_an_error(app_client):
-    """A stale or forged cookie must degrade to 'nobody', not to a 401 or a 500. Sessions
-    expire, and an expired one should quietly stop personalising rather than lock the terminal."""
+    """A stale or forged cookie must degrade to 'nobody', not to a 401 or a 500, AT THE HANDLER
+    LAYER (again, this fixture's bare router -- the real app's router-level dependency has its
+    own, separate handling of an invalid cookie). Sessions expire, and an expired one should
+    quietly stop personalising rather than lock the terminal, if this handler is ever reached
+    by a caller the router-level guard didn't already refuse."""
     app_client.cookies.set(auth.SESSION_COOKIE, "not-a-real-token")
     r = app_client.post("/api/copilot", json={"question": "hello"})
     assert r.status_code == 200
     assert r.json().get("answer")
+
+
+@pytest.mark.parametrize("path,body", _ENDPOINTS)
+def test_the_real_wired_app_refuses_an_anonymous_caller(zlcg_db, path, body):
+    """AUTH10. The property the rest of this file's docstring used to claim was false --
+    proven directly here, not only by cross-reference to test_auth_authorization.py, so this
+    file cannot drift back to implying anonymous access works in production."""
+    db.init_db()
+    from server.main import app as real_app
+    r = TestClient(real_app).post(path, json=body)
+    assert r.status_code == 401, f"{path} answered an anonymous caller in the real app"
 
 
 def test_neither_ask_endpoint_uses_the_strict_dependency():

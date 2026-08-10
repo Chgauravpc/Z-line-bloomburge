@@ -535,21 +535,28 @@ injection surface. Reuse the **existing 11 GICS sectors** for industry rather th
 second taxonomy that will drift from `config.py`.
 
 **P1-c · Authenticate the surfaces that will personalise — with the *optional* dependency.**
-Personalisation must not require an account: use `get_current_user_optional` so a signed-out
-caller gets the default terminal rather than a 401. This is a rule about the *personalisation*
-layer only — every data router requires a session since A1 landed, and `/ws/quotes` refuses an
-anonymous socket since AC3 (`stream.py:39`). Those are two rules answering two questions, and
-conflating them is what the correction below had to untangle.
+Both copilot handlers (`copilot.ask`, `model_copilot.chat`) declare `get_current_user_optional`
+so a signed-out caller resolves to `user=None` rather than a 401 **at the handler layer**. This
+was written when that layer was the only guard in front of them.
 
-> **Corrected 2026-07-31.** "Everything except MSG works logged-out" stopped being true of
-> the API the moment A1 landed (§9) — every data router now requires a session, full stop.
-> It is still true, and was always meant, of the *personalisation* layer specifically: the
-> copilots keep the optional dependency and still answer identically for a user with no
-> profile. Those are two different rules answering two different questions — "can this
-> request read the terminal at all" (security, now always no for an anonymous caller) versus
-> "does personalising require an account" (product, still yes by design, P1-d). The frontend
-> already gated the whole terminal behind login before A1 (`<LoginGate>` in `__root.tsx`), so
-> in practice no real user's experience changed — only a direct API caller's did.
+> **Corrected 2026-07-31, corrected again 2026-08-10 (AUTH10).** "Everything except MSG works
+> logged-out" stopped being true of the API the moment A1 landed (§9) — every data router
+> requires a session, full stop, and A1 did **not** carve out an exception for `copilot.router`
+> or `model_copilot.router`. The 2026-07-31 correction said this was still true "of the
+> personalisation layer specifically," which was wrong: `server/main.py` wires both copilot
+> routers through the strict `AUTHENTICATED` dependency at `include_router()`, so an anonymous
+> request is refused **before** the handler's own optional dependency ever runs. `user` cannot
+> actually resolve to `None` in the live app today — that branch is reachable only if this
+> router is ever mounted without the router-level guard (which is exactly what
+> `tests/test_copilot_identity.py` does, in isolation, and that file now says so explicitly).
+> **There is currently no anonymous access to either copilot**, full stop, same as every other
+> data route. The frontend already gated the whole terminal behind login before A1
+> (`<LoginGate>` in `__root.tsx`), so no real user's experience changed when A1 landed, and none
+> changes now either — this correction is about what the code and its own tests claim, not
+> about a behaviour change. If anonymous copilot access is ever wanted again (P1-c's original
+> goal), it needs `copilot.router`/`model_copilot.router` carved out of `AUTHENTICATED`
+> explicitly, the same way `auth`/`stream`/`messages` already are — not merely an optional
+> dependency the router-level wiring has made unreachable.
 
 **P1-d · Decide where the profile lives.** Server-side (follows the user across browsers, needs
 auth) or `localStorage` like the three existing stores (works logged-out, does not follow).
