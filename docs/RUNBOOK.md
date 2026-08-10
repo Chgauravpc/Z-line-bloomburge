@@ -516,13 +516,44 @@ in `zlcg`'s own logs pointing at Supabase, because the VPS-side code has nothing
 
 **Fix:** un-pause the project from the Supabase dashboard. Takes a minute or two to come back;
 existing sessions whose access token has not yet expired keep working the whole time (see
-AUTH13 for the general shape of "Supabase is unreachable" — a pause is one specific cause of
+§4.10 for the general shape of "Supabase is unreachable" — a pause is one specific cause of
 that same class of outage).
 
 **Prevention, not recovery:** this is exactly why the Pro plan is a launch requirement, not a
 nice-to-have — see "Before the first TLS deploy" below. Pro-tier projects do not pause on
 inactivity. Free tier is the right choice only while still building, where a pause is
 survivable and self-inflicted (just log back into the dashboard).
+
+### 4.10 Supabase is unreachable — the outage posture, decided in advance (AUTH13)
+
+A new single point of failure the pre-AUTH1 self-hosted plan did not have: the Hostinger VPS
+and its own Postgres can be perfectly healthy and serving while login/refresh fails, because
+Supabase is now in the login path. **The decision, so the next incident is a known state
+rather than an improvised one:**
+
+- **Access-token lifetime:** Supabase's default, one hour. Not shortened, not lengthened —
+  there is no argument in this register for deviating from the default, and a non-default
+  lifetime is one more fact a future reader has to rediscover instead of assume.
+- **An already-signed-in session keeps working until its access token actually expires**,
+  outage or not. Nothing about a failed *refresh* invalidates a token that is still valid.
+- **A refresh that fails during an outage must show an explicit "sign-in unavailable" state**
+  — never a blank terminal, and never a silent logout. The difference matters operationally:
+  a blank terminal reads as *this app is broken*; an explicit state reads as *this app knows
+  something is wrong and is telling me*, which is the entire point of writing this down before
+  it happens instead of after. This applies equally to a brand-new sign-in attempted during
+  the outage — refused with the same explicit state, not a generic error.
+- **This is a decision to build against, not something already built.** No frontend code
+  implements the explicit state yet, and no code path yet calls Supabase for anything live —
+  see `server/supabase_auth.py`'s own docstring (AUTH2) for why the verifier is not wired into
+  a request path yet. Recorded here first so whoever builds the frontend sign-in flow is
+  building toward a decided answer, not inventing one under time pressure during AUTH12's work.
+
+**Verification, once there is something to verify:** block the Supabase host at the firewall
+on a scratch deploy. A signed-in session should keep working until its token's natural expiry;
+a new sign-in attempt should show the explicit state; and this should page someone — which
+depends on OBS6 (uptime monitoring) actually being wired up, itself still an open vendor
+decision (§3 above). Until both the frontend sign-in flow and OBS6 exist, this verification
+step cannot be run for real; recorded here so it is not forgotten once they do.
 
 ---
 
