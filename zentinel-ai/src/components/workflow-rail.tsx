@@ -2,7 +2,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { useEffect, useMemo } from "react";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
-import { TABS } from "@/lib/tabs";
+import { resolveSurfaceRoute } from "@/lib/tabs";
 import { workflowProgressStore, useWorkflowProgress } from "@/lib/workflow-progress";
 import type { WorkflowStep } from "@/lib/repositories/profile-repository";
 
@@ -119,27 +119,30 @@ type ResolvedStep = {
 };
 
 const ROUTE_PENDING_REASON = "Pick a name first";
-// Unreachable today -- a test asserts every step's surface is one of CANONICAL_SURFACES and
-// TABS covers all twelve -- but section 12 explicitly allows the backend to deploy ahead of the
-// frontend, so a surface added server-side first must not tell the user to "pick a name" when
-// the real cause is a build that doesn't know that surface yet.
+// Reachable on purpose now: MODEL and ANALYSER dropped their tab but stayed real routes, resolved
+// through lib/tabs.ts's ROUTES_WITHOUT_A_TAB fallback rather than landing here. This message is
+// for the genuine gap -- a surface CANONICAL_SURFACES (backend) knows about that this build's
+// resolveSurfaceRoute (frontend) does not, e.g. the backend deploying a new surface first
+// (section 12) -- not for a surface deliberately removed on both sides at once.
 const SURFACE_PENDING_REASON = "Not available in this build yet";
 
 /**
- * Surface -> route+label is looked up in `lib/tabs.ts`, never carried by the server (TRAP 1).
- * A route step has no tab to resolve a label from, so it keeps the server's own `label`, and its
- * one named slot is filled from the carried, universe-validated subject -- absent that, it is
- * pending-with-a-reason rather than a dead link, the one disabled-looking state the plan allows.
+ * Surface -> route+label is looked up via `lib/tabs.ts`'s `resolveSurfaceRoute`, never carried
+ * by the server (TRAP 1) -- checks the visible tab strip first, then routes that lost their tab
+ * but stayed real (MODEL, ANALYSER). A route step has no tab to resolve a label from, so it keeps
+ * the server's own `label`, and its one named slot is filled from the carried,
+ * universe-validated subject -- absent that, it is pending-with-a-reason rather than a dead
+ * link, the one disabled-looking state the plan allows.
  */
 function resolveStep(step: WorkflowStep, subject: string | null): ResolvedStep {
   if (step.surface) {
-    const tab = TABS.find((t) => t.surface === step.surface);
+    const resolved = resolveSurfaceRoute(step.surface);
     return {
       key: step.surface,
-      label: tab?.label ?? step.surface.toUpperCase(),
-      href: tab?.to ?? null,
+      label: resolved?.label ?? step.surface.toUpperCase(),
+      href: resolved?.to ?? null,
       why: step.why,
-      pending: !tab,
+      pending: !resolved,
       pendingReason: SURFACE_PENDING_REASON,
     };
   }

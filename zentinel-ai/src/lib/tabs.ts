@@ -31,6 +31,32 @@ export const TABS: Tab[] = [
   { n: 10, label: "NEWS", to: "/news", surface: "news" },
   // Reoccupies the slot SCREENER left behind -- a frontend-only hub, not a new backend surface.
   { n: 11, label: "AI AGENTS", to: "/ai-agents", surface: "ai_agents" },
-  { n: 12, label: "MODEL", to: "/model", surface: "model" },
-  { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
+  // n=12 (MODEL) and n=13 (ANALYSER) were removed by request, now that AI AGENTS links to both
+  // -- gaps, not a renumbering, same as every other removal in this file. F11/F13
+  // (lib/shortcuts.ts) are a separate array and still jump straight there either way.
 ];
+
+/**
+ * MODEL and ANALYSER still have real pages (/model, /analysis) -- only their persistent tab is
+ * gone. Three of the five sequential-workflow sequences (server/profile.py's `_INTENT_STEPS`)
+ * link directly to one of these two surfaces, so `resolveSurfaceRoute` below still needs to
+ * resolve them for the rail (workflow-rail.tsx) and the AI-context step match (app-shell.tsx) --
+ * without this, those steps would say "not available in this build yet", which is wrong: that
+ * message exists for the backend-ahead-of-frontend deploy-skew case, not a deliberate removal.
+ */
+const ROUTES_WITHOUT_A_TAB: Record<string, { label: string; to: string }> = {
+  model: { label: "MODEL", to: "/model" },
+  analysis: { label: "ANALYSER", to: "/analysis" },
+};
+
+/**
+ * The one place a surface resolves to a route for consumers other than the tab strip itself
+ * (workflow-rail.tsx, app-shell.tsx) -- checks the visible tabs first, then the routes above, so
+ * neither consumer needs its own copy of this fallback (the same TRAP 1 argument against a
+ * fourth copy of the route table, one level down).
+ */
+export function resolveSurfaceRoute(surface: string): { label: string; to: string } | undefined {
+  const tab = TABS.find((t) => t.surface === surface);
+  if (tab) return { label: tab.label, to: tab.to };
+  return ROUTES_WITHOUT_A_TAB[surface];
+}

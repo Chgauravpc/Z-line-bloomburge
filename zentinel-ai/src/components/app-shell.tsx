@@ -10,7 +10,7 @@ import { ContentErrorBoundary } from "./content-error-boundary";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
 import { useWorkflowProgress } from "@/lib/workflow-progress";
-import { TABS } from "@/lib/tabs";
+import { resolveSurfaceRoute } from "@/lib/tabs";
 
 /**
  * Sub-plan E (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md section 5.5): tell the AI console which
@@ -52,8 +52,10 @@ function useAiContextWithWorkflowStep(aiContext: string | undefined): string | u
 
     const index = workflow.steps.findIndex((step) => {
       if (step.surface) {
-        const tab = TABS.find((t) => t.surface === step.surface);
-        return tab ? pathname === tab.to || pathname.startsWith(`${tab.to}/`) : false;
+        const resolved = resolveSurfaceRoute(step.surface);
+        return resolved
+          ? pathname === resolved.to || pathname.startsWith(`${resolved.to}/`)
+          : false;
       }
       if (!step.route || !step.slot || !subject) return false;
       const href = step.route.replace(`$${step.slot}`, subject);
