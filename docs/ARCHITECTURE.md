@@ -775,8 +775,34 @@ it's the join.
 | Identifier | Owned by | How the other side sees it |
 | --- | --- | --- |
 | Password, credential verification, session/JWT issuance and refresh | Supabase Auth (`auth.users`, `auth.sessions`) | The VPS never stores a password or verifies one. It verifies a JWT's signature (AUTH2). |
-| `sub` claim (a UUID) — the durable identity | Supabase Auth | Stored on the VPS as a plain, unconstrained column (e.g. `supabase_user_id uuid`) on every application table that used to key on the local integer `users.id`. Re-keying the existing tables is AUTH5's job, not this one. |
+| `sub` claim (a UUID) — the durable identity | Supabase Auth | **Is `users.id` on the VPS since AUTH5** (migration 9), and the key every application table references. Plain `uuid` columns with no foreign key to Supabase, because there cannot be one. |
 | Everything a user has done, sent, saved, or been assigned in this product | VPS Postgres | Supabase never sees it. There is nothing in the Supabase project a VPS query could join to it even by accident. |
+
+**AUTH5 — the local `users` row survives, as a projection.** AUTH5 poses this as a decision;
+the answer is forced. `routers/messages.py` joins `users` to turn sender/recipient ids into
+the usernames the MSG tab renders, and the username lives nowhere else on this side of the
+boundary — the Supabase project has it, but reaching for it would be the cross-database join
+this whole section exists to avoid. So `users` stays, and what it stops being is the source of
+truth for *who someone is*; what it keeps being is where `username`, `app_role` and
+`is_active` live. Migration 9 re-keyed all twelve user foreign keys (`sessions`,
+`identity_keys`, `one_time_keys`, `messages.sender_id`/`recipient_id`, `user_profiles`,
+`auth_events`, `invite_codes.created_by`, `identity_key_history`, `watchlist_items`,
+`positions`, `demo_orders`) from the integer to that UUID in one data-preserving pass.
+
+`users.id` carries `DEFAULT gen_random_uuid()`, which is what lets `auth.py` keep registering
+accounts unchanged while it still owns sign-in. Once a Supabase sign-in flow exists, that path
+writes the verified `sub` explicitly and the default stops being reached — the column type
+does not change again. **The one thing to be careful of:** a locally-minted UUID is not a
+Supabase identity, so any account registered before that cutover has an `id` that matches no
+`auth.users` row. AUTH7 established production has zero accounts, so today the set of such
+rows is empty and this costs nothing; if that stops being true before the cutover, those rows
+need reconciling rather than assuming the `id` is already a `sub`.
+
+**`server/migrate_to_postgres.py` is version-pinned to this, not broken by it.** It copies
+SQLite's integer ids across verbatim, so it now migrates the destination to version 8 (the
+last integer-keyed schema), copies and verifies, and only then lets migration 9 re-key the
+result. `init_db(..., up_to=N)` exists for exactly that and for nothing else — the app always
+wants head.
 
 **The rule this table exists to enforce: no migration or query on the VPS Postgres may
 reference `auth.users`, `auth.jwt()`, `auth.uid()`, or any other Supabase-schema object.**

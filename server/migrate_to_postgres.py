@@ -104,9 +104,18 @@ def _copy_table(sqlite_conn: sqlite3.Connection, pg_cur, table: str) -> tuple[st
     return table, len(rows), dest_count
 
 
+# AUTH5 re-keyed every user foreign key from an integer to a UUID in migration 9. This script
+# copies SQLite's integer ids across verbatim (that is property 4 in the docstring above -- the
+# ids are preserved, and the identity sequences advanced past them), so it has to land on the
+# last INTEGER-keyed schema and let the re-key run afterwards. Migration 9 then mints a UUID
+# per migrated user and rewrites every child row to match, which is exactly the same work this
+# script would otherwise have to duplicate.
+_LAST_INTEGER_KEYED_VERSION = 8
+
+
 def migrate(sqlite_path: str, database_url: str) -> None:
-    dest_version = db.init_db(database_url)
-    log.info("destination schema at version %d -- proceeding", dest_version)
+    dest_version = db.init_db(database_url, up_to=_LAST_INTEGER_KEYED_VERSION)
+    log.info("destination schema at version %d (integer-keyed) -- proceeding", dest_version)
 
     sqlite_conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
     sqlite_conn.row_factory = None  # plain tuples -- matches the %s-positional INSERT below
@@ -135,6 +144,15 @@ def migrate(sqlite_path: str, database_url: str) -> None:
             f"skipped (a constraint violation inside executemany, or a column mismatch). "
             f"Do not treat this run as successful.")
     log.info("migration verified: every source row is present in the destination")
+
+    # Only now, with every row verified present under its original integer id, run the rest of
+    # the ladder -- migration 9 (AUTH5) re-keys all of it to UUIDs. Deliberately after the
+    # verification above rather than before: the row-count check compares against SQLite's own
+    # counts, and it should be the untransformed copy that is checked, so a failure here is
+    # unambiguously "the copy went wrong" rather than "the re-key went wrong".
+    final_version = db.init_db(database_url)
+    log.info("destination schema migrated on to version %d (user keys are UUIDs now)",
+             final_version)
 
 
 def main(argv=None) -> int:
