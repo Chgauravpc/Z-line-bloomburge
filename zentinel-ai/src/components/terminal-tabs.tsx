@@ -1,38 +1,11 @@
-import { Link, useParams, useRouterState } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useMemo } from "react";
-import { useUniverse } from "@/hooks/use-universe";
 import { useProfile } from "@/hooks/use-profile";
 import { tabOrderStore, usePrefersDefaultTabOrder } from "@/lib/tab-order";
 import { TABS } from "@/lib/tabs";
 
-// Shown in tab 2 before any stock is picked, and as a fallback while the universe loads.
-const DEFAULT_SYMBOL = "AAPL";
-
 export function TerminalTabs() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const symbolParam = useParams({
-    strict: false,
-    select: (p) => (p as { symbol?: string }).symbol,
-  });
-  const onCompany = pathname.startsWith("/company/");
-  const { data: universe } = useUniverse();
-
-  // The day's top performer, so tab 2 has a live, meaningful stock before the user picks one.
-  // Restricted to names that carry a market cap (real ranked constituents) so a glitchy micro
-  // quote can't hijack the slot; falls back to a fixed symbol until the universe loads.
-  const topSymbol = useMemo(() => {
-    let best: { t: string; chg: number } | null = null;
-    for (const r of universe ?? []) {
-      if (r.mc == null || r.chg == null) continue;
-      if (best === null || r.chg > best.chg) best = { t: r.t, chg: r.chg };
-    }
-    return best?.t ?? DEFAULT_SYMBOL;
-  }, [universe]);
-
-  // On a company page tab 2 mirrors (and highlights) the open stock; otherwise it previews the
-  // top performer without stealing the active state from whatever tab the user is on.
-  const tab2Symbol = onCompany && symbolParam ? symbolParam : topSymbol;
-  const tab2Active = onCompany && Boolean(symbolParam);
 
   const { data: profile } = useProfile();
   const layout = profile?.layout;
@@ -42,8 +15,12 @@ export function TerminalTabs() {
   // server put its surface -- a surface the server does not mention keeps its place at the back
   // rather than disappearing, which is the same "order, never hide" rule the server enforces.
   //
-  // Tabs 1 and 2 stay pinned: 1 is home and 2 is whichever company is open, which is context
-  // rather than a surface anyone would want promoted or demoted.
+  // Tab 1 stays pinned as home. Tab 2 (the "whichever company is open, or today's top mover"
+  // preview) was removed by request -- every OVERVIEW row is now a click straight to a company
+  // page (universe-table.tsx), which made a second, always-visible slot for a semi-random ticker
+  // read as clutter rather than a shortcut. Numbers on the remaining tabs are untouched (3-13),
+  // matching the rule below that a tab's number travels WITH it and is never recomputed from
+  // position -- there is now simply a gap at 2 rather than a renumbering.
   const ordered = useMemo(() => {
     const rest = TABS.filter((t) => t.n !== 1);
     if (!layout || prefersDefault || !layout.personalised) return rest;
@@ -58,12 +35,6 @@ export function TerminalTabs() {
   return (
     <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/60">
       <TabItem n={1} label="OVERVIEW" to="/" active={pathname === "/"} />
-      <TabItem
-        n={2}
-        label={tab2Symbol.toUpperCase()}
-        to={`/company/${tab2Symbol}`}
-        active={tab2Active}
-      />
       {ordered.map((t) => (
         <TabItem
           key={t.to}
