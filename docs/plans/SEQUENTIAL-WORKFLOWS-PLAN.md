@@ -8,6 +8,12 @@ head. The terminal knows the path. It has never said so.
 Audited at `worktree-design-brief` (2026-08-10). Every "exists" / "does not exist" claim below was
 checked against the code, not assumed. Re-check before acting on one.
 
+**How to read this document.** §1–§9 are the design and the decisions — read them once, in order.
+**§10–§13 are the implementation contract**: exact data shapes, the eight traps this codebase
+actually sets, the deployment procedure, and the review checklist. If you are writing the code,
+§10–§13 are the part you keep open, and **§11 is not optional reading** — two of those traps
+produce code that passes review and fails in a browser.
+
 ---
 
 ## 1. The thing worth knowing before designing anything
@@ -349,3 +355,259 @@ payoff for experienced users, because a copilot that knows you are three steps i
 company answers differently than one that knows only which page you are on.
 
 Build A and E first if the budget is one sitting rather than several.
+
+---
+
+## 10. Implementation contract — exact shapes
+
+Nothing below is a suggestion. Where the plan above says "serve it on `GET /api/profile`", this is
+the shape it means. Inventing a different one is the single most likely way the two halves of this
+feature fail to meet.
+
+### 10.1 Server — `server/profile.py`
+
+One new function, beside `surface_order`, plus two module tables. No new endpoint.
+
+```python
+# A step names EITHER a flat surface (resolved to a route by the CLIENT -- see TRAP 1) or a
+# parameterised route with one named slot. Never both. `why` is one short line; the rail is
+# useless without it and becomes a bookmark list.
+#
+# Keep this table SEPARATE from _INTENT_SURFACES. That one answers "what to promote in the tab
+# strip", this one answers "what order to do the work in", and they are allowed to disagree:
+# track_macro starts at econ but a macro user reaches for `world` all day. Collapsing them is the
+# obvious refactor and it is wrong.
+_INTENT_STEPS: dict[str, tuple[dict, ...]] = {
+    "value_a_company": (
+        {"surface": "universe",  "why": "Pick the name."},
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Read the detail and the filings panel."},
+        {"surface": "earnings",  "why": "Check when it next reports."},
+        {"surface": "model",     "why": "Build the workbook."},
+        {"surface": "analysis",  "why": "Sanity-check the output."},
+    ),
+    # ... one entry per key in INTENTS, including "unstated": ()
+}
+
+
+def workflow_for(profile: dict | None) -> dict:
+    """The suggested order of work for this profile's stated intent.
+
+    Empty for an absent profile, for `unstated`, and for any intent not in the table -- the same
+    defensive `.get(x or "", default)` shape `prompt_lines` uses, so a stored value that slipped
+    past `validate` cannot raise. An empty `steps` means the client renders no rail at all, which
+    is the documented behaviour for someone who declined to say what they are working on (P0-e).
+    """
+```
+
+Return shape, exactly:
+
+```python
+{
+    "intent": "value_a_company" | None,   # None when there is no workflow
+    "label": "Value a specific company",  # INTENTS[intent], or "" when None
+    "steps": [
+        {"surface": "universe", "route": None, "slot": None,
+         "label": "OVERVIEW", "why": "Pick the name."},
+        {"surface": None, "route": "/company/$symbol", "slot": "symbol",
+         "label": "Company", "why": "Read the detail and the filings panel."},
+    ],
+}
+```
+
+**Every key is always present on every step**, with `None` for the inapplicable one. Do not emit
+sparse objects — the client then needs `in` checks on every access and one missing branch is a
+blank rail.
+
+### 10.2 Server — `server/routers/profile.py`
+
+Add exactly one key to the existing response dict:
+
+```python
+"workflow": profile_mod.workflow_for(prof),
+```
+
+**Additive only.** `ProfileResponse` is consumed by three surfaces today
+(`terminal-tabs.tsx` reads `layout`, `screener.tsx` reads `defaults`, `profile.tsx` reads
+`options`). Adding a key is safe; renaming or nesting any existing key breaks all three.
+
+### 10.3 Client — `lib/repositories/profile-repository.ts`
+
+```ts
+export type WorkflowStep = {
+  surface: string | null;
+  route: string | null;
+  slot: string | null;
+  label: string;
+  why: string;
+};
+
+export type Workflow = {
+  intent: string | null;
+  label: string;
+  steps: WorkflowStep[];
+};
+
+export type ProfileResponse = {
+  // ... existing keys UNCHANGED ...
+  /** Optional on purpose: a frontend deployed ahead of the backend must not crash. See §12. */
+  workflow?: Workflow;
+};
+```
+
+**`workflow` must be optional (`?`), not required.** This is a deployment-order property, not
+TypeScript pedantry — see §12.
+
+### 10.4 Client — `lib/workflow-progress.ts`
+
+Mirror `lib/tab-order.ts` exactly: a class with `get`/`set`/`subscribe`, a `readStored()` guarded
+by `typeof window === "undefined"`, a `try/catch` around both `localStorage` calls, and a
+`useSyncExternalStore` hook. State to hold:
+
+```ts
+{ dismissedIntent: string | null;   // dismissal is PER INTENT -- see TRAP 8
+  subject: string | null;           // the carried ticker, sub-plan C
+  visited: string[] }               // step labels visited, NEVER "completed" -- §5.4
+```
+
+Storage key: `zt-workflow-progress`. One JSON blob, and **a parse failure clears rather than
+throws** — a corrupt value must not take the header down.
+
+---
+
+## 11. The eight traps
+
+Each of these is a mistake this specific codebase invites. The first two ship broken.
+
+**TRAP 1 · Do not put routes in the server table.**
+There are already **three** places that know about the tab set: `terminal-tabs.tsx`'s `TABS`
+(surface → route → label), `lib/shortcuts.ts`'s `FUNCTION_KEYS` (F-key → route), and
+`profile.py`'s `CANONICAL_SURFACES` (the keys). A fourth copy on the server drifts the first time
+a route moves, and drifts silently. **The server sends surface *keys*; the client resolves them.**
+Since `TABS` is currently a private const inside a component, the correct move is a small,
+behaviour-preserving refactor as its **own commit** — lift `TABS` into `lib/tabs.ts`, import it
+from `terminal-tabs.tsx` and the new rail, `npm run build` green and the strip visually unchanged
+— before any rail logic is written. That is the same discipline CLAUDE.md §5.3 step 2 required of
+`_write_debt_block`, and for the same reason.
+
+**TRAP 2 · SSR and hydration. This one is certain, not hypothetical.**
+The build prerenders `/` (`[prerender] Prerendered 1 pages: /`), and `localStorage` does not exist
+there. If `useSyncExternalStore`'s third argument — the server snapshot — returns the *rail
+visible* state, the prerendered HTML disagrees with the first client render and you get a
+hydration mismatch plus a visible flash. **The server snapshot must return the state that renders
+nothing.** `first-run.ts` returns `true` (dismissed) for precisely this reason and says so in a
+comment; `tab-order.ts` returns `false` because for *that* store `false` is the quiet value. Pick
+per store by asking "which value draws no new UI", not by copying whichever file you opened.
+
+**TRAP 3 · Sub-plan E is one file, not seventeen.**
+`aiContext` is passed per route to `AppShell` (17 call sites). Appending workflow context by
+editing each one is 17 diffs that will drift apart, and the next new route will forget. `AppShell`
+already receives `aiContext` and hands it to `<AiConsole context={aiContext} />` — compose the
+workflow suffix **there**, in `app-shell.tsx`, and leave every route file untouched.
+
+**TRAP 4 · E must extend the existing prompt block, not open a second one.**
+`profile.prompt_lines()` returns sentences that are appended **last** to both copilot prompts and
+framed as emphasis, deliberately ranked *below* data caveats so a preference can never outrank
+"this figure is unavailable". A workflow line belongs **inside that list** — a `_WORKFLOW_PROMPT`
+entry appended within `prompt_lines` — not injected at a new site. A second injection point
+reorders the precedence and a stated preference starts beating a data caveat, which is the
+fabrication rule failing by a routing mistake rather than a bad number.
+
+**TRAP 5 · No migration. None.**
+Progress is `localStorage` (P0-a). Anyone reaching for a `workflow_progress` table has misread the
+plan, and `zlcg.db` is the one database here that cannot be rebuilt — password hashes and E2EE key
+material. CLAUDE.md rule §3.6: append-only, never edit a shipped migration. **This feature adds
+zero migrations and zero tables.** If a diff contains one, that alone is grounds to reject it.
+
+**TRAP 6 · Do not touch `surface_order`.**
+It is test-enforced to return a permutation of `CANONICAL_SURFACES` — it reorders and never
+shortens. The rail reads the new `workflow` key and leaves `layout` alone. A rail that "helpfully"
+reorders the strip to match its own sequence breaks the permutation test and §3 rule 1 together.
+
+**TRAP 7 · The rail is additive to the header; it must not restyle tabs.**
+Mount it in `top-nav.tsx` between `<TerminalTabs />` and `<TickerTape />` — one line. Do not pass
+the sequence into `TerminalTabs`, and do not add an "in your workflow" class to tab items. The
+moment a non-step tab acquires a different appearance, tabs 6–13 carry a visual state that means
+nothing and the user cannot tell deprioritised from broken.
+
+**TRAP 8 · Dismissal is per intent, and the subject is re-validated on read.**
+Store `dismissedIntent`, not a boolean: a user who dismisses the macro rail and later switches
+their intent to "value a company" has said nothing about the new one, and a global boolean silently
+suppresses a workflow they never saw. Separately, the carried `subject` must be re-checked against
+the universe **on read as well as on write** (§7's last row) — a stored ticker that has left the
+universe resolves to pending-with-a-reason, never to a dead link.
+
+---
+
+## 12. Deployment
+
+This ships to a live deployment, so the rollout matters as much as the code.
+
+**Ship it inert.** Add a flag beside the others in `config.py`, following the established shape
+(`STREAM_ENABLED`, `SEC_ENABLED`, `LLM_ENABLED` are all `_env_bool`):
+
+```python
+WORKFLOW_RAIL_ENABLED = _env_bool("ZLCG_WORKFLOW_RAIL_ENABLED", False)
+```
+
+**Default `False`.** When off, `workflow_for` returns `{"intent": None, "label": "", "steps": []}`
+for everyone and the terminal is byte-identical to today. This is the same discipline the
+Content-Security-Policy work used — ship it in report-only, verify in a real browser, then enforce
+— and it is what makes the first deploy a non-event. Document the variable in `.env.example` and
+`docs/RUNBOOK.md`, because CLAUDE.md's AC11 row records what happens when a required env var is
+only discovered from a failure: an empty grid and an endless reconnect loop.
+
+**Deploy order: backend first, then frontend.** The backend adds a key nothing reads, so it is safe
+alone. The frontend tolerates the key's absence (§10.3's `workflow?`), so it is safe alone. Either
+order works *only because* of that optional marker — which is why it is not negotiable.
+
+**Rollback is a flag flip.** There is no data to unwind: progress lives in the user's browser and a
+stale `zt-workflow-progress` key is inert once the rail stops rendering.
+
+**Post-deploy checks, in order:**
+
+1. `GET /api/healthz` → 200.
+2. `GET /api/profile` for an account with **no** profile → 200, `steps: []`. This is the regression
+   that matters most: the unpersonalised terminal is the default, not a special case.
+3. `GET /api/profile` for an account **with** an intent, flag still off → `steps: []`.
+4. Flip `ZLCG_WORKFLOW_RAIL_ENABLED=true`, restart, reload → the rail appears, every tab still
+   navigates, F1–F13 still work, and no non-step tab changed appearance.
+5. Dismiss it, reload → still dismissed. Change intent on `/profile`, reload → the new rail appears
+   (TRAP 8).
+
+**CI:** no new dependencies, so `npm ci && npm run build` is the frontend gate as today. Backend
+tests need a live Postgres on `localhost:5433` (`tests/conftest.py`'s `zlcg_db` fixture) — that is
+a documented local requirement, not something this feature changes.
+
+---
+
+## 13. Review checklist
+
+What I will check when the code arrives, listed here so it can be self-checked first. A "no" on
+any of the first five is a rejection rather than a comment.
+
+- [ ] **No migration, no new table, no change to `zlcg.db`** (TRAP 5).
+- [ ] **Server sends surface keys, never routes**, and `TABS` was lifted to a shared module in its
+      own behaviour-preserving commit (TRAP 1).
+- [ ] **Every `useSyncExternalStore` server snapshot returns the render-nothing value** (TRAP 2).
+- [ ] **`workflow` is optional in the TS type** and the frontend renders correctly with the key
+      absent entirely (§10.3, §12).
+- [ ] **No completion claim anywhere** — no checkmark, no percentage, no "N of 5". Grep the diff for
+      `complete`, `done`, `✓`, `%` in rail code (§5.4).
+- [ ] `surface_order` untouched; `_INTENT_SURFACES` untouched and still separate from `_INTENT_STEPS`
+      (TRAP 6, §5.1).
+- [ ] `terminal-tabs.tsx` rendering unchanged; no tab gains a workflow-derived class (TRAP 7).
+- [ ] Sub-plan E composed in `app-shell.tsx` only, not across route files (TRAP 3); and its prompt
+      line goes inside `prompt_lines` (TRAP 4).
+- [ ] `unstated`, `None`, and an unrecognised intent all yield `steps: []` without raising.
+- [ ] Dismissal keyed on intent; `subject` re-validated on read (TRAP 8).
+- [ ] Flag defaults to `False`, documented in `.env.example` and `RUNBOOK.md` (§12).
+- [ ] `npm run build` and `tsc --noEmit` clean; `eslint` clean on new files.
+- [ ] Comments explain *why*, not what — and the rail component carries the rail-not-wizard
+      argument so the next reader meets it before the temptation (§7, row 1).
+
+**One instruction that overrides local judgement:** if any part of §10–§12 conflicts with what
+seems natural while writing the code, **stop and say so rather than resolving it silently.** Every
+item here exists because of a specific thing in this repo — a test that will fail, a prerender that
+will mismatch, a precedence order that will invert — and the natural-looking alternative is usually
+the one that was already tried.
