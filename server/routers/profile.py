@@ -124,6 +124,10 @@ def read_profile(user=Depends(get_current_user)):
         # interface cannot disclose is one nobody can report as wrong, so `personalised` and
         # `because` ship with the order rather than being inferred from it.
         "layout": vocab.surface_order(stored),
+        # The suggested order of work for this profile's stated intent (sequential workflows,
+        # docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md). Additive key -- see profile-repository.ts's
+        # `workflow?` for why it must stay optional on the client rather than required.
+        "workflow": vocab.workflow_for(stored),
         # Starting points for the surfaces that filter. Shipped rather than derived client-side
         # so there is one definition of what a profile means, and so the alert threshold the UI
         # displays is the same number the endpoint actually applied.

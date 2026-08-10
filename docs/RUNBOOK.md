@@ -67,6 +67,7 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
 | `ZLCG_SEC_USER_AGENT` | `ZLCG Terminal zlinecapital@gmail.com` | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. Read at import, not call time, unlike the four keys above; a bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
+| `ZLCG_WORKFLOW_RAIL_ENABLED` | `false` | Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md). Off: `GET /api/profile`'s `workflow` key is empty for everyone. Flip only after walking the plan's section 13.1 browser protocol in a real browser — there is no frontend test suite to catch a regression in the rail otherwise. |
 | `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
 
 **Bootstrapping the first admin.** The very first registration on an empty `zlcg.db` becomes

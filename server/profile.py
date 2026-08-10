@@ -28,6 +28,7 @@ decoration, and it is worse than decoration once a user has told us about themse
 the terminal ignore it.
 """
 
+from server import config
 from server.config import UNIVERSE
 
 # --- roles ------------------------------------------------------------------------------------
@@ -140,6 +141,103 @@ _INTENT_SURFACES: dict[str, tuple[str, ...]] = {
     "track_macro": ("econ", "world"),
     "unstated": (),
 }
+
+
+# --- sequential workflows (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md) -----------------------------
+#
+# A step names EITHER a flat surface (resolved to a route by the CLIENT -- TRAP 1: the three
+# places that already know the tab set are terminal-tabs.tsx's TABS, lib/shortcuts.ts's
+# FUNCTION_KEYS and this module's CANONICAL_SURFACES, and a fourth copy of routes here would drift
+# the first time one moves) or a parameterised route with one named slot. Never both. `why` is one
+# short line; the rail is useless without it and becomes a bookmark list.
+#
+# A route step also carries its own `label`, because it names something that is not in
+# CANONICAL_SURFACES and so has no tab for the client to look the label up on. A surface step does
+# not carry a label here -- the client already owns that string in `lib/tabs.ts`, and copying it
+# into this table would be exactly the silent-drift risk TRAP 1 warns about, just for a caption
+# instead of a route. `workflow_for` fills the key in as "" and the client resolves it.
+#
+# Keep this table SEPARATE from `_INTENT_SURFACES`. That one answers "what to promote in the tab
+# strip", this one answers "what order to do the work in", and they are allowed to disagree:
+# track_macro starts at econ but a macro user reaches for `world` all day. Collapsing them is the
+# obvious refactor and it is wrong.
+_INTENT_STEPS: dict[str, tuple[dict, ...]] = {
+    "value_a_company": (
+        {"surface": "universe", "why": "Pick the name."},
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Read the detail and the filings panel."},
+        {"surface": "earnings", "why": "Check when it next reports."},
+        {"surface": "model", "why": "Build the workbook."},
+        {"surface": "analysis", "why": "Sanity-check the output."},
+    ),
+    "monitor_positions": (
+        {"surface": "portfolio", "why": "See what you are holding and how it is doing."},
+        {"surface": "universe", "why": "Check today's movers against your positions."},
+        {"surface": "news", "why": "Catch anything that explains a move."},
+        {"surface": "econ", "why": "See the macro backdrop your positions sit in."},
+    ),
+    "find_ideas": (
+        {"surface": "screener", "why": "Filter down to names worth a look."},
+        {"surface": "heatmap", "why": "See where the moves are concentrated."},
+        {"surface": "universe", "why": "Compare the candidates side by side."},
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Read the detail on the one you like."},
+        {"surface": "model", "why": "Size it up with a workbook."},
+    ),
+    "diligence_filings": (
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Open the filings and disclosures."},
+        {"surface": "analysis", "why": "Sanity-check the numbers against the filing."},
+        {"surface": "news", "why": "Check for anything the filing does not cover yet."},
+        {"surface": "model", "why": "Put the figures into a workbook."},
+    ),
+    "track_macro": (
+        {"surface": "econ", "why": "Start with rates and the macro calendar."},
+        {"surface": "world", "why": "See how that is landing across markets."},
+        {"surface": "heatmap", "why": "Find where it is showing up in prices."},
+        {"surface": "feed", "why": "Watch it play out live."},
+    ),
+    "unstated": (),   # P0-e: a user who declined to say what they are working on gets no rail.
+}
+
+
+def workflow_for(profile: dict | None) -> dict:
+    """The suggested order of work for this profile's stated intent.
+
+    Empty for an absent profile, for `unstated`, for any intent not in the table, and for
+    everyone while `config.WORKFLOW_RAIL_ENABLED` is off -- the same defensive `.get(x or "",
+    default)` shape `prompt_lines` uses, so a stored value that slipped past `validate` cannot
+    raise. An empty `steps` means the client renders no rail at all, which is the documented
+    behaviour for someone who declined to say what they are working on (P0-e) and, until the flag
+    is flipped, for everyone (section 12 -- ship it inert).
+
+    Every key is always present on every step, with `None` for whichever of surface/route/slot
+    does not apply and `""` for a label the client must resolve itself (surface steps -- see the
+    comment on `_INTENT_STEPS`). Sparse objects are not emitted: the client would need an `in`
+    check on every access, and one missing branch would be a blank rail.
+    """
+    if not config.WORKFLOW_RAIL_ENABLED:
+        return {"intent": None, "label": "", "steps": []}
+
+    intent = (profile or {}).get("intent") if isinstance(profile, dict) else None
+    steps = _INTENT_STEPS.get(intent or "", ())
+    if not steps:
+        return {"intent": None, "label": "", "steps": []}
+
+    return {
+        "intent": intent,
+        "label": INTENTS.get(intent, ""),
+        "steps": [
+            {
+                "surface": s.get("surface"),
+                "route": s.get("route"),
+                "slot": s.get("slot"),
+                "label": s.get("label", ""),
+                "why": s["why"],
+            }
+            for s in steps
+        ],
+    }
 
 
 def surface_order(profile: dict | None) -> dict:
