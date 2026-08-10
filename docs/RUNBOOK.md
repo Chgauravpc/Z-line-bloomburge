@@ -158,6 +158,24 @@ is what actually avoids that collision; port 5433 (vs. 5432) only keeps this con
 colliding with the *application's own* local-Postgres recipe in `docker-compose.yml`'s
 comment, if you happen to run both at once.
 
+**If no local Docker is available, `.env`'s own `TEST_DATABASE_URL` (a real remote Supabase
+project, database name `zlcg_test`) works too and is not the naming collision the paragraph
+above warns about — that warning is about `DATABASE_URL` (database `postgres`), not
+`TEST_DATABASE_URL`. It is simply much slower: each DB-backed test file's `zlcg_db` fixture
+drops and recreates the whole schema over a real network round trip rather than a local
+socket, so a file that runs in seconds against a local container can take several minutes
+against the remote one. Budget for that difference rather than assuming a slow run is stuck.**
+
+**AUTH11, not done here: no `pg`/`not pg` pytest marker exists yet.** The AUTH register's own
+verification text for AUTH11 assumes `pytest -m 'not pg'` already separates the ~25 DB-backed
+files from the rest of the suite — it doesn't; no marker is registered in `pytest.ini` and no
+test carries one. Retrofitting that split touches every DB-backed test file, which is a
+larger, repo-wide test-infrastructure change than AUTH11's own 0.5-day scope (a single
+JWT-verification concern) implies. What AUTH11 actually needed — that AUTH2's JWT verifier
+introduces no new network or secret dependency into the suite — is satisfied and proven in
+`tests/test_supabase_auth.py`. The marker split itself is a separate, larger piece of work for
+whoever picks it up next.
+
 ---
 
 ## 2. Expected startup behaviour

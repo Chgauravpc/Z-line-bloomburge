@@ -37,7 +37,10 @@ engine, 923 lines and the single most important document here), [DATA-CONTRACTS.
 ```bash
 # Tests — needs a LOCAL TEST POSTGRES since the D1 cutover (not fully offline; see
 # RUNBOOK.md section 1's "Running the test suite locally" for the one-line docker run and
-# why port 5433 rather than 5432). No API keys needed. Run before every commit.
+# why port 5433 rather than 5432). No API keys needed, and AUTH2's JWT verifier doesn't add
+# a network dependency either (AUTH11) -- tests/test_supabase_auth.py signs its own tokens
+# against a locally generated key pair and injects a fake JWKS fetcher; the real Supabase
+# project is never reached. Run before every commit.
 .venv/Scripts/python.exe -m pytest -q          # Windows
 .venv/bin/python -m pytest -q                  # POSIX
 
