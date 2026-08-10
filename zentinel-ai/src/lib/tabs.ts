@@ -5,7 +5,12 @@
  * second copy of the tab set. This is a pure lift: same array, same shape, no behaviour change.
  *
  * `surface` matches server/profile.py's CANONICAL_SURFACES, which is how the server's running
- * order is applied here without the client deciding what any role means.
+ * order is applied here without the client deciding what any role means. AI AGENTS is the one
+ * exception: a frontend-only navigation hub (routes/ai-agents.tsx) with no server-side surface
+ * of its own, so its `surface` value never matches anything in CANONICAL_SURFACES or a profile's
+ * `layout.order` -- it always renders (this file's own array decides that, not the server), it
+ * just never gets promoted or demoted by personalisation, the same as any surface no role or
+ * intent table happens to mention.
  *
  * `n` travels WITH the tab and is never recomputed from position. A reader who knows MODEL is 12
  * must still find 12 beside MODEL after the strip is rearranged, or personalisation has taken
@@ -24,8 +29,8 @@ export const TABS: Tab[] = [
   { n: 8, label: "EARN", to: "/earnings", surface: "earnings" },
   { n: 9, label: "WORLD", to: "/world", surface: "world" },
   { n: 10, label: "NEWS", to: "/news", surface: "news" },
-  // n=11 (SCREENER) was removed once it and OVERVIEW converged on the same filters -- a gap,
-  // not a renumbering, per this file's own rule above that a tab's number travels WITH it.
+  // Reoccupies the slot SCREENER left behind -- a frontend-only hub, not a new backend surface.
+  { n: 11, label: "AI AGENTS", to: "/ai-agents", surface: "ai_agents" },
   { n: 12, label: "MODEL", to: "/model", surface: "model" },
   { n: 13, label: "ANALYSER", to: "/analysis", surface: "analysis" },
 ];

@@ -25,10 +25,22 @@ export function TerminalTabs() {
     const rest = TABS.filter((t) => t.n !== 1);
     if (!layout || prefersDefault || !layout.personalised) return rest;
     const rank = new Map(layout.order.map((surface, i) => [surface, i]));
+    // A frontend-only tab (AI AGENTS' `ai_agents` surface, lib/tabs.ts) has no entry in the
+    // server's `layout.order` at all -- a single shared "infinity" fallback would sort it after
+    // every real-ranked surface regardless of where it sits by default, so it would visibly jump
+    // to the very end the moment ANY personalisation applied, then jump back on "default order".
+    // Instead it keeps its place relative to whichever ranked surface precedes it in TABS' own
+    // sequence, so its position stays stable whether or not personalisation is active.
+    const fallbackRank = (tab: (typeof rest)[number]) => {
+      const idx = rest.indexOf(tab);
+      for (let i = idx - 1; i >= 0; i--) {
+        const r = rank.get(rest[i].surface);
+        if (r != null) return r + 0.5;
+      }
+      return -1;
+    };
     return [...rest].sort(
-      (a, b) =>
-        (rank.get(a.surface) ?? Number.MAX_SAFE_INTEGER) -
-        (rank.get(b.surface) ?? Number.MAX_SAFE_INTEGER),
+      (a, b) => (rank.get(a.surface) ?? fallbackRank(a)) - (rank.get(b.surface) ?? fallbackRank(b)),
     );
   }, [layout, prefersDefault]);
 
