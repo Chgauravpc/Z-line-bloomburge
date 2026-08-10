@@ -75,8 +75,8 @@ export function WorkflowRail() {
     : "";
 
   return (
-    <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/40 px-3 py-1">
-      <span className="mono shrink-0 self-center pr-3 text-[10px] tracking-wide text-muted-foreground/60">
+    <div className="hairline-b flex items-stretch overflow-x-auto bg-surface/70 px-3 py-1.5">
+      <span className="mono shrink-0 self-center pr-3 text-[11px] font-medium tracking-wide text-muted-foreground/80">
         Steps for: {basis}
       </span>
       <div className="flex min-w-0 flex-1 items-stretch gap-1 overflow-x-auto">
@@ -89,7 +89,7 @@ export function WorkflowRail() {
           type="button"
           onClick={() => workflowProgressStore.setSubject(null)}
           title="Clear the name this workflow is carrying"
-          className="mono shrink-0 self-center px-2 text-[10px] tracking-wide text-muted-foreground/60 hover:text-foreground"
+          className="mono shrink-0 self-center px-2 text-[11px] tracking-wide text-muted-foreground/70 hover:text-foreground"
         >
           Subject: {subject} &times;
         </button>
@@ -97,7 +97,7 @@ export function WorkflowRail() {
       <button
         type="button"
         onClick={() => workflow.intent && workflowProgressStore.dismiss(workflow.intent)}
-        className="mono ml-2 shrink-0 self-center px-2 text-[10px] tracking-wide text-muted-foreground/60 hover:text-foreground"
+        className="mono ml-2 shrink-0 self-center px-2 text-[11px] tracking-wide text-muted-foreground/70 hover:text-foreground"
       >
         DISMISS
       </button>
@@ -157,7 +157,7 @@ function resolveStep(step: WorkflowStep, subject: string | null): ResolvedStep {
 
 function StepItem({ step, visited }: { step: ResolvedStep; visited: boolean }) {
   const base =
-    "mono hairline-r flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[10px] tracking-wide";
+    "mono hairline-r flex shrink-0 items-center gap-1.5 px-2.5 py-1 text-[11px] tracking-wide";
 
   if (step.pending || !step.href) {
     const reason = step.pendingReason.charAt(0).toLowerCase() + step.pendingReason.slice(1);

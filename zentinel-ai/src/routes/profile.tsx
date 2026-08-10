@@ -154,6 +154,15 @@ function ProfilePage() {
           value={profile.intent}
           onPick={(v) => save.mutate({ ...profile, intent: v })}
         />
+        {/* Confirms at the moment attention is already here, rather than leaving discovery to
+            whoever notices the rail on some other page. Guarded on the server's own workflow
+            key -- absent while the flag is off, or for "not stated" -- so this never claims a
+            path exists when the rail itself is empty. */}
+        {data.workflow && data.workflow.steps.length > 0 ? (
+          <p className="mono mt-2 text-[11px] text-muted-foreground/80">
+            Your suggested path now appears below the tab strip on every page.
+          </p>
+        ) : null}
       </Section>
 
       <Section title="Sectors you follow">
