@@ -1,24 +1,20 @@
-# O4/B6. Local/staging parity with the Dockerfile image -- NOT a production deployment
-# recipe (there's no TLS termination, no reverse proxy, no replica pinning here; those are
-# platform decisions, docs/RUNBOOK.md §9 and docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6).
-#
-# Deliberately no Redis service here, even though O1's KVBackend/pubsub seams are implemented
-# (server/state_backend.py, server/pubsub.py) and STATE_BACKEND=redis is a real, tested code
-# path: this file still runs ONE instance on the default `memory` backend, and adding Redis
-# only matters once running MORE than one replica is an actual decision someone has made
-# (PLAT1-4, docs/plans/RELIABILITY-OPS-PLAN.md's O4 §6) -- landing the code doesn't retire
-# that decision, it's what makes retiring it possible. To try the redis path locally:
-#   docker run -d -p 6379:6379 redis:7-alpine
-#   ZLCG_STATE_BACKEND=redis ZLCG_REDIS_URL=redis://host.docker.internal:6379/0 docker compose up
-#
-# Also no bundled Postgres service, and this one is NOT optional the way Redis is: zlcg.db
-# (accounts, sessions, E2EE keys) has no degraded mode (server/db.py's module docstring) --
-# DATABASE_URL must point at something reachable or the container fails to start. In
-# production that is Supabase; passed through from the shell like the other secrets below,
-# never baked into this file. To try it against a local Postgres instead of Supabase:
-#   docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16-alpine
-#   DATABASE_URL=postgresql://postgres:postgres@host.docker.internal:5432/postgres docker compose up
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-zlcg}
+    volumes:
+      - zlcg-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-zlcg}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   zlcg:
     build:
       context: .
@@ -26,27 +22,18 @@ services:
         GIT_SHA: ${GIT_SHA:-dev}
     ports:
       - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
     environment:
       ZLCG_ENV: production
       ZLCG_DATA_DIR: /data
-      # Everything else (DATABASE_URL, OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY,
-      # ZLCG_SEC_USER_AGENT, ...) comes from the shell's own environment / a real .env this
-      # file does not commit -- nothing loads .env for you (server/config.py's own module
-      # docstring), so an operator sources it before `docker compose up`, same as the
-      # bare-uvicorn recipe in RUNBOOK.md §9. Each one still needs its own line below, though:
-      # compose does not forward the whole shell environment into the container, only the
-      # names actually listed here -- a variable named in this comment but missing its own
-      # `${VAR:-}` line is documented as flowing through and silently does not.
       DATABASE_URL: ${DATABASE_URL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FERC_API_KEY: ${FERC_API_KEY:-}
       EIA_API_KEY: ${EIA_API_KEY:-}
       ZLCG_SEC_USER_AGENT: ${ZLCG_SEC_USER_AGENT:-}
     volumes:
-      # The four remaining SQLite caches (ferc.db, eia.db, puc.db, rag.db) live on a named
-      # volume rather than the container's own writable layer, so `docker compose down`
-      # (without `-v`) does not silently drop them. `zlcg.db` is NOT among these anymore --
-      # it lives in Postgres (DATABASE_URL above), addressed over the network, not this volume.
       - zlcg-data:/data
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/api/healthz"]
@@ -54,12 +41,8 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
-    # Measured, not guessed -- see the Dockerfile's own "GRACEFUL SHUTDOWN TIMING" comment.
-    # A sweep loop caught mid-retry when SIGTERM arrives can legitimately take up to a few
-    # minutes to unwind its own backoff before the process exits on its own; a shorter grace
-    # period just means every restart SIGKILLs it instead (not a correctness problem, but a
-    # lost clean exit). Compose's own default is 10s, nowhere near enough here.
     stop_grace_period: 240s
 
 volumes:
   zlcg-data:
+  zlcg-pgdata:
