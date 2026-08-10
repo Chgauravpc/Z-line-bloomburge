@@ -292,14 +292,23 @@ a user with no intent gets a byte-identical prompt.
 
 ## 6. Sequencing
 
+**Decided 2026-08-10: build the full visible feature first, review it, then add the copilot
+context.** E is technically independent of B and C and could ship straight after A — but the
+chosen order is A → B → C → **review gate** → E, so that the thing a user actually sees is
+complete and reviewed before anything touches the copilot prompt.
+
 ```
 P0-a  definitions vs progress ─┐
-P0-b  what a step points at    ├─► A (definitions, server) ─► B (the rail) ─► C (carry ticker)
-P0-c  the context object       │                                    │
-P0-d  what "over" means        │                                    ├─► D (visited, never done)
-P0-e  unstated gets nothing   ─┘                                    └─► E (AI console context)
-
-E is independently shippable after A. It needs the sequence, not the rail.
+P0-b  what a step points at    ├─► A (definitions, server)
+P0-c  the context object       │        │
+P0-d  what "over" means        │        └─► B (the rail) ─► C (carry ticker)
+P0-e  unstated gets nothing   ─┘                                │
+                                                                ├─► D (visited, never done —
+                                                                │      a copy pass over B and C)
+                                                                │
+                                                        ══ REVIEW GATE ══
+                                                                │
+                                                                └─► E (AI console context)
 ```
 
 **P0-b is a hard gate on A**, not advice: the sequences in §5.1 are unbuildable if a step can only
@@ -307,7 +316,14 @@ name a flat surface, and four of the five change shape under option 1.
 
 A before B before C is real ordering, not preference — B has nothing to render without A, and C's
 subject slot is meaningless without B to display it. D is a copy-and-review pass over B and C
-rather than a separate build. E can jump the queue.
+rather than a separate build, so it lands *before* the gate.
+
+**The cost of this order, stated because it is real.** There is no frontend test suite — CI runs
+`npm run build` and nothing more — so B and C arrive at the review gate with **no automated check
+capable of catching a regression in them**. `tsc` and `build` prove they compile, not that the rail
+works. The gate therefore has to include a browser walkthrough, and TRAP 2's failure mode
+(hydration mismatch) is visible **only** in a browser console. A review that reads the diff and
+runs the build has not reviewed B or C. See §13.1.
 
 ---
 
@@ -354,7 +370,8 @@ path, rather than by finding thirteen tabs and guessing.** Sub-plan E is the par
 payoff for experienced users, because a copilot that knows you are three steps into valuing a
 company answers differently than one that knows only which page you are on.
 
-Build A and E first if the budget is one sitting rather than several.
+The chosen order (§6) puts the visible feature first and E after the review gate, so the payoff
+arrives in the opposite sequence: navigation help for new users first, copilot depth second.
 
 ---
 
@@ -611,3 +628,45 @@ seems natural while writing the code, **stop and say so rather than resolving it
 item here exists because of a specific thing in this repo — a test that will fail, a prerender that
 will mismatch, a precedence order that will invert — and the natural-looking alternative is usually
 the one that was already tried.
+
+### 13.1 The review gate — browser protocol for B and C
+
+**Mandatory, and it is not a formality.** B and C have no automated coverage (§6), so a green
+`tsc` and `npm run build` prove only that they compile. Everything below must be walked in a real
+browser and the results reported, including the negatives.
+
+Bring the stack up:
+
+```bash
+docker start zlcg-pg     # or the docker run from RUNBOOK.md §1 if it does not exist yet
+# backend, with .env sourced plus these three overrides:
+#   DATABASE_URL=postgresql://postgres:postgres@localhost:5432/zlcg
+#   ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080
+#   ZLCG_REGISTRATION_MODE=open
+.venv/Scripts/python.exe -m uvicorn server.main:app --host 127.0.0.1 --port 8000
+cd zentinel-ai && npm run dev        # :8080
+```
+
+`ZLCG_WS_ALLOWED_ORIGINS` is not optional in this configuration: without it both WebSocket
+upgrades are refused with 4403 and the grid sits empty behind a silent reconnect loop, which looks
+exactly like a broken rail and wastes the session.
+
+| # | Step | Pass condition |
+| --- | --- | --- |
+| 1 | Open the DevTools console, then load `/` | **Zero React hydration warnings.** This is the only place TRAP 2 is visible; a mismatch here is a rejection, not a note. |
+| 2 | Log in with no profile set | No rail. No layout shift where it would be. |
+| 3 | Set an intent on `/profile`, reload | Rail appears, naming its basis |
+| 4 | Click every step in the rail | Each navigates; none is dead |
+| 5 | Click tabs **not** in the sequence | All navigate, and **none looks different from before this feature** (TRAP 7) |
+| 6 | Press F1–F13 | Every key still navigates as `lib/shortcuts.ts` says |
+| 7 | Read the rail closely | No checkmark, no percentage, no "N of 5", no "done" (§5.4) |
+| 8 | Dismiss the rail, reload | Still dismissed |
+| 9 | Change intent on `/profile`, reload | **The new rail appears** — dismissal was per intent, not global (TRAP 8) |
+| 10 | Pick a subject, check a `/company/$symbol` step | Resolves to that ticker |
+| 11 | Clear the subject | That step returns to pending-with-a-reason, not a dead link |
+| 12 | Reload mid-sequence | Subject and visited steps persist |
+| 13 | `localStorage.setItem('zt-workflow-progress','{{{')` then reload | Rail recovers; the header does not go down (§10.4) |
+| 14 | Flip the flag off, restart, reload | Terminal is byte-identical to before the feature |
+
+Report the outcome of each numbered row. "All good" is not a report — row 1 and row 9 are the two
+most likely to fail, and both fail quietly.

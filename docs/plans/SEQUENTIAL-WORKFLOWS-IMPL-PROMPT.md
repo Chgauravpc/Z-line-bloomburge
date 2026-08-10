@@ -33,20 +33,46 @@ exists. Your job is to implement it, not to redesign it.**
 TRAP 1's prerequisite and it must land on its own, with the tab strip visually identical, so that
 the refactor is provably behaviour-preserving before any feature logic depends on it.
 
-**Then stop and report.** Do not start commit 2 until commit 1 is verified.
+**Stop and report after commit 1.** A short check, not the review gate — confirm the strip is
+unchanged and the build is green, then continue. This exists to surface a hidden consumer of `TABS`
+before feature logic sits on top of it.
 
 **Commit 2 — server definitions (sub-plan A).** `_INTENT_STEPS` and `workflow_for()` in
 `server/profile.py`, the one additive response key in `server/routers/profile.py`, the flag in
 `server/config.py`, and tests. Nothing renders yet; the terminal is byte-identical.
 
-**Commit 3 — the AI console context (sub-plan E).** One file: `app-shell.tsx` for the `aiContext`
-suffix, plus the prompt line inside `prompt_lines`. See TRAP 3 and TRAP 4 — each names the wrong
-approach explicitly, and each wrong approach is the one that looks natural.
-
-**Commit 4 — the rail (sub-plan B).** `lib/workflow-progress.ts` and
+**Commit 3 — the rail (sub-plan B).** `lib/workflow-progress.ts` and
 `components/workflow-rail.tsx`, mounted with one line in `top-nav.tsx`.
 
-**Commit 5 — carry the subject (sub-plan C), then apply §5.4 as a copy pass over 4 and 5.**
+**Commit 4 — carry the subject (sub-plan C).**
+
+**Commit 5 — sub-plan D as a copy pass over commits 3 and 4.** No new UI. Read every string the
+rail renders and remove anything that claims completion — checkmarks, percentages, "N of 5",
+"done", "complete". §5.4 explains why this is correctness rather than tone.
+
+### ══ FULL STOP: the review gate ══
+
+**After commit 5, stop completely. Do not begin sub-plan E.** Hand the work over for review.
+
+Before you hand it over, **walk §13.1's browser protocol** — all fourteen numbered rows — and
+report the outcome of each. This is mandatory and it is not a formality: B and C have no automated
+coverage of any kind, because this repo has no frontend test suite. A green `tsc` and a green
+`npm run build` prove they compile, not that the rail works.
+
+Two rows fail quietly and are the reason the protocol exists:
+
+- **Row 1** — zero React hydration warnings in the DevTools console. This is the *only* place
+  TRAP 2 is observable, and a mismatch there is a rejection rather than a note.
+- **Row 9** — after changing intent, the new rail must appear. If dismissal was stored as a boolean
+  instead of per-intent, this silently suppresses a workflow the user never saw (TRAP 8).
+
+"All good" is not a report. Give the result per row, including the ones that passed.
+
+**Only after the review clears:**
+
+**Commit 6 — the AI console context (sub-plan E).** One file: `app-shell.tsx` for the `aiContext`
+suffix, plus the prompt line inside `prompt_lines`. See TRAP 3 and TRAP 4 — each names the wrong
+approach explicitly, and each wrong approach is the one that looks natural.
 
 ### Do not, under any circumstances
 
@@ -116,13 +142,19 @@ possibly a deploy.
 
 ## Notes for whoever is handing this over
 
-- **Scope control is the main lever.** If you want one reviewable PR rather than five, stop the
-  model after **commit 3**. Commits 1–3 are shippable on their own: the flag defaults to `False`,
-  nothing renders, and the copilot gains step context. That is the "A + E" scope from §9, and it is
-  the highest payoff per unit of risk.
-- **The stop-and-report gate after commit 1 is doing real work.** It forces the refactor to be
-  proven separately, which is the only way you find out that `TABS` had a hidden consumer before
-  feature logic is sitting on top of it.
+- **The order is A → B → C → review → E**, decided 2026-08-10 and recorded in the plan's §6 so the
+  two documents cannot disagree. E is technically independent and could have shipped straight after
+  A; putting it last means the thing a user sees is complete and reviewed before anything touches a
+  copilot prompt.
+- **The consequence of that order is that the gate reviews untested code.** There is no frontend
+  test suite, so commits 3 and 4 have no automated safety net at all. That is why §13.1's browser
+  protocol is mandatory rather than advisory, and why the handover should be refused if it arrives
+  with "build is green" as its only evidence.
+- **The stop-and-report after commit 1 is doing real work** and is separate from the review gate. It
+  forces the refactor to be proven on its own, which is the only way a hidden consumer of `TABS`
+  surfaces before feature logic sits on top of it.
+- **Everything through commit 5 is still safe to deploy** even before E: the flag defaults to
+  `False`, so merging changes nothing until someone sets `ZLCG_WORKFLOW_RAIL_ENABLED=true`.
 - **Do not paste the plan's contents into the prompt.** Point at the file. The model reads it from
   the repo, and there is then exactly one authority for the shapes.
 - If the model asks a question from §10–§12, that is the prompt working, not the model
