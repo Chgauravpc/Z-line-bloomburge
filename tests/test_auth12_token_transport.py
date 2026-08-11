@@ -174,6 +174,66 @@ def test_a_cross_origin_upgrade_is_refused_even_with_a_valid_cookie(client, path
     assert caught.value.code == WS_FORBIDDEN_ORIGIN
 
 
+# --- the HTTP counterpart of AC11 -------------------------------------------------------
+
+def test_a_cross_origin_write_is_refused_on_the_real_wired_app(zlcg_db):
+    """AUTH12's `CrossOriginWriteGuard`, against `server.main.app` rather than a bare router --
+    a middleware that is not wired in protects nothing, and only the real app proves it is.
+
+    Exercised on `/api/auth/login`, which needs no session, so a 403 here cannot be confused with
+    an ordinary auth refusal.
+    """
+    from server.main import app as real_app
+
+    db.init_db()
+    res = TestClient(real_app).post(
+        "/api/auth/login",
+        json={"username": "someone", "password": "correct-horse-1"},
+        headers={"origin": "https://evil.example"},
+    )
+    assert res.status_code == 403
+
+
+def test_a_same_origin_write_is_allowed(zlcg_db):
+    """The positive control. Without it, a guard that refused EVERY write would pass the test
+    above -- and the whole application would be broken in a way that test could not see."""
+    from server.main import app as real_app
+
+    db.init_db()
+    c = TestClient(real_app, base_url="http://testserver")
+    res = c.post(
+        "/api/auth/login",
+        json={"username": "someone", "password": "correct-horse-1"},
+        headers={"origin": "http://testserver"},
+    )
+    # 401 (no such user), NOT 403 -- it reached the handler, which is the point.
+    assert res.status_code == 401
+
+
+def test_a_request_with_no_origin_is_allowed(zlcg_db):
+    """Deliberate, and the same call `websocket_origin_allowed` already makes: every browser sends
+    Origin on a cross-origin write, so a request without one is not a browser and cannot be the
+    confused deputy this guards against. Refusing it would break non-browser clients and every
+    existing test, since starlette's TestClient sends no Origin."""
+    from server.main import app as real_app
+
+    db.init_db()
+    res = TestClient(real_app).post(
+        "/api/auth/login", json={"username": "someone", "password": "correct-horse-1"})
+    assert res.status_code == 401
+
+
+def test_a_cross_origin_GET_is_not_refused(zlcg_db):
+    """Safe methods are untouched. The same-origin policy already stops a third-party page reading
+    the response, and gating GETs would break the SPA's own prerendered fetches."""
+    from server.main import app as real_app
+
+    db.init_db()
+    res = TestClient(real_app).get(
+        "/api/auth/me", headers={"origin": "https://evil.example"})
+    assert res.status_code == 401, "refused for having no session, not for its Origin"
+
+
 # --- mid-socket expiry: the case the row does not name ----------------------------------
 
 @pytest.mark.parametrize("path", ["/ws/quotes", "/ws/messages"])

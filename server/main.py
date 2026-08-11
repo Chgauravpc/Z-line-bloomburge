@@ -17,7 +17,11 @@ from server import (audit, auth, config, eia_client, embeddings, ferc_client, fe
 from server.cache import cache
 from server.db import init_db
 from server.logging_config import RequestIDMiddleware, configure_logging
-from server.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from server.middleware import (
+    BodySizeLimitMiddleware,
+    CrossOriginWriteGuard,
+    SecurityHeadersMiddleware,
+)
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
@@ -552,6 +556,12 @@ app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
 # request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+# AUTH12. Outside SecurityHeadersMiddleware so a refused cross-origin write costs nothing but the
+# comparison, and inside BodySizeLimitMiddleware so an oversized body is still rejected first.
+# This is the HTTP counterpart of AC11's WebSocket Origin check, and it exists because AUTH12's
+# cookies are an ambient credential -- see the class docstring for why SameSite=Lax alone was not
+# left to carry it.
+app.add_middleware(CrossOriginWriteGuard)
 # D7/RL7 layer 1. Registered last -- Starlette wraps user middleware in reverse
 # registration order, so the most recently added one is the outermost and sees a request
 # before any other middleware or route code does. That's what lets this reject an oversized
