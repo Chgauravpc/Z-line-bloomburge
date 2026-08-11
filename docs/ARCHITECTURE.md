@@ -415,6 +415,17 @@ live cookie skips the gate. Until mid-2026 this gate was a hardcoded `root`/`roo
 the browser — the credentials shipped in the bundle, and passing it established no server
 session, so everything behind it still answered 401.
 
+**The two modes land in different places, on purpose.** Logging in navigates to `/`; registering
+navigates to `/profile`, because a brand-new account has no profile and nothing in the tab strip
+would send it looking for one — §6.3's missing onboarding step, closed by routing rather than by
+a modal tour. `lib/just-registered.ts` carries the difference: an in-memory flag (no
+`localStorage`, deliberately) that tells `/profile` to present itself as the last step of signing
+up — "Welcome" eyebrow, a line saying none of it is required, and a `Continue to terminal` button
+— instead of as the settings page it is on every other visit. It is not persisted because
+surviving a reload would show a finish-signing-up affordance to someone opening their settings a
+week later. One consequence worth knowing: both branches navigate explicitly, so a deep link is
+not resumed after login — a shared `/company/NVDA` link lands the user on the overview.
+
 The MSG tab asks for the password a second time on purpose. The server session proves *who
 you are*; the Olm identity in IndexedDB is encrypted under a PBKDF2 key derived from the
 password, which the server never has and cannot supply. See §9.
