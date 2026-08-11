@@ -660,12 +660,60 @@ to be made for real, reading AUTH4 first as its own text says.
 **A separate finding from the same check, unrelated to AUTH7 but worth recording here since it
 surfaced while checking:** the real production database is missing several tables two already-
 merged migrations created — `invite_codes` and `auth_events` (migration 3, the auth-hardening
-plan) and `watchlist_items`/`positions`/`demo_orders` (migration 8, D6). Production's schema is
-behind what the deployed code expects; registration and D6's features would fail against it as
-of this writing. Not fixed here — `server.db.init_db()` run against production is the fix, and
-AUTH1 already means this database is being replaced by a self-hosted Hostinger Postgres, so
-whether it is worth migrating in place versus simply standing up the replacement correctly from
-the start is a deployment-sequencing call, not a code change.
+plan) and `watchlist_items`/`positions`/`demo_orders` (migration 8, D6). **AUTH5's migration 9
+now adds a third gap.** Production's schema is behind what the deployed code expects;
+registration and D6's features would fail against it as of this writing. Not fixed here —
+`server.db.init_db()` run against production is the fix, and AUTH1 already means this database
+is being replaced by a self-hosted Hostinger Postgres, so whether it is worth migrating in place
+versus simply standing up the replacement correctly from the start is a deployment-sequencing
+call, not a code change.
+
+### Row-level security: `app.user_id`, never `auth.uid()` (AUTH6)
+
+**The rule, in one line:** every RLS policy on the application database scopes on
+`current_setting('app.user_id', true)`, and never on `auth.uid()`, `auth.jwt()` or
+`request.jwt.claims`. Those are Supabase-project functions; per AUTH1 the application database
+is a self-hosted Postgres that is not a Supabase project, so they do not exist there and no
+extension supplies them. The single spelling lives in `server/db.py` as `RLS_USER_ID_SETTING`.
+
+**The canonical predicate, and why exactly this shape:**
+
+```sql
+USING (user_id = current_setting('app.user_id', true)::uuid)
+```
+
+The `true` second argument makes an unset setting return `NULL` rather than raising. `user_id =
+NULL` evaluates to `NULL`, not true, so a connection that never set the claim matches **zero**
+rows. It fails closed. `tests/test_rls_policy_shape.py` proves that against a real Postgres
+rather than leaving it as a claim about SQL semantics — including the positive control (a
+scoped connection sees exactly its own rows, so the fail-closed test cannot be passing merely
+because the policy returns nothing to anybody) and an empty-string claim, which is what a bug
+formatting a missing user produces.
+
+**Why AUTH6 is a mechanical ban rather than a review convention.** The failure mode is a chain,
+and every link looks like progress: a copied Supabase policy errors on an unknown function →
+someone stubs the function so the migration applies → the stub returns `NULL` → a `NULL`
+comparison matches no rows, so the app appears broken → the fix for *that* is `USING (true)` →
+which enables RLS and enforces nothing, while reading as protection in `pg_policies` and in
+review. The test scans every migration for all of it, so the chain cannot start.
+
+**Measured, and the reason none of this is switched on yet: the role the application connects
+as has `rolbypassrls = true`.** A role with BYPASSRLS ignores every policy on every table, even
+with `FORCE ROW LEVEL SECURITY` set. So policies added to the current managed instance today
+would be decorative in exactly the sense DB6 warns about. Enabling RLS on real tables is DB5's
+job, and DB5 depends on DB1 (Postgres self-hosted on the VPS, which does not exist yet) and on
+PG8's three separate roles — the application role being a non-superuser, non-BYPASSRLS one is a
+prerequisite for DB5 meaning anything, not a tidiness measure after it.
+`tests/test_rls_policy_shape.py` pins the decorative case as a fact, so it is recorded rather
+than rediscovered.
+
+**The trap waiting for whoever writes DB5's policies: the shape must be PER TABLE, not one
+blanket owner-only rule.** `messages` is participant-scoped (`sender_id` OR `recipient_id`, not
+one owner column). And `users`, `identity_keys` and `one_time_keys` need deliberate
+**cross-user READ** policies, because `routers/keys.py` has to read the *target's* row to
+establish an Olm session — a blanket "you may only see your own rows" policy makes `GET
+/api/keys/claim/{username}` return nothing, and no new E2EE conversation can ever start. That
+is a product outage with a security-shaped cause, which is the hardest kind to diagnose.
 
 All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
 2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).

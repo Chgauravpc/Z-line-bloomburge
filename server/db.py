@@ -23,6 +23,31 @@ log = logging.getLogger("zlcg.db")
 
 DATABASE_URL_ENV = "DATABASE_URL"
 
+# AUTH6. The ONE spelling of the session setting every row-level-security policy reads to learn
+# who is asking. Defined here, as a constant, so "every policy reads app.user_id" is checkable
+# against a single name rather than being a spelling convention twelve policies could each get
+# subtly wrong.
+#
+# **Never `auth.uid()`, `auth.jwt()`, or `request.jwt.claims`.** Those are Supabase-project
+# functions. Per AUTH1 the application database is a self-hosted Postgres that is NOT a Supabase
+# project, so they do not exist there and no extension supplies them. AUTH6 exists because a
+# copied Supabase policy fails in the worst available order: the migration errors on an unknown
+# function, someone stubs the function to make it apply, the stub returns NULL, a NULL comparison
+# matches no rows, and the fix for THAT is `USING (true)` -- which reads like RLS is on and
+# enforces nothing. `tests/test_rls_policy_shape.py` fails on any of those spellings appearing in
+# a migration.
+#
+# The canonical predicate, and why this exact shape:
+#
+#     USING (user_id = current_setting('app.user_id', true)::uuid)
+#
+# The `true` second argument makes an UNSET setting return NULL instead of raising. `user_id =
+# NULL` is NULL, not true, so an unscoped connection matches ZERO rows -- it fails closed. That
+# is the property AUTH6's verification asks for ("a NULL-claim connection returns zero rows
+# rather than all of them") and it is proven against a real Postgres in that test file, not
+# assumed from reading this comment.
+RLS_USER_ID_SETTING = "app.user_id"
+
 # Measured, not guessed: an unreachable host with no timeout set falls back to the OS's own
 # TCP connect timeout, which was ~262s in one observed case here -- turning a network blip or
 # a wrong DATABASE_URL into a request that hangs for minutes instead of failing loudly. 5s
