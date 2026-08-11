@@ -882,6 +882,35 @@ valid — including one an attacker obtained moments before the victim pressed t
 `change_password` therefore waits for that boundary before minting the caller's replacement, or
 it would hand back a token its own revocation refuses.
 
+**That column is only half of revocation, and a review found the other half silently optional.**
+It refuses the access tokens already issued; only the provider can kill a *refresh* token, and
+`supabase_client.sign_out` deliberately never raised. So when that remote call failed,
+`logout-all` and `change_password` still reported success while a held refresh cookie re-minted a
+working access token — whose `iat` is newer than the cutoff, and therefore not refusable by it
+even in principle. Measured, not theorised: `/api/auth/me` answered 200 two seconds after "sign
+out everywhere", and the same after a password change, which is the canonical remedy for a stolen
+session.
+
+The intent to revoke is now durable (`users.pending_signout_at`, migration 11). Those two callers
+pass `strict=True`, and a failure is recorded rather than logged and forgotten:
+`POST /api/auth/refresh` refuses every refresh for an account carrying the flag **and** retries
+the global sign-out with the access token it has just obtained — the one moment a valid token for
+that account is back in our hands. Succeeding there kills every refresh chain for the account, so
+the flag comes off only then, never on a successful login (clearing it on login would hand the
+attacker's chain straight back). The result converges: as soon as the provider is reachable, the
+revocation lands, and the legitimate owner pays at most one extra sign-in. `logout-all` returns
+**502** rather than `{"ok": true}` when the remote leg fails, because the one thing it promises is
+the part that did not happen.
+
+**`POST /api/auth/refresh` therefore reads the local projection, and must keep doing so.** Before
+that review it consulted no local state at all, which was two bugs rather than one: the second was
+that a *suspended* account refreshed forever, and since the handshake filters on `is_active`, both
+sockets' `4401 → refresh → reconnect` became an unbounded loop with no backoff — one GoTrue call
+and one handshake per turn, for as long as the tab stayed open. The client half of that fix is
+`RefreshGate` in `zentinel-ai/src/lib/ws-close.ts`: one refresh attempt per failure episode,
+re-armed by a socket actually opening and *not* by a refresh succeeding, because only the first is
+evidence that the server accepts this account.
+
 **What this settled of AUTH8, per feature.** AC5's invite gate **wins and stays** (GoTrue has no
 concept of an invite code). AC7's session table **loses**: `create_session`, `delete_session`,
 `delete_sessions_for_user`, `user_for_token` and `GET /api/auth/sessions` are deleted, because a
