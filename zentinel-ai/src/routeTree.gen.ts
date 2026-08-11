@@ -10,17 +10,16 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AiAgentsRouteImport } from './routes/ai-agents'
 import { Route as AnalysisRouteImport } from './routes/analysis'
 import { Route as EarningsRouteImport } from './routes/earnings'
 import { Route as EconRouteImport } from './routes/econ'
-import { Route as FeedRouteImport } from './routes/feed'
 import { Route as HeatmapRouteImport } from './routes/heatmap'
 import { Route as MessagesRouteImport } from './routes/messages'
 import { Route as ModelRouteImport } from './routes/model'
 import { Route as NewsRouteImport } from './routes/news'
 import { Route as PortfolioRouteImport } from './routes/portfolio'
 import { Route as ProfileRouteImport } from './routes/profile'
-import { Route as ScreenerRouteImport } from './routes/screener'
 import { Route as WorldRouteImport } from './routes/world'
 import { Route as CompanySymbolRouteImport } from './routes/company.$symbol'
 import { Route as InstrumentSymbolRouteImport } from './routes/instrument.$symbol'
@@ -28,6 +27,11 @@ import { Route as InstrumentSymbolRouteImport } from './routes/instrument.$symbo
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AiAgentsRoute = AiAgentsRouteImport.update({
+  id: '/ai-agents',
+  path: '/ai-agents',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AnalysisRoute = AnalysisRouteImport.update({
@@ -43,11 +47,6 @@ const EarningsRoute = EarningsRouteImport.update({
 const EconRoute = EconRouteImport.update({
   id: '/econ',
   path: '/econ',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FeedRoute = FeedRouteImport.update({
-  id: '/feed',
-  path: '/feed',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HeatmapRoute = HeatmapRouteImport.update({
@@ -80,11 +79,6 @@ const ProfileRoute = ProfileRouteImport.update({
   path: '/profile',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ScreenerRoute = ScreenerRouteImport.update({
-  id: '/screener',
-  path: '/screener',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const WorldRoute = WorldRouteImport.update({
   id: '/world',
   path: '/world',
@@ -103,34 +97,32 @@ const InstrumentSymbolRoute = InstrumentSymbolRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/ai-agents': typeof AiAgentsRoute
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/profile': typeof ProfileRoute
-  '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
   '/instrument/$symbol': typeof InstrumentSymbolRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/ai-agents': typeof AiAgentsRoute
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/profile': typeof ProfileRoute
-  '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
   '/instrument/$symbol': typeof InstrumentSymbolRoute
@@ -138,17 +130,16 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/ai-agents': typeof AiAgentsRoute
   '/analysis': typeof AnalysisRoute
   '/earnings': typeof EarningsRoute
   '/econ': typeof EconRoute
-  '/feed': typeof FeedRoute
   '/heatmap': typeof HeatmapRoute
   '/messages': typeof MessagesRoute
   '/model': typeof ModelRoute
   '/news': typeof NewsRoute
   '/portfolio': typeof PortfolioRoute
   '/profile': typeof ProfileRoute
-  '/screener': typeof ScreenerRoute
   '/world': typeof WorldRoute
   '/company/$symbol': typeof CompanySymbolRoute
   '/instrument/$symbol': typeof InstrumentSymbolRoute
@@ -157,51 +148,48 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/ai-agents'
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
     | '/news'
     | '/portfolio'
     | '/profile'
-    | '/screener'
     | '/world'
     | '/company/$symbol'
     | '/instrument/$symbol'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/ai-agents'
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
     | '/news'
     | '/portfolio'
     | '/profile'
-    | '/screener'
     | '/world'
     | '/company/$symbol'
     | '/instrument/$symbol'
   id:
     | '__root__'
     | '/'
+    | '/ai-agents'
     | '/analysis'
     | '/earnings'
     | '/econ'
-    | '/feed'
     | '/heatmap'
     | '/messages'
     | '/model'
     | '/news'
     | '/portfolio'
     | '/profile'
-    | '/screener'
     | '/world'
     | '/company/$symbol'
     | '/instrument/$symbol'
@@ -209,17 +197,16 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AiAgentsRoute: typeof AiAgentsRoute
   AnalysisRoute: typeof AnalysisRoute
   EarningsRoute: typeof EarningsRoute
   EconRoute: typeof EconRoute
-  FeedRoute: typeof FeedRoute
   HeatmapRoute: typeof HeatmapRoute
   MessagesRoute: typeof MessagesRoute
   ModelRoute: typeof ModelRoute
   NewsRoute: typeof NewsRoute
   PortfolioRoute: typeof PortfolioRoute
   ProfileRoute: typeof ProfileRoute
-  ScreenerRoute: typeof ScreenerRoute
   WorldRoute: typeof WorldRoute
   CompanySymbolRoute: typeof CompanySymbolRoute
   InstrumentSymbolRoute: typeof InstrumentSymbolRoute
@@ -232,6 +219,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ai-agents': {
+      id: '/ai-agents'
+      path: '/ai-agents'
+      fullPath: '/ai-agents'
+      preLoaderRoute: typeof AiAgentsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/analysis': {
@@ -253,13 +247,6 @@ declare module '@tanstack/react-router' {
       path: '/econ'
       fullPath: '/econ'
       preLoaderRoute: typeof EconRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/feed': {
-      id: '/feed'
-      path: '/feed'
-      fullPath: '/feed'
-      preLoaderRoute: typeof FeedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/heatmap': {
@@ -304,13 +291,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProfileRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/screener': {
-      id: '/screener'
-      path: '/screener'
-      fullPath: '/screener'
-      preLoaderRoute: typeof ScreenerRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/world': {
       id: '/world'
       path: '/world'
@@ -337,17 +317,16 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AiAgentsRoute: AiAgentsRoute,
   AnalysisRoute: AnalysisRoute,
   EarningsRoute: EarningsRoute,
   EconRoute: EconRoute,
-  FeedRoute: FeedRoute,
   HeatmapRoute: HeatmapRoute,
   MessagesRoute: MessagesRoute,
   ModelRoute: ModelRoute,
   NewsRoute: NewsRoute,
   PortfolioRoute: PortfolioRoute,
   ProfileRoute: ProfileRoute,
-  ScreenerRoute: ScreenerRoute,
   WorldRoute: WorldRoute,
   CompanySymbolRoute: CompanySymbolRoute,
   InstrumentSymbolRoute: InstrumentSymbolRoute,

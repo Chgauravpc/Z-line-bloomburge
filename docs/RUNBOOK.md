@@ -67,6 +67,7 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
 | `ZLCG_SEC_USER_AGENT` | `ZLCG Terminal zlinecapital@gmail.com` | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. Read at import, not call time, unlike the four keys above; a bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
+| `ZLCG_WORKFLOW_RAIL_ENABLED` | `false` | Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md). Off: `GET /api/profile`'s `workflow` key is empty for everyone. Flip only after walking the plan's section 13.1 browser protocol in a real browser — there is no frontend test suite to catch a regression in the rail otherwise. |
 | `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
 
 **Bootstrapping the first admin.** The very first registration on an empty `zlcg.db` becomes
@@ -158,6 +159,24 @@ is what actually avoids that collision; port 5433 (vs. 5432) only keeps this con
 colliding with the *application's own* local-Postgres recipe in `docker-compose.yml`'s
 comment, if you happen to run both at once.
 
+**If no local Docker is available, `.env`'s own `TEST_DATABASE_URL` (a real remote Supabase
+project, database name `zlcg_test`) works too and is not the naming collision the paragraph
+above warns about — that warning is about `DATABASE_URL` (database `postgres`), not
+`TEST_DATABASE_URL`. It is simply much slower: each DB-backed test file's `zlcg_db` fixture
+drops and recreates the whole schema over a real network round trip rather than a local
+socket, so a file that runs in seconds against a local container can take several minutes
+against the remote one. Budget for that difference rather than assuming a slow run is stuck.**
+
+**AUTH11, not done here: no `pg`/`not pg` pytest marker exists yet.** The AUTH register's own
+verification text for AUTH11 assumes `pytest -m 'not pg'` already separates the ~25 DB-backed
+files from the rest of the suite — it doesn't; no marker is registered in `pytest.ini` and no
+test carries one. Retrofitting that split touches every DB-backed test file, which is a
+larger, repo-wide test-infrastructure change than AUTH11's own 0.5-day scope (a single
+JWT-verification concern) implies. What AUTH11 actually needed — that AUTH2's JWT verifier
+introduces no new network or secret dependency into the suite — is satisfied and proven in
+`tests/test_supabase_auth.py`. The marker split itself is a separate, larger piece of work for
+whoever picks it up next.
+
 ---
 
 ## 2. Expected startup behaviour
@@ -186,7 +205,7 @@ hour. This is normal.** The per-feature figures below were measured 2026-07-24 o
 
 | Feature | First data | ~Full 1,513 coverage | Notes |
 |---|---|---|---|
-| **Quotes / prices** (grid, screener, heatmap, chart price, synthetic depth) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
+| **Quotes / prices** (grid, heatmap, chart price) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
 | **Fundamentals** (mkt cap, P/E, div, 52w, beta) | seconds | **~1.5–2 min** | 0.53 s/call, now run at `FETCH_CONCURRENCY=8` (no lock) — ~8× faster than when serialized. |
 | **Earnings tab** (EPS estimate, next date) | after fundamentals' first pass (or a 30 min cap) | ~6–8 min from then | 2.53 s/call at `FETCH_CONCURRENCY=8`, so ~5× slower per call than fundamentals. **Held back** until the fundamentals sweep finishes once (`_earnings_loop`, `config.EARNINGS_START_MAX_WAIT_SEC`) so the two per-ticker sweeps don't double the concurrent yfinance load at cold start. 24 h cadence after that. A few names legitimately have no yfinance earnings date. |
 | **SEC facts + filings** (SEC panel) | ~1 min | ~4–6 min each loop | CIK map loads in one fetch (**1,513/1,513 = 100% coverage**, measured); facts/filings then sweep per-ticker at `FETCH_CONCURRENCY=8` on SEC's own session. |
@@ -209,7 +228,6 @@ name. Three features are deliberately narrower, and this is by design:
 | Feature | Scope | Why |
 |---|---|---|
 | Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All 1,513 tickers** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution is 100%. |
-| **Bid/ask depth** (`depth-ladder.tsx`) | All priced tickers, but **synthetic** | Labelled "Simulated Depth (L2)". A seeded PRNG draws a book around the live price — real L2 needs a paid market-data feed. It is *not* a real quote, for any ticker. |
 | **FRED macro** (ECON tab: yield curve, PCE, unemployment, GDP, VIX, DXY) | **Global, not per-stock** | FRED here is macroeconomic series, universe-independent. There is no per-company or "energy-stock" FRED data — the ECON tab is the same regardless of universe size. |
 | **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. The 990 added mid/small-caps get **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
 | **EIA energy data** (`/api/eia/state/{state}`) | **By US state, not by ticker** | Keyed on state, not company; universe growth does not change it. Gated on `EIA_API_KEY`. |
@@ -501,6 +519,60 @@ here because it will otherwise be reported as one.
 | `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
 | An empty grid under `npm run dev`, with the socket reconnecting forever and **no console error naming a cause** | AC11's Origin check refusing the WebSocket upgrade (`4403`) — but `quotes-stream.ts` and `messages-stream.ts` both ignore the close code in `onclose` and just retry on a fixed timer, so this does not look like an origin problem. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
 
+### 4.9 Supabase project paused — everything looks healthy and no one can log in (AUTH15)
+
+The failure mode a free-tier Supabase project creates once AUTH1 makes Supabase Auth the sole
+identity provider. A project on the free plan **pauses itself after roughly a week with no
+activity** — a normal Supabase behaviour, not an incident on their end.
+
+**Symptom, and why it is confusing:** the Hostinger VPS keeps running and keeps answering
+`/api/healthz`/`/api/readyz` perfectly, because those checks never touch Supabase (§3). Every
+login attempt fails, for every user including the admin, with no distinguishing error the
+frontend surfaces specially — it looks identical to a generic auth failure. There is nothing
+in `zlcg`'s own logs pointing at Supabase, because the VPS-side code has nothing to log beyond
+"the token request failed."
+
+**Fix:** un-pause the project from the Supabase dashboard. Takes a minute or two to come back;
+existing sessions whose access token has not yet expired keep working the whole time (see
+§4.10 for the general shape of "Supabase is unreachable" — a pause is one specific cause of
+that same class of outage).
+
+**Prevention, not recovery:** this is exactly why the Pro plan is a launch requirement, not a
+nice-to-have — see "Before the first TLS deploy" below. Pro-tier projects do not pause on
+inactivity. Free tier is the right choice only while still building, where a pause is
+survivable and self-inflicted (just log back into the dashboard).
+
+### 4.10 Supabase is unreachable — the outage posture, decided in advance (AUTH13)
+
+A new single point of failure the pre-AUTH1 self-hosted plan did not have: the Hostinger VPS
+and its own Postgres can be perfectly healthy and serving while login/refresh fails, because
+Supabase is now in the login path. **The decision, so the next incident is a known state
+rather than an improvised one:**
+
+- **Access-token lifetime:** Supabase's default, one hour. Not shortened, not lengthened —
+  there is no argument in this register for deviating from the default, and a non-default
+  lifetime is one more fact a future reader has to rediscover instead of assume.
+- **An already-signed-in session keeps working until its access token actually expires**,
+  outage or not. Nothing about a failed *refresh* invalidates a token that is still valid.
+- **A refresh that fails during an outage must show an explicit "sign-in unavailable" state**
+  — never a blank terminal, and never a silent logout. The difference matters operationally:
+  a blank terminal reads as *this app is broken*; an explicit state reads as *this app knows
+  something is wrong and is telling me*, which is the entire point of writing this down before
+  it happens instead of after. This applies equally to a brand-new sign-in attempted during
+  the outage — refused with the same explicit state, not a generic error.
+- **This is a decision to build against, not something already built.** No frontend code
+  implements the explicit state yet, and no code path yet calls Supabase for anything live —
+  see `server/supabase_auth.py`'s own docstring (AUTH2) for why the verifier is not wired into
+  a request path yet. Recorded here first so whoever builds the frontend sign-in flow is
+  building toward a decided answer, not inventing one under time pressure during AUTH12's work.
+
+**Verification, once there is something to verify:** block the Supabase host at the firewall
+on a scratch deploy. A signed-in session should keep working until its token's natural expiry;
+a new sign-in attempt should show the explicit state; and this should page someone — which
+depends on OBS6 (uptime monitoring) actually being wired up, itself still an open vendor
+decision (§3 above). Until both the frontend sign-in flow and OBS6 exist, this verification
+step cannot be run for real; recorded here so it is not forgotten once they do.
+
 ---
 
 ## 5. Recovery
@@ -569,7 +641,6 @@ is ever added without a dependency.
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
 | `/api/universe` | GET | ✓ | 1,513 tickers + all overlays. `X-As-Of` header. |
-| `/api/feed` | GET | ✓ | Feed panel (F2) |
 | `/api/alerts` | GET | ✓ | Movers |
 | `/api/news` | GET | ✓ | Wire + ticker news (F10) |
 | `/api/econ` | GET | ✓ | Yields, macro (F6) |
@@ -827,10 +898,48 @@ deliberately, not something to flip because the code now supports it.
 | Set `ZLCG_TRUST_PROXY_IP=true` **only** if the reverse proxy in front sets `X-Forwarded-For` itself | An unconditionally trusted XFF defeats every per-IP rate limit (login, register) with one request header. Off by default for exactly that reason. |
 | Decide `ZLCG_REGISTRATION_MODE` | `invite` (default) needs `admin_cli.py mint-invite` per person; `closed` once everyone is in; `open` only for a deployment that genuinely wants self-serve signup (see the Supabase-adoption trigger table below). |
 | Confirm Supabase backups/PITR are actually configured for this project | §5.1 — accounts, sessions and E2EE key material live there now. Backups are a dashboard setting, not automatic just because the project exists. |
+| **Upgrade the Supabase project to the Pro plan** | AUTH15. A free-tier project pauses after roughly a week of inactivity. Under the pre-AUTH1 architecture that only cost a rebuildable cache; now that Supabase Auth is the sole identity provider, a paused project means **nobody can log in, including the admin** — see §4.9 for the symptom. Free tier is fine during the build, where a pause is survivable and just means restarting it from the dashboard; it is not fine once this is the only door into the terminal. Do this before the first real user, not after the first support ticket. |
+| **Disable every Supabase sign-in method except email+password** | AUTH3/AUTH4. Magic Link, every OAuth provider, phone/SMS OTP, and SAML SSO must be OFF in the Supabase project's Auth settings — each one either never puts the plaintext password in the browser at all or replaces it through a channel this app's code never sees, and the Olm pickle key (and everything it decrypts, permanently) is derived from that password. See ARCHITECTURE.md §9's AUTH3/AUTH4 entries. Not yet confirmed done as of this writing. |
 | Bootstrap the first admin | The very first registration on an empty database becomes one automatically. On an EXISTING database, `python -m server.admin_cli grant-admin <username>` instead. |
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
 | Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
+| Confirm the rotation record below is current | AUTH14. Two top-severity secrets now exist (the Supabase service-role key, `DATABASE_URL`); a compromise of either is a full identity-store or full-application-data breach respectively. |
+
+### Secrets & rotation record (AUTH14)
+
+Two secrets carry the same severity, for different reasons, and each needs a named owner —
+not because ownership changes how they're handled today, but because "someone should rotate
+this" with no name attached is how a secret goes three years without ever being rotated.
+
+| Secret | Why it's top severity | Owner | Last rotated | Next rotation |
+|---|---|---|---|---|
+| Supabase service-role key | Bypasses every RLS policy on the Supabase project outright — full identity-store compromise if it ever reaches a browser or the SPA bundle. **Never** the `anon`/publishable key, which is the only Supabase key any frontend code may hold. | Clinton | — | TBD before launch — no fixed cadence decided yet |
+| `DATABASE_URL` | Grants read AND write on every user's application data (SEC2) — messages, keys, positions, profile, audit log, all of it, for every account at once. | Clinton | — | TBD before launch — no fixed cadence decided yet |
+
+**This table is the record, not a formality — keep it current when either secret actually
+rotates.** Both are the same category of secret DATABASE_URL always was (§9's "API keys" row:
+environment only, read at call time or import time, never written to disk), just re-stated
+here on their own because AUTH1/AUTH14 raise them to a severity the general API-keys row
+never called out explicitly.
+
+**Do not trust the convention that the service-role key never reaches the frontend — check
+the built bundle.** No frontend code uses a Supabase client yet, so there is nothing to leak
+today; the risk is the day a Supabase client is added to `zentinel-ai/` and someone reaches
+for the wrong key out of habit (the service-role key is the one that "just works" locally with
+none of RLS's friction, which is exactly the trap). **Not yet automated in CI** — the natural
+place is a grep over `dist/client/` for the `sb_secret` prefix in the `frontend` job, right
+after "Verify the build output" in `.github/workflows/tests.yml`, but this session's git
+credentials lack the `workflow` OAuth scope needed to push a change to that file. Until
+someone with that scope adds it, run it by hand before any deploy that touches frontend auth:
+
+```bash
+grep -r "sb_secret" zentinel-ai/dist/client/ --include="*.js"
+```
+
+A real service-role key set as a `VITE_*` build-time env var would show up the same way, since
+Vite inlines any `VITE_*` variable directly into the built JS — which is also why the check
+has to run against the built OUTPUT, not the source tree.
 
 ### Client-IP trust model (RL9)
 

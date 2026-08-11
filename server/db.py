@@ -23,6 +23,31 @@ log = logging.getLogger("zlcg.db")
 
 DATABASE_URL_ENV = "DATABASE_URL"
 
+# AUTH6. The ONE spelling of the session setting every row-level-security policy reads to learn
+# who is asking. Defined here, as a constant, so "every policy reads app.user_id" is checkable
+# against a single name rather than being a spelling convention twelve policies could each get
+# subtly wrong.
+#
+# **Never `auth.uid()`, `auth.jwt()`, or `request.jwt.claims`.** Those are Supabase-project
+# functions. Per AUTH1 the application database is a self-hosted Postgres that is NOT a Supabase
+# project, so they do not exist there and no extension supplies them. AUTH6 exists because a
+# copied Supabase policy fails in the worst available order: the migration errors on an unknown
+# function, someone stubs the function to make it apply, the stub returns NULL, a NULL comparison
+# matches no rows, and the fix for THAT is `USING (true)` -- which reads like RLS is on and
+# enforces nothing. `tests/test_rls_policy_shape.py` fails on any of those spellings appearing in
+# a migration.
+#
+# The canonical predicate, and why this exact shape:
+#
+#     USING (user_id = current_setting('app.user_id', true)::uuid)
+#
+# The `true` second argument makes an UNSET setting return NULL instead of raising. `user_id =
+# NULL` is NULL, not true, so an unscoped connection matches ZERO rows -- it fails closed. That
+# is the property AUTH6's verification asks for ("a NULL-claim connection returns zero rows
+# rather than all of them") and it is proven against a real Postgres in that test file, not
+# assumed from reading this comment.
+RLS_USER_ID_SETTING = "app.user_id"
+
 # Measured, not guessed: an unreachable host with no timeout set falls back to the OS's own
 # TCP connect timeout, which was ~262s in one observed case here -- turning a network blip or
 # a wrong DATABASE_URL into a request that hangs for minutes instead of failing loudly. 5s
@@ -305,6 +330,139 @@ ALTER TABLE messages ADD CONSTRAINT chk_ciphertext_length
     CHECK (length(ciphertext) <= 65536);
 """
 
+# AUTH5. Re-key every application table from the integer `users.id` to a UUID, because
+# Supabase Auth's `sub` claim is a UUID and AUTH1 made Supabase Auth the identity provider.
+#
+# **The local `users` row stays**, as a projection of the identity rather than the identity
+# itself -- AUTH5 poses this as a decision and the answer is forced: `routers/messages.py`
+# joins `users` to turn sender/recipient ids into the usernames the MSG tab renders, and the
+# username lives nowhere else on this side of the boundary. What the row stops being is the
+# source of truth for *who someone is*; what it keeps being is the place their username,
+# app_role and is_active flag live. Per AUTH1 there is no foreign key to Supabase and there
+# never can be -- these are two separate databases.
+#
+# `id` carries `DEFAULT gen_random_uuid()` so `INSERT INTO users (username, ...)` keeps
+# working untouched while `auth.py` still registers accounts itself. Once a Supabase sign-in
+# flow exists (AUTH12 and beyond), registration writes the verified `sub` explicitly instead
+# and the default stops being reached. gen_random_uuid() is core Postgres since 13 -- no
+# pgcrypto extension -- and this repo targets 14+.
+#
+# Data-preserving rather than a drop-and-recreate: AUTH7 established production has zero
+# accounts, so nothing would in fact be lost today, but a migration that silently destroys
+# rows on any OTHER database that runs it (a developer's, a restored backup) is not something
+# to ship on the strength of a snapshot taken once. Each old column is dropped only after its
+# UUID replacement is backfilled from it.
+#
+# No explicit DROP CONSTRAINT anywhere below: dropping a column takes its foreign key, its
+# indexes, and any PRIMARY KEY or UNIQUE constraint it participated in along with it. The
+# re-adds at the bottom restore exactly the set the earlier migrations created -- compare
+# against _BASELINE, _AUTH_HARDENING, _IDENTITY_KEY_HISTORY and _PORTFOLIO above.
+_UUID_USER_KEYS = """
+ALTER TABLE users ADD COLUMN new_id UUID;
+UPDATE users SET new_id = gen_random_uuid();
+ALTER TABLE users ALTER COLUMN new_id SET NOT NULL;
+
+ALTER TABLE sessions             ADD COLUMN new_user_id UUID;
+ALTER TABLE identity_keys        ADD COLUMN new_user_id UUID;
+ALTER TABLE one_time_keys        ADD COLUMN new_user_id UUID;
+ALTER TABLE messages             ADD COLUMN new_sender_id UUID;
+ALTER TABLE messages             ADD COLUMN new_recipient_id UUID;
+ALTER TABLE user_profiles        ADD COLUMN new_user_id UUID;
+ALTER TABLE auth_events          ADD COLUMN new_user_id UUID;
+ALTER TABLE invite_codes         ADD COLUMN new_created_by UUID;
+ALTER TABLE identity_key_history ADD COLUMN new_user_id UUID;
+ALTER TABLE watchlist_items      ADD COLUMN new_user_id UUID;
+ALTER TABLE positions            ADD COLUMN new_user_id UUID;
+ALTER TABLE demo_orders          ADD COLUMN new_user_id UUID;
+
+UPDATE sessions t             SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE identity_keys t        SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE one_time_keys t        SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE messages t             SET new_sender_id    = u.new_id FROM users u WHERE u.id = t.sender_id;
+UPDATE messages t             SET new_recipient_id = u.new_id FROM users u WHERE u.id = t.recipient_id;
+UPDATE user_profiles t        SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE auth_events t          SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE invite_codes t         SET new_created_by   = u.new_id FROM users u WHERE u.id = t.created_by;
+UPDATE identity_key_history t SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE watchlist_items t      SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE positions t            SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+UPDATE demo_orders t          SET new_user_id      = u.new_id FROM users u WHERE u.id = t.user_id;
+
+ALTER TABLE sessions             DROP COLUMN user_id;
+ALTER TABLE identity_keys        DROP COLUMN user_id;
+ALTER TABLE one_time_keys        DROP COLUMN user_id;
+ALTER TABLE messages             DROP COLUMN sender_id;
+ALTER TABLE messages             DROP COLUMN recipient_id;
+ALTER TABLE user_profiles        DROP COLUMN user_id;
+ALTER TABLE auth_events          DROP COLUMN user_id;
+ALTER TABLE invite_codes         DROP COLUMN created_by;
+ALTER TABLE identity_key_history DROP COLUMN user_id;
+ALTER TABLE watchlist_items      DROP COLUMN user_id;
+ALTER TABLE positions            DROP COLUMN user_id;
+ALTER TABLE demo_orders          DROP COLUMN user_id;
+
+-- Every foreign key pointing at users.id was dropped with the child column above, so the
+-- primary key can go now without a CASCADE that might take something unnoticed with it.
+ALTER TABLE users DROP COLUMN id;
+ALTER TABLE users RENAME COLUMN new_id TO id;
+ALTER TABLE users ADD PRIMARY KEY (id);
+ALTER TABLE users ALTER COLUMN id SET DEFAULT gen_random_uuid();
+
+ALTER TABLE sessions             RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE identity_keys        RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE one_time_keys        RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE messages             RENAME COLUMN new_sender_id TO sender_id;
+ALTER TABLE messages             RENAME COLUMN new_recipient_id TO recipient_id;
+ALTER TABLE user_profiles        RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE auth_events          RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE invite_codes         RENAME COLUMN new_created_by TO created_by;
+ALTER TABLE identity_key_history RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE watchlist_items      RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE positions            RENAME COLUMN new_user_id TO user_id;
+ALTER TABLE demo_orders          RENAME COLUMN new_user_id TO user_id;
+
+-- auth_events.user_id and invite_codes.created_by are deliberately left nullable: a failed
+-- login against a username that does not exist has no user id (see _AUTH_HARDENING), and
+-- routers/account.py's erasure NULLs both rather than deleting the rows.
+ALTER TABLE sessions             ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE identity_keys        ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE one_time_keys        ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE messages             ALTER COLUMN sender_id SET NOT NULL;
+ALTER TABLE messages             ALTER COLUMN recipient_id SET NOT NULL;
+ALTER TABLE user_profiles        ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE identity_key_history ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE watchlist_items      ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE positions            ALTER COLUMN user_id SET NOT NULL;
+ALTER TABLE demo_orders          ALTER COLUMN user_id SET NOT NULL;
+
+ALTER TABLE identity_keys   ADD PRIMARY KEY (user_id);
+ALTER TABLE user_profiles   ADD PRIMARY KEY (user_id);
+ALTER TABLE watchlist_items ADD PRIMARY KEY (user_id, symbol);
+ALTER TABLE one_time_keys   ADD UNIQUE (user_id, key_id);
+ALTER TABLE positions       ADD UNIQUE (user_id, symbol);
+
+ALTER TABLE sessions             ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE identity_keys        ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE one_time_keys        ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE messages             ADD FOREIGN KEY (sender_id) REFERENCES users(id);
+ALTER TABLE messages             ADD FOREIGN KEY (recipient_id) REFERENCES users(id);
+ALTER TABLE user_profiles        ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE auth_events          ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE invite_codes         ADD FOREIGN KEY (created_by) REFERENCES users(id);
+ALTER TABLE identity_key_history ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE watchlist_items      ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE positions            ADD FOREIGN KEY (user_id) REFERENCES users(id);
+ALTER TABLE demo_orders          ADD FOREIGN KEY (user_id) REFERENCES users(id);
+
+CREATE INDEX idx_messages_recipient ON messages(recipient_id);
+CREATE INDEX idx_messages_sender ON messages(sender_id);
+CREATE INDEX idx_otk_user_unclaimed ON one_time_keys(user_id, claimed);
+CREATE INDEX idx_sessions_user ON sessions(user_id);
+CREATE INDEX idx_auth_events_user_at ON auth_events(user_id, at);
+CREATE INDEX idx_identity_key_history_user ON identity_key_history(user_id, rotated_at);
+CREATE INDEX idx_demo_orders_user ON demo_orders(user_id, created_at);
+"""
+
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
@@ -314,6 +472,7 @@ MIGRATIONS = [
     _MESSAGE_DELETION,
     _PORTFOLIO,
     _MESSAGE_LENGTH_BOUND,
+    _UUID_USER_KEYS,
 ]
 
 
@@ -334,13 +493,19 @@ def _database_url() -> str:
     return url
 
 
-def init_db(database_url: str | None = None) -> int:
+def init_db(database_url: str | None = None, *, up_to: int | None = None) -> int:
     """Create or migrate the schema. Returns the resulting version.
 
     Refuses to run against a database newer than this build understands, the same way
     `ferc_store.init_ferc_db` does. On a cache that would merely be tidy; here it is the point.
     A rollback to an older build silently writing through a schema it does not know is how
     irreplaceable data gets corrupted, and there is no re-fetch to recover with.
+
+    `up_to` stops the ladder at a specific version instead of running to head. The app never
+    passes it -- a deployment always wants head. It exists for `migrate_to_postgres.py`, which
+    has to land a legacy SQLite copy on the INTEGER-keyed schema (version 8) before AUTH5's
+    migration 9 re-keys it to UUIDs; see that module's docstring. A value at or above head is
+    the same as head, so `up_to=len(MIGRATIONS)` is not a special case.
     """
     url = database_url or _database_url()
     with psycopg.connect(url, autocommit=False, connect_timeout=_CONNECT_TIMEOUT_SEC) as conn:
@@ -364,7 +529,8 @@ def init_db(database_url: str | None = None) -> int:
                     f"{len(MIGRATIONS)} migrations -- refusing to run against a newer schema"
                 )
 
-            for i, ddl in enumerate(MIGRATIONS[version:], start=version + 1):
+            target = len(MIGRATIONS) if up_to is None else min(up_to, len(MIGRATIONS))
+            for i, ddl in enumerate(MIGRATIONS[version:target], start=version + 1):
                 cur.execute(ddl)
                 cur.execute("INSERT INTO schema_migrations (version) VALUES (%s)", (i,))
                 conn.commit()

@@ -21,16 +21,6 @@ export type UniverseItem = {
   epsTTM: number | null;
 };
 
-export type FeedItem = {
-  sym: string;
-  p: number;
-  bid: number;
-  ask: number;
-  chg: number;
-  vol: number;
-  bidAskSynthetic: boolean;
-};
-
 export type HistoryPoint = {
   t: string;
   o: number;

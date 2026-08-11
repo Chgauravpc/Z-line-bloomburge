@@ -28,6 +28,7 @@ decoration, and it is worse than decoration once a user has told us about themse
 the terminal ignore it.
 """
 
+from server import config
 from server.config import UNIVERSE
 
 # --- roles ------------------------------------------------------------------------------------
@@ -104,6 +105,18 @@ _INTENT_PROMPT: dict[str, str] = {
     "unstated": "",
 }
 
+# Sequential workflows, sub-plan E (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md TRAP 4). One constant
+# rather than a table keyed by intent: which STEPS exist is already said by the intent line above
+# and by the per-question aiContext suffix the frontend appends (app-shell.tsx); this sentence only
+# discloses that a suggested sequence exists at all, so a future intent needs no matching entry
+# here to stay covered. Appended INSIDE `prompt_lines`, never at a second injection site -- that is
+# what keeps it ranked below the data caveats in `_build_system_prompt`, the same as every other
+# line this function returns.
+_WORKFLOW_PROMPT_LINE = (
+    "The terminal is showing them a suggested sequence of steps for this. Reference it only if "
+    "it helps answer the question; never assume they followed it in order, and never treat a step "
+    "they have not opened as work they have not done.")
+
 
 # --- surfaces, and the order they are offered in -----------------------------------------------
 #
@@ -111,35 +124,156 @@ _INTENT_PROMPT: dict[str, str] = {
 # full set: personalisation reorders it and may never shorten it (see `surface_order`).
 #
 # The `key` is the surface, not its position. That distinction is load-bearing on the frontend,
-# where each tab carries a function-key number -- F7 is ECON, F11 is SCREENER -- and those are
-# bound to the SURFACE. Reordering the strip must not move F7 onto whatever now sits seventh, or
+# where each tab carries a function-key number -- F6 is ECON, F13 is ANALYSER -- and those are
+# bound to the SURFACE. Reordering the strip must not move F6 onto whatever now sits sixth, or
 # personalisation would silently break the primary navigation of a keyboard-driven terminal for
 # the sake of a nicer running order.
+#
+# "screener" was removed from this set (and from every table below) once it and "universe"
+# converged on an identical filter vocabulary -- cap band, day move, P/E, sector -- and the
+# separate tab read as a redundant copy rather than a distinct surface. Every promotion that used
+# to name "screener" now names "universe" instead; see the git history for the merge if you need
+# the exact mapping.
+#
+# "feed" was removed for a different reason: its Bid/Ask columns were the one thing it had that
+# Overview did not, and both were synthetic (server/routers/feed.py's deterministic spread
+# formula, honestly flagged `bidAskSynthetic=True`) -- once that went, the page had nothing left
+# that Overview's live-repriced rows do not already show. Every promotion that used to name
+# "feed" now names "universe" instead, same as the screener merge.
 CANONICAL_SURFACES: tuple[str, ...] = (
-    "universe", "feed", "portfolio", "heatmap", "messages", "econ",
-    "earnings", "world", "news", "screener", "model", "analysis",
+    "universe", "portfolio", "heatmap", "messages", "econ",
+    "earnings", "world", "news", "model", "analysis",
 )
 
 # What each role wants nearest to hand, most important first. Only surfaces that exist.
 _ROLE_SURFACES: dict[str, tuple[str, ...]] = {
-    "equity_research": ("earnings", "model", "screener"),
-    "investment_banking": ("model", "screener"),
-    "private_equity": ("model", "screener"),
-    "credit": ("model", "screener", "econ"),
+    "equity_research": ("earnings", "model", "universe"),
+    "investment_banking": ("model", "universe"),
+    "private_equity": ("model", "universe"),
+    "credit": ("model", "universe", "econ"),
     "corporate_finance": ("model",),
-    "portfolio_management": ("portfolio", "heatmap", "screener"),
-    "trading": ("feed", "world", "heatmap"),
+    "portfolio_management": ("portfolio", "heatmap", "universe"),
+    "trading": ("universe", "world", "heatmap"),
     "generalist": (),
 }
 
 _INTENT_SURFACES: dict[str, tuple[str, ...]] = {
     "value_a_company": ("model",),
     "monitor_positions": ("portfolio", "heatmap"),
-    "find_ideas": ("screener", "universe"),
+    "find_ideas": ("universe",),
     "diligence_filings": ("news",),
     "track_macro": ("econ", "world"),
     "unstated": (),
 }
+
+
+# --- sequential workflows (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md) -----------------------------
+#
+# A step names EITHER a flat surface (resolved to a route by the CLIENT -- TRAP 1: the three
+# places that already know the tab set are terminal-tabs.tsx's TABS, lib/shortcuts.ts's
+# FUNCTION_KEYS and this module's CANONICAL_SURFACES, and a fourth copy of routes here would drift
+# the first time one moves) or a parameterised route with one named slot. Never both. `why` is one
+# short line; the rail is useless without it and becomes a bookmark list.
+#
+# A route step also carries its own `label`, because it names something that is not in
+# CANONICAL_SURFACES and so has no tab for the client to look the label up on. A surface step does
+# not carry a label here -- the client already owns that string in `lib/tabs.ts`, and copying it
+# into this table would be exactly the silent-drift risk TRAP 1 warns about, just for a caption
+# instead of a route. `workflow_for` fills the key in as "" and the client resolves it.
+#
+# Keep this table SEPARATE from `_INTENT_SURFACES`. That one answers "what to promote in the tab
+# strip", this one answers "what order to do the work in", and they are allowed to disagree:
+# track_macro starts at econ but a macro user reaches for `world` all day. Collapsing them is the
+# obvious refactor and it is wrong.
+_INTENT_STEPS: dict[str, tuple[dict, ...]] = {
+    "value_a_company": (
+        {"surface": "universe", "why": "Pick the name."},
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Read the detail and the filings panel."},
+        {"surface": "earnings", "why": "Check when it next reports."},
+        {"surface": "model", "why": "Build the workbook."},
+        {"surface": "analysis", "why": "Sanity-check the output."},
+    ),
+    "monitor_positions": (
+        {"surface": "portfolio", "why": "See what you are holding and how it is doing."},
+        {"surface": "universe", "why": "Check today's movers against your positions."},
+        {"surface": "news", "why": "Catch anything that explains a move."},
+        {"surface": "econ", "why": "See the macro backdrop your positions sit in."},
+    ),
+    "find_ideas": (
+        # Was two separate steps (a dedicated "screener" surface, then a later "compare the
+        # candidates side by side" revisit to "universe") before the screener/universe merge.
+        # Both jobs land on the same tab now, so they are one step, not a step repeated later in
+        # the same sequence -- the rail would otherwise show "OVERVIEW" twice with nothing
+        # between them explaining why you are back.
+        {"surface": "universe",
+         "why": "Filter down to names worth a look, then compare the candidates side by side."},
+        {"surface": "heatmap", "why": "See where the moves are concentrated."},
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Read the detail on the one you like."},
+        {"surface": "model", "why": "Size it up with a workbook."},
+    ),
+    "diligence_filings": (
+        {"route": "/company/$symbol", "slot": "symbol", "label": "Company",
+         "why": "Open the filings and disclosures."},
+        {"surface": "analysis", "why": "Sanity-check the numbers against the filing."},
+        {"surface": "news", "why": "Check for anything the filing does not cover yet."},
+        {"surface": "model", "why": "Put the figures into a workbook."},
+    ),
+    "track_macro": (
+        {"surface": "econ", "why": "Start with rates and the macro calendar."},
+        {"surface": "world", "why": "See how that is landing across markets."},
+        {"surface": "heatmap", "why": "Find where it is showing up in prices."},
+        # Was "feed" -- repointed to "universe" when that surface was removed (Overview's own
+        # rows already re-price live off the same quote stream Live Feed read from).
+        {"surface": "universe", "why": "Watch it play out live."},
+    ),
+    "unstated": (),   # P0-e: a user who declined to say what they are working on gets no rail.
+}
+
+
+def workflow_for(profile: dict | None) -> dict:
+    """The suggested order of work for this profile's stated intent.
+
+    Empty for an absent profile, for `unstated`, for any intent not in the table, and for
+    everyone while `config.WORKFLOW_RAIL_ENABLED` is off -- the same defensive `.get(x or "",
+    default)` shape `prompt_lines` uses, so a stored value that slipped past `validate` cannot
+    raise. An empty `steps` means the client renders no rail at all, which is the documented
+    behaviour for someone who declined to say what they are working on (P0-e) and, until the flag
+    is flipped, for everyone (section 12 -- ship it inert).
+
+    Every key is always present on every step, with `None` for whichever of surface/route/slot
+    does not apply and `""` for a label the client must resolve itself (surface steps -- see the
+    comment on `_INTENT_STEPS`). Sparse objects are not emitted: the client would need an `in`
+    check on every access, and one missing branch would be a blank rail.
+    """
+    if not config.WORKFLOW_RAIL_ENABLED:
+        return {"intent": None, "label": "", "steps": []}
+
+    intent = (profile or {}).get("intent") if isinstance(profile, dict) else None
+    steps = _INTENT_STEPS.get(intent or "", ())
+    if not steps:
+        return {"intent": None, "label": "", "steps": []}
+
+    return {
+        "intent": intent,
+        # `intent or ""` for the same reason line 254 needs it: `.get("intent")` is typed
+        # `Any | None`, and mypy will not accept that where a `str` key is expected. Reaching this
+        # line already proves `intent` is a real key -- a falsy one yields no steps and returns
+        # above -- so the `or ""` branch is unreachable, not a fallback. Narrowing it here rather
+        # than asserting keeps the two lookups spelled identically.
+        "label": INTENTS.get(intent or "", ""),
+        "steps": [
+            {
+                "surface": s.get("surface"),
+                "route": s.get("route"),
+                "slot": s.get("slot"),
+                "label": s.get("label", ""),
+                "why": s["why"],
+            }
+            for s in steps
+        ],
+    }
 
 
 def surface_order(profile: dict | None) -> dict:
@@ -206,8 +340,12 @@ def alert_threshold_pct(profile: dict | None, default: float) -> float:
     return min(default, wanted) if wanted is not None else default
 
 
-def screener_defaults(profile: dict | None) -> dict:
-    """Where to start the screener's filters for this user.
+def universe_defaults(profile: dict | None) -> dict:
+    """Where to start the Overview/universe table's filters for this user.
+
+    Named `universe_defaults` since the screener/universe merge -- this used to pre-fill the
+    now-removed Screener tab specifically; the Universe tab absorbed that job along with the
+    rest of Screener's filters (cap band, day move, P/E), so this pre-fills it there instead.
 
     Only the sector, and only when the profile names **exactly one** industry. Two or more is
     not a default, it is a guess about which of them they meant today -- and unlike a tab order,
@@ -348,4 +486,12 @@ def prompt_lines(profile: dict | None) -> list[str]:
         out.append(
             "They follow these GICS sectors: " + ", ".join(sorted(sectors)) + ". Prefer examples "
             "and comparables from those sectors when the question does not name a company.")
+
+    # Reuses workflow_for rather than re-deriving "does this intent have a sequence", so this
+    # line respects the same ZLCG_WORKFLOW_RAIL_ENABLED gate the rail itself does (section 12) --
+    # off, workflow_for returns no steps and the prompt stays byte-identical to before this line
+    # existed, same as everything else this feature ships inert behind.
+    if workflow_for(profile)["steps"]:
+        out.append(_WORKFLOW_PROMPT_LINE)
+
     return out

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import psycopg
 import pytest
 
+from server import db
 from server import migrate_to_postgres as migrator
 
 _LEGACY_SCHEMA = """
@@ -87,37 +88,66 @@ def legacy_sqlite(tmp_path):
     return path
 
 
-def test_migrates_every_row_and_preserves_ids(legacy_sqlite, zlcg_db):
+def test_migrates_every_row_and_preserves_relationships(legacy_sqlite, zlcg_db):
+    """Was `..._and_preserves_ids`. The integer ids ARE still preserved through the copy --
+    that is what `_LAST_INTEGER_KEYED_VERSION` exists for -- but migration 9 (AUTH5) re-keys
+    them to UUIDs before this function returns, so what survives end to end is the
+    relationships, not the literal id values. Asserted by joining rather than by id."""
     migrator.migrate(str(legacy_sqlite), zlcg_db)
 
     with psycopg.connect(zlcg_db) as conn:
-        users = conn.execute("SELECT id, username, app_role FROM users ORDER BY id").fetchall()
-        assert users == [(1, "alice", "admin"), (2, "bob", "user")]
+        users = conn.execute(
+            "SELECT username, app_role FROM users ORDER BY username").fetchall()
+        assert users == [("alice", "admin"), ("bob", "user")]
 
-        session = conn.execute("SELECT user_id, ip FROM sessions").fetchone()
-        assert session == (1, "1.2.3.4")
+        session = conn.execute(
+            "SELECT u.username, s.ip FROM sessions s JOIN users u ON u.id = s.user_id"
+        ).fetchone()
+        assert session == ("alice", "1.2.3.4")
 
         identity = conn.execute(
-            "SELECT curve25519_key FROM identity_keys WHERE user_id = 1").fetchone()
+            "SELECT k.curve25519_key FROM identity_keys k JOIN users u ON u.id = k.user_id "
+            "WHERE u.username = 'alice'").fetchone()
         assert identity == ("alice-curve",)
 
         message = conn.execute(
-            "SELECT sender_id, recipient_id, ciphertext FROM messages").fetchone()
-        assert message == (1, 2, "opaque-cipher")
+            """SELECT s.username, r.username, m.ciphertext FROM messages m
+                 JOIN users s ON s.id = m.sender_id
+                 JOIN users r ON r.id = m.recipient_id""").fetchone()
+        assert message == ("alice", "bob", "opaque-cipher")
 
 
-def test_the_identity_sequence_is_advanced_past_migrated_rows(legacy_sqlite, zlcg_db):
-    """The bug this guards against: a fresh app-level INSERT after the migration picks the
-    NEXT id, not one already taken by a migrated row."""
+def test_the_destination_ends_up_on_the_uuid_schema(legacy_sqlite, zlcg_db):
+    """The copy lands on version 8 to keep the integer ids valid, then the ladder finishes.
+    A migration that stopped at 8 and left it there would put the destination behind the
+    running app's own schema -- the exact drift AUTH7 found on the real production database."""
+    from uuid import UUID
+
+    migrator.migrate(str(legacy_sqlite), zlcg_db)
+
+    with psycopg.connect(zlcg_db) as conn:
+        version = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+        assert version == len(db.MIGRATIONS)
+        ids = [r[0] for r in conn.execute("SELECT id FROM users").fetchall()]
+    assert all(isinstance(i, UUID) for i in ids)
+    assert len(set(ids)) == 2, "each migrated user must get its own uuid"
+
+
+def test_a_fresh_registration_after_the_migration_does_not_collide(legacy_sqlite, zlcg_db):
+    """Was a test that the integer identity SEQUENCE was advanced past the migrated rows.
+    Migration 9 replaces that sequence with `DEFAULT gen_random_uuid()`, so the collision it
+    guarded against is now impossible by construction rather than by a setval -- but the
+    property worth keeping is the same one: registering after a migration must work and must
+    not clash with a migrated row."""
     migrator.migrate(str(legacy_sqlite), zlcg_db)
 
     with psycopg.connect(zlcg_db, autocommit=True) as conn:
         conn.execute(
             "INSERT INTO users (username, password_hash, created_at) VALUES (%s,%s,%s)",
             ("carol", b"new-hash", datetime.now(timezone.utc).isoformat()))
-        new_id = conn.execute(
-            "SELECT id FROM users WHERE username = 'carol'").fetchone()[0]
-    assert new_id == 3, "must not collide with the migrated alice(1)/bob(2) rows"
+        ids = [r[0] for r in conn.execute("SELECT id FROM users").fetchall()]
+    assert len(ids) == 3 and len(set(ids)) == 3
 
 
 def test_row_count_mismatch_raises_rather_than_reporting_success(legacy_sqlite, zlcg_db, monkeypatch):

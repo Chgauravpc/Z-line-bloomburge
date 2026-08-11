@@ -18,6 +18,7 @@ process-local TTL buffer. Nothing here writes to disk.
 
 import json
 import logging
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import Response
@@ -284,7 +285,8 @@ class ChatBody(BaseModel):
 class Session:
     """Per-request state the tools close over: what was attached, and what got built."""
 
-    def __init__(self, upload_token: str | None, ticker: str | None = None, owner_id: int | None = None):
+    def __init__(self, upload_token: str | None, ticker: str | None = None,
+                 owner_id: UUID | None = None):
         self.upload_token = upload_token
         self.owner_id = owner_id
         # The ticker the page is showing, if any. A fallback for tools the model calls without

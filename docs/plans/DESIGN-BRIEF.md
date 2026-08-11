@@ -95,17 +95,22 @@ retyping will not help until then."*
 
 Design errors as **things the user can act on**, not as red boxes.
 
-### 2.5 Two AI surfaces, and they are different products. Do not merge them.
+### 2.5 Three AI surfaces, and they are different products. Do not merge them.
 
 | Surface | How it opens | What it does |
 | --- | --- | --- |
 | **AI Console** | Right-hand slide-over, `F12` or `⌘/Ctrl-J`, or the toolbar button | Answers questions about live data on screen. Pulls real figures via tools rather than guessing. |
-| **Modeling Copilot** | A full page, the `MODEL` tab, `F11` | Collects figures through conversation and returns a downloadable Excel workbook where every derived cell is a live formula. |
+| **Modeling Agent** | Full page `/model`, via the `AI AGENTS` tab or `F11` | Collects figures through conversation and returns a downloadable Excel workbook where every derived cell is a live formula. |
+| **Analyst Agent** | Full page `/analysis`, via the `AI AGENTS` tab or `F13` | Scores risk/return for one ticker and narrates it. |
 
-They look similar (both are chat) and are constantly proposed for merging. They are not the same
-job: one is a lookup assistant over a cache, the other is a document builder with a hard rule
-that the LLM never writes a computed number into a cell. Keep them visually distinct and
-separately reachable.
+They look similar (all three are chat) and are constantly proposed for merging. They are not the
+same job: one is a lookup assistant over a cache, one is a document builder with a hard rule that
+the LLM never writes a computed number into a cell, one is a single-ticker report. Keep them
+visually distinct and separately reachable.
+
+The product itself makes this argument in copy — the `AI AGENTS` hub page opens with *"Three
+different jobs, on purpose — not one agent with three settings."* If a design collapses them, it
+is contradicting a claim already on screen.
 
 ---
 
@@ -242,6 +247,7 @@ Every authenticated page renders inside `AppShell`. The measurements are exact.
 │ TopNav — sticky, z-40, bg-background/90 + backdrop-blur                   │
 │  ├ 56px row: [logo 40px] [CommandBar, centred, max-w-2xl] [controls §7.4] │
 │  ├ TerminalTabs — horizontal strip, hairline-b, bg-surface/60             │
+│  ├ WorkflowRail — CONDITIONAL, usually absent; see the note below         │
 │  ├ TickerTape   — scrolling live quotes                                   │
 │  └ NewsTicker   — scrolling headlines                                     │
 ├──────────────────────────────────────────┬───────────────────────────────┤
@@ -258,8 +264,14 @@ Every authenticated page renders inside `AppShell`. The measurements are exact.
 Key facts:
 
 - **Content max width is 1600px.** This is a wide-monitor product.
-- **The header is four stacked strips** and is always sticky. It is tall; that is intentional
-  and you should not try to reclaim it.
+- **The header is four stacked strips, or five when the workflow rail is on**, and is always
+  sticky. It is tall; that is intentional and you should not try to reclaim it.
+- **`WorkflowRail` renders nothing by default.** It is gated on `ZLCG_WORKFLOW_RAIL_ENABLED`,
+  which ships `false`, *and* on the user having set an intent on `/profile`. So design for a
+  four-strip header and treat the fifth as an optional extra row — a 10–11px `mono` strip on
+  `bg-surface/40` with `hairline-b`, listing the steps of the user's stated workflow. Its rules:
+  it only ever *suggests* an order, never disables a tab outside the sequence, and marks steps
+  **visited** — never complete, because opening a page is not doing the work.
 - **The sidebar disappears below `xl` (1280px)** and becomes a slide-over Sheet. It is not
   responsive-shrunk; it is relocated.
 - **The AI console is an overlay, not a third column.** It covers content and traps focus.
@@ -375,15 +387,13 @@ Three ways to move, all live simultaneously. A design must not break any of them
 
 ### 7.1 The tab strip
 
-A horizontal row of numbered tabs under the command bar. Numbers travel **with** the tab and are
-never recomputed from position — if `MODEL` is 12, it stays 12 after personalised reordering, or
-the personalisation has taken something away while claiming to help.
+A horizontal row of numbered tabs under the command bar, defined in `lib/tabs.ts`. Numbers travel
+**with** the tab and are never recomputed from position, so a retired tab leaves a **gap** rather
+than causing a renumber. That is why the sequence below skips 2, 3, 12 and 13.
 
 | # | Label | Route |
 | --- | --- | --- |
-| 1 | `OVERVIEW` | `/` — pinned first |
-| 2 | *(live symbol)* | `/company/$symbol` — pinned second; shows the open company, or the day's top performer as a preview |
-| 3 | `LIVE FEED` | `/feed` |
+| 1 | `OVERVIEW` | `/` — pinned first. Absorbed the former SCREENER's filters (sector, cap band, day move, P/E) |
 | 4 | `PORT&RISK` | `/portfolio` |
 | 5 | `HEATMAP` | `/heatmap` |
 | 6 | `MSG` | `/messages` |
@@ -391,13 +401,20 @@ the personalisation has taken something away while claiming to help.
 | 8 | `EARN` | `/earnings` |
 | 9 | `WORLD` | `/world` |
 | 10 | `NEWS` | `/news` |
-| 11 | `SCREENER` | `/screener` |
-| 12 | `MODEL` | `/model` |
-| 13 | `ANALYSER` | `/analysis` |
+| 11 | `AI AGENTS` | `/ai-agents` — a frontend-only hub; reoccupies the slot SCREENER vacated |
 
-Tabs 3–13 **reorder** per profile. 1 and 2 are pinned (home, and current context). Active tab is
-solid `bg-primary` with `text-primary-foreground`; inactive is muted text on hover-`surface`.
-Style: `mono`, 11px, `font-semibold`, `tracking-wide`, separated by `hairline-r`.
+Tabs 4–11 **reorder** per profile; tab 1 is pinned. Active tab is solid `bg-primary` with
+`text-primary-foreground`; inactive is muted text on hover-`surface`. Style: `mono`, 11px,
+`font-semibold`, `tracking-wide`, separated by `hairline-r`.
+
+**Retired, and worth knowing so you do not design them back in:** `LIVE FEED` (3) — its only
+distinguishing content was a *synthetic* Bid/Ask spread; `SCREENER` (11) — merged into OVERVIEW;
+tab `2` — the top-mover preview slot; and the company page's depth ladder, also simulated.
+
+**Pages with no tab of their own.** `MODEL` (12) and `ANALYSER` (13) lost their tabs but **kept
+their pages**. They are reachable from the AI AGENTS hub, from `F11`/`F13`, and via
+`resolveSurfaceRoute` in `lib/tabs.ts`. `AI AGENTS` is the mirror case — a tab with no server-side
+surface, so personalisation never promotes or demotes it.
 
 **Not in the strip but reachable:** `/profile` — settings rather than a market surface, entered
 from the toolbar badge (§7.4) and documented in full at §8.6 — and `/instrument/$symbol`.
@@ -407,9 +424,13 @@ from the toolbar badge (§7.4) and documented in full at §8.6 — and `/instrum
 Bound globally, separate mapping from the tab numbers (this trips people up — **the strip
 numbers and the F-keys are deliberately unrelated**).
 
-`F1` Universe · `F2` Live Feed · `F3` Portfolio & Risk · `F4` Heatmap · `F5` Messages ·
-`F6` Econ/Macro · `F7` Earnings · `F8` World Markets · `F9` News & Alerts · `F10` Screener ·
-`F11` Modeling · `F12` Toggle AI Console · `F13` Stock Analyser
+`F1` Universe · `F3` Portfolio & Risk · `F4` Heatmap · `F5` Messages · `F6` Econ/Macro ·
+`F7` Earnings · `F8` World Markets · `F9` News & Alerts · `F10` AI Agents · `F11` Modeling ·
+`F12` Toggle AI Console · `F13` Stock Analyser
+
+**`F2` is retired** with LIVE FEED and now does nothing — a gap, matching the tab strip's. `F10`
+was Screener and is now AI Agents. `F11` and `F13` are how MODEL and ANALYSER stay one keystroke
+away despite having no tab.
 
 Plus: `⌘/Ctrl-K` focus command bar · `⌘/Ctrl-J` toggle AI console · `Esc` close AI console ·
 `?` open the shortcut reference (suppressed while typing in an input).
@@ -426,7 +447,7 @@ and shows the detected mode as a chip on the right:
 | --- | --- | --- |
 | `⌘K` | empty | idle |
 | `SYM` | 1 word, ≤6 letters | symbol autocomplete → company page |
-| `CMD` | a known verb | `FEED HEAT ECON EARN WORLD NEWS MSG RISK SCREENER UNI`, or `WATCH <SYM>` |
+| `CMD` | a known verb | `HEAT ECON EARN WORLD NEWS MSG RISK UNI` (plus `UNIVERSE`/`OVERVIEW`/`HEATMAP`/`EARNINGS`/`MESSAGES`/`PORTFOLIO` aliases), or `WATCH <SYM>` |
 | `ASK` | anything longer | natural-language prompt |
 
 Focused state: `border-primary/60` + `ring-2 ring-primary/15`. The dropdown is a `popover`-filled
@@ -510,7 +531,7 @@ bg-primary/[0.04]`, three cards in a `sm:grid-cols-3`:
 
 1. *The grid fills in over a few minutes* — the first sweep covers ~1,500 tickers, and panels
    show loading/error/empty rather than a placeholder number.
-2. *Two different AI surfaces* — console vs. MODEL tab.
+2. *Three different AI surfaces* — the console, and the two agents behind the `AI AGENTS` tab.
 3. *F1–F13 jump between tabs* — plus `⌘/Ctrl-K`.
 
 Then three actions: See all shortcuts · Set your role and sectors · Dismiss.
@@ -524,15 +545,20 @@ redesign onboarding, keep those properties — a blocking multi-step tour would 
 The habitual path, which the layout is optimised for:
 
 ```
-Land on OVERVIEW (universe grid, live ticks)
+Land on OVERVIEW (universe grid, live ticks, and the filters SCREENER used
+to own: sector, cap band, day move, P/E)
    → glance at the right sidebar: Mkt Pulse (breadth, avg chg), Watchlist,
      Alerts, Top Gainers, Top Losers, Earn Soon, Sector performance
-   → something moves → click the row, or ⌘K and type the ticker
-   → company page (tab 2 now mirrors it)
+   → narrow with the filters, or ⌘K and type the ticker
+   → click anywhere on the row → company page
    → question about the move → F12 → ask the AI console, which carries page
      context ("AAPL · Ticker detail") into the prompt
-   → deeper work → F10 screener, F4 heatmap, F7 earnings, F11 model
+   → deeper work → F4 heatmap, F7 earnings, F10 AI agents → F11 model
 ```
+
+**The filtering step used to be a tab of its own.** Narrowing now happens in place on OVERVIEW,
+and the panel heading names the active cap band ("Mega Cap Companies") while the subtitle carries
+the honest count ("59 of 1549 companies"). Do not reintroduce a separate screening destination.
 
 Sidebar rows are all links to the company page. Every sidebar section has a real empty state
 (*"Star a symbol in Overview"*, *"No active alerts"*, *"Nothing scheduled"*).
@@ -645,7 +671,8 @@ three:
 3. **Only aggregate counts leave the browser.** The endpoint receives `{Utilities: 4, Energy: 2}`,
    never the ticker list.
 
-**Effects of a saved profile:** tab order, the screener's default sector, and alert thresholds.
+**Effects of a saved profile:** tab order, OVERVIEW's default sector (`universe_defaults`
+server-side — named `screener_defaults` until that tab was merged away), and alert thresholds.
 Filters may only ever *widen*. All of it is reversible in one click from the tab strip's
 `ARRANGED FOR YOU` / `DEFAULT ORDER` toggle.
 
@@ -665,12 +692,18 @@ Stated so a designer does not mistake a gap for a decision:
 - **The command bar's `ASK` suggestions do nothing.** In `intent === "prompt"` mode the dropdown
   renders three AI action buttons whose only handler is `onMouseDown → preventDefault`. They are
   not wired to the copilot. A real fix is either wiring them or removing them.
-- **`F13` does not exist on most keyboards.** The Stock Analyser is effectively tab-strip-only for
-  nearly every user.
+- **`F13` does not exist on most keyboards**, and the ANALYSER tab is now gone too — so for nearly
+  every user the Analyst Agent is reachable *only* through the `AI AGENTS` hub. That makes the hub
+  load-bearing rather than a convenience.
 - **`F5` and `F12` collide with browser reload and devtools.** The app claims them first and
   usually wins; the shortcut dialog admits this and points at `⌘/Ctrl-J` as the fallback.
-- **Ticker count is stated inconsistently** — the welcome panel says 1,549, the engineering docs
-  say 1,513. Treat as "about 1,500" in any copy you write.
+- **`F2` is a live no-op.** It was Live Feed; nothing took the slot, so pressing it does nothing.
+- **Ticker count is stated inconsistently** — the grid and welcome panel say 1,549 (measured
+  live), `CLAUDE.md` says 1,513. Treat as "about 1,500" in any copy you write.
+- **Cap-band counts look implausibly small** while the fundamentals sweep is still landing: bands
+  other than "All" require a known market cap by design, so "Small · <$2B" can read `1 of 1549`
+  on a cold start. Correct behaviour — an unknown cap is not "small" — but do not design a layout
+  that assumes those buckets are populated.
 - **`components/ui/` is mostly unused shadcn scaffolding.** Its presence is not an endorsement.
 - **The `hairline-l` class is used but never defined** as a utility; that one call site sets
   `border-left` inline.
@@ -717,5 +750,11 @@ is the happy path.
 - [ ] Fits inside `max-w-[1600px]`, and degrades below `xl` where the sidebar becomes a Sheet
 - [ ] No new font, no external asset request (CSP blocks them)
 
-**When handing back, name the target route** (`/screener`, `/model`, …) so it can be wired to the
-right file without guessing.
+**When handing back, name the target route** (`/`, `/model`, `/ai-agents`, …) so it can be wired
+to the right file without guessing.
+
+> **Currency note.** This brief was re-checked against `main` after the tab-strip rework that
+> removed LIVE FEED, SCREENER, the MODEL and ANALYSER tabs, the top-mover preview slot and the
+> company page's depth ladder, and added the `AI AGENTS` hub. If a section still describes a
+> surface you cannot find in `lib/tabs.ts`, trust the code — and fix the brief, because a stale
+> brief sends a designer to build a screen that already went away.

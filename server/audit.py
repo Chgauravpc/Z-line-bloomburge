@@ -10,6 +10,7 @@ import logging
 import hashlib
 import os
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 from server.db import get_db
 
@@ -26,7 +27,7 @@ EVENTS = frozenset({
 })
 
 
-def record(event: str, *, user_id: int | None = None, username: str | None = None,
+def record(event: str, *, user_id: UUID | None = None, username: str | None = None,
            ip: str | None = None, user_agent: str | None = None,
            detail: str | None = None) -> None:
     """Write one row to auth_events. **Never raises.**
@@ -54,7 +55,7 @@ def record(event: str, *, user_id: int | None = None, username: str | None = Non
 
 
 def recent(*, limit: int = 100, event: str | None = None,
-           user_id: int | None = None) -> list[dict]:
+           user_id: UUID | None = None) -> list[dict]:
     """Newest first. Read by GET /api/admin/audit."""
     query = "SELECT id, at, event, user_id, username, ip, user_agent, detail FROM auth_events"
     clauses = []
