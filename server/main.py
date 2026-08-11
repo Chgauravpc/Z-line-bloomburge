@@ -23,7 +23,7 @@ from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
 from server.routers import (account, admin, analysis, copilot, demo_orders, econ, eia, errors,
-                            feed, ferc, health, history, keys, messages, model_copilot, news,
+                            ferc, health, history, keys, messages, model_copilot, news,
                             options, positions, profile, puc, sec, stream, universe, watchlist,
                             world)
 
@@ -617,7 +617,6 @@ if config.DOCS_ENABLED:
 AUTHENTICATED = [Depends(auth.get_current_user)]
 
 app.include_router(universe.router, dependencies=AUTHENTICATED)
-app.include_router(feed.router, dependencies=AUTHENTICATED)
 app.include_router(history.router, dependencies=AUTHENTICATED)
 app.include_router(world.router, dependencies=AUTHENTICATED)
 app.include_router(econ.router, dependencies=AUTHENTICATED)

@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "@/components/app-shell";
@@ -101,16 +101,24 @@ function ProfilePage() {
 
   return (
     <AppShell aiContext="Profile">
-      <div className="mb-5">
-        <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-          Profile
+      <div className="mb-5 flex items-start justify-between gap-4">
+        <div>
+          <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
+            Profile
+          </div>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight">What you work on</h1>
+          <p className="mono mt-1 text-[11.5px] text-muted-foreground">
+            The terminal arranges itself around this. It never hides anything — it only changes what
+            comes first.
+            {layout.personalised ? ` Currently arranged for ${layout.because}.` : ""}
+          </p>
         </div>
-        <h1 className="mt-1 text-2xl font-semibold tracking-tight">What you work on</h1>
-        <p className="mono mt-1 text-[11.5px] text-muted-foreground">
-          The terminal arranges itself around this. It never hides anything — it only changes what
-          comes first.
-          {layout.personalised ? ` Currently arranged for ${layout.because}.` : ""}
-        </p>
+        <Link
+          to="/"
+          className="mono inline-flex h-8 shrink-0 items-center rounded-md bg-primary px-3 text-[11.5px] text-primary-foreground hover:opacity-90"
+        >
+          Continue to terminal
+        </Link>
       </div>
 
       {/* Sub-plan 6.6: proposed, never applied. */}
@@ -154,6 +162,15 @@ function ProfilePage() {
           value={profile.intent}
           onPick={(v) => save.mutate({ ...profile, intent: v })}
         />
+        {/* Confirms at the moment attention is already here, rather than leaving discovery to
+            whoever notices the rail on some other page. Guarded on the server's own workflow
+            key -- absent while the flag is off, or for "not stated" -- so this never claims a
+            path exists when the rail itself is empty. */}
+        {data.workflow && data.workflow.steps.length > 0 ? (
+          <p className="mono mt-2 text-[11px] text-muted-foreground/80">
+            Your suggested path now appears below the tab strip on every page.
+          </p>
+        ) : null}
       </Section>
 
       <Section title="Sectors you follow">

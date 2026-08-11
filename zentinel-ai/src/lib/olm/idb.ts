@@ -74,3 +74,36 @@ export async function idbGetAllByIndex<T>(
     req.onerror = () => reject(req.error);
   });
 }
+
+// No store here is indexed by username -- "identity" is keyed by username itself, but
+// "sessions"/"messages" key on convoKey ("${username}::${peer}"), with no username-prefix
+// index. A full-store scan, filtered client-side on the prefix, is the only way to find every
+// row belonging to one user (AUTH4's pickle-key re-wrap). Fine at this scale: one person's
+// local session/message history, not a shared table.
+export async function idbGetAll<T>(store: string): Promise<T[]> {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(store, "readonly").objectStore(store).getAll();
+    req.onsuccess = () => resolve((req.result as T[]) ?? []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// AUTH4. A single IndexedDB transaction across every store touched, so a pickle-key re-wrap
+// (identity + every session + every message, all re-encrypted under a new key) commits as one
+// atomic unit. Browser-crash-mid-write is the failure this exists to rule out: IndexedDB
+// guarantees a transaction either fully commits or leaves every store exactly as it was --
+// there is no partial state where some rows are under the old key and others the new one,
+// which would be undetectable and unrecoverable (no row carries a marker saying which key it
+// needs). Looping idbPut per row, across separate transactions, could not make that guarantee.
+export async function idbPutMany(items: { store: string; value: unknown }[]): Promise<void> {
+  if (items.length === 0) return;
+  const db = await idbOpen();
+  const storeNames = [...new Set(items.map((i) => i.store))];
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeNames, "readwrite");
+    for (const { store, value } of items) tx.objectStore(store).put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

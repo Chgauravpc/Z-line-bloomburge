@@ -10,6 +10,7 @@ from pathlib import Path
 # is a real difference and RUNBOOK section 1 must say so: nothing loads .env for you, so an
 # env var set after uvicorn started has no effect until a restart.
 _TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 
 def _env_str(name: str, default: str) -> str:
@@ -31,7 +32,17 @@ def _env_int(name: str, default: int) -> int:
 
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name, "").strip().lower()
-    return raw in _TRUE if raw else default
+    if not raw:
+        return default
+    if raw in _TRUE:
+        return True
+    if raw in _FALSE:
+        return False
+    # Loud, not silent -- the same reasoning _env_int gives above, and the same reason. Before
+    # this, ANY unrecognised value fell through to False: `ZLCG_FERC_ENABLED=y` silently
+    # disabled FERC, and `ZLCG_SESSION_COOKIE_SECURE=enabled` silently shipped a session
+    # cookie without Secure over TLS. Both look identical to a working deployment.
+    raise RuntimeError(f"{name}={raw!r} is not a boolean -- use one of {sorted(_TRUE | _FALSE)}")
 
 
 # (rank, symbol, name, GICS sector)
@@ -1918,6 +1929,26 @@ SESSION_TOUCH_INTERVAL_SEC = 300
 # product is an account-creation surface with no owner.
 REGISTRATION_MODE = _env_str("ZLCG_REGISTRATION_MODE", "invite")
 
+# --- Supabase Auth (AUTH1/AUTH2) --------------------------------------------------------
+# AUTH1: Supabase Auth is now the identity provider (docs/ARCHITECTURE.md Section 9). Not
+# wired into auth.get_current_user yet -- server/supabase_auth.py is a standalone, offline-
+# testable verifier (AUTH11). The cutover itself waits on AUTH12 (how the token reaches the
+# server on a request/WebSocket) and a frontend sign-in flow, neither of which exist yet.
+SUPABASE_URL = _env_str("SUPABASE_URL", "").rstrip("/")
+# Supabase's issuer is its project URL plus this fixed path. Overridable only because a
+# self-hosted Supabase stack (rare, but real) can put its GoTrue instance somewhere else.
+SUPABASE_JWT_ISSUER = _env_str(
+    "SUPABASE_JWT_ISSUER", f"{SUPABASE_URL}/auth/v1" if SUPABASE_URL else "")
+SUPABASE_JWT_AUD = _env_str("SUPABASE_JWT_AUD", "authenticated")
+# A short, explicit allow-list. jwt.decode refuses any algorithm not named here, which is
+# what makes alg=none unrepresentable rather than merely unlikely to be sent. ES256 is
+# Supabase's current default asymmetric signing key; HS256 (a shared secret, not a JWKS
+# fetch) is the legacy option for a project created before Supabase switched defaults.
+SUPABASE_JWT_ALGORITHMS = [
+    a.strip() for a in _env_str("SUPABASE_JWT_ALGORITHMS", "ES256").split(",") if a.strip()]
+SUPABASE_JWKS_CACHE_TTL_SEC = _env_int("SUPABASE_JWKS_CACHE_TTL_SEC", 3600)
+SUPABASE_JWT_CLOCK_SKEW_SEC = _env_int("SUPABASE_JWT_CLOCK_SKEW_SEC", 60)
+
 # --- Authorization ---------------------------------------------------------------------
 # Deliberately absent: there is no env var that disables authentication. A kill switch for
 # auth is a switch that will be found flipped.
@@ -2007,6 +2038,11 @@ NEWS_REFRESH_SEC = 10 * 60
 WIRE_REFRESH_SEC = 5 * 60
 NEWS_MAX_ITEMS = 200
 ALERT_THRESHOLD_PCT = 3.0
+
+# Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md section 12). Default False so
+# the first deploy is a non-event: off, workflow_for() returns an empty workflow for everyone and
+# the terminal is byte-identical to today, the same discipline the CSP work used.
+WORKFLOW_RAIL_ENABLED = _env_bool("ZLCG_WORKFLOW_RAIL_ENABLED", False)
 
 WIRE_FEEDS = [
     ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),

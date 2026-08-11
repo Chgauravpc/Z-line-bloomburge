@@ -1,5 +1,5 @@
 import { Olm, type OlmAccount, type OlmSession } from "./olm-runtime";
-import { idbGet, idbGetAllByIndex, idbPut, type MessageRow } from "./idb";
+import { idbGet, idbGetAll, idbGetAllByIndex, idbPut, idbPutMany, type MessageRow } from "./idb";
 import { keysRepository } from "@/lib/repositories/keys-repository";
 import { pinOrVerifyIdentity } from "./verification";
 
@@ -123,7 +123,7 @@ function verifyEd25519(key: string, message: string, signature: string): boolean
   }
 }
 
-class OlmMessenger {
+export class OlmMessenger {
   private olmReady = false;
   private account: OlmAccount | null = null;
   private pickleKey: string | null = null;
@@ -242,6 +242,121 @@ class OlmMessenger {
     await this.publishKeysToServer();
     await this.persistAccount();
     this.startReplenishTimer();
+  }
+
+  /**
+   * AUTH4. Re-derives the pickle key from a new password and re-wraps everything pickled
+   * under the old one -- the Olm account, every peer session, and every stored message
+   * (message-log encryption is a key HKDF-derived from the pickle key, HRD4, so it changes
+   * too). Not yet called from any UI: there is no password-reset flow to call it from until
+   * the Supabase sign-in cutover lands (AUTH12 and beyond) -- this exists so that flow has a
+   * proven primitive to call rather than inventing this alongside everything else it needs.
+   *
+   * The one property that matters most: an interrupted or failed call must leave every local
+   * key material EXACTLY as it was under the OLD password, never a mix of old and new. Every
+   * decrypt/read below happens before a single byte is written; the actual write is one
+   * `idbPutMany` transaction spanning identity + every session + every message, so it either
+   * fully commits or (browser crash, quota error, anything) fully doesn't. There is no third
+   * outcome and no partial-rewrap state to detect or recover from.
+   */
+  async rewrapPickleKey(oldPassword: string, newPassword: string): Promise<void> {
+    if (!this.username) throw new Error("not logged in");
+    const username = this.username;
+
+    const existing = await idbGet<{ pbkdf2Salt: string; pickledAccount: string }>(
+      "identity",
+      username,
+    );
+    if (!existing) throw new Error("no local encryption keys found for this device");
+
+    const oldDerived = await derivePickleKey(oldPassword, existing.pbkdf2Salt);
+
+    // Verify the OLD password against a throwaway account object before touching anything.
+    // A wrong old password must fail here, loudly, with the disk untouched -- not partway
+    // through re-encrypting the message log.
+    const probe = new Olm.Account();
+    try {
+      probe.unpickle(oldDerived.pickleKey, existing.pickledAccount);
+    } catch {
+      throw new Error("current password is incorrect -- cannot re-wrap local encryption keys");
+    } finally {
+      probe.free();
+    }
+
+    // Fresh salt, the same way ensureAccount seeds one for a brand-new account -- the new
+    // password needs its own, not a reason to keep the old one.
+    const newDerived = await derivePickleKey(newPassword, null);
+    const oldMessageLogKey = await deriveMessageLogKey(oldDerived.pickleKey);
+    const newMessageLogKey = await deriveMessageLogKey(newDerived.pickleKey);
+
+    const account = new Olm.Account();
+    let rewrappedAccount: string;
+    try {
+      account.unpickle(oldDerived.pickleKey, existing.pickledAccount);
+      rewrappedAccount = account.pickle(newDerived.pickleKey);
+    } finally {
+      account.free();
+    }
+
+    const ownSessions = (
+      await idbGetAll<{ convoKey: string; pickledSession: string }>("sessions")
+    ).filter((row) => row.convoKey.startsWith(`${username}::`));
+    const rewrappedSessions = ownSessions.map((row) => {
+      const session = new Olm.Session();
+      try {
+        session.unpickle(oldDerived.pickleKey, row.pickledSession);
+        return { convoKey: row.convoKey, pickledSession: session.pickle(newDerived.pickleKey) };
+      } finally {
+        session.free();
+      }
+    });
+
+    const ownMessages = (
+      await idbGetAll<StoredMessageRow | (LegacyPlaintextRow & { id?: number; convoKey: string })>(
+        "messages",
+      )
+    ).filter((row) => row.convoKey.startsWith(`${username}::`));
+    const rewrappedMessages: StoredMessageRow[] = [];
+    for (const row of ownMessages) {
+      if (row.ciphertext === undefined) {
+        // Legacy plaintext row (tracker D2 predates it) -- nothing pickled to re-wrap. Left
+        // as-is; loadMessageLog already displays it in the clear, and it is written back
+        // encrypted, under whichever key is active by then, the next time this conversation
+        // logs a message.
+        continue;
+      }
+      const plaintext = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: b64ToBytes(row.iv) as BufferSource },
+        oldMessageLogKey,
+        b64ToBytes(row.ciphertext) as BufferSource,
+      );
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: iv as BufferSource },
+        newMessageLogKey,
+        plaintext,
+      );
+      rewrappedMessages.push({
+        ...row,
+        iv: bytesToB64(iv),
+        ciphertext: bytesToB64(new Uint8Array(ciphertext)),
+      });
+    }
+
+    await idbPutMany([
+      {
+        store: "identity",
+        value: { username, pbkdf2Salt: newDerived.saltB64, pickledAccount: rewrappedAccount },
+      },
+      ...rewrappedSessions.map((row) => ({ store: "sessions", value: row })),
+      ...rewrappedMessages.map((row) => ({ store: "messages", value: row })),
+    ]);
+
+    // Adopt the new key material for the rest of this session -- a caller should not need to
+    // force a fresh ensureAccount() call just to keep using the account it already has open.
+    this.pickleKey = newDerived.pickleKey;
+    this.messageLogKey = newMessageLogKey;
+    this.sessionCache = {};
   }
 
   reset() {

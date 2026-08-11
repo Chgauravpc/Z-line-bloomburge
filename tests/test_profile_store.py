@@ -200,12 +200,12 @@ def test_the_layout_ships_with_the_profile(authed):
 
 def test_the_defaults_ship_with_the_profile(authed):
     plain = authed.get("/api/profile").json()["defaults"]
-    assert plain["screener"] == {}
+    assert plain["universe"] == {}
     assert plain["alertThresholdPct"] == 3.0
 
     authed.put("/api/profile", json={"role": "trading", "industries": ["Utilities"]})
     tuned = authed.get("/api/profile").json()["defaults"]
-    assert tuned["screener"] == {"sector": "Utilities"}
+    assert tuned["universe"] == {"sector": "Utilities"}
     assert tuned["alertThresholdPct"] == 1.5
 
 

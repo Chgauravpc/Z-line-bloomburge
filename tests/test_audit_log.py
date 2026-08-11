@@ -6,35 +6,40 @@ import pytest
 from server import audit, db
 
 
+# AUTH5: users.id is a UUID now, so these ids are read back from the inserts rather than
+# written as literals -- a test that hardcoded 1 and 2 was pinning the old integer key.
 @pytest.fixture(autouse=True)
-def _db(zlcg_db):
+def ids(zlcg_db):
     db.init_db()
+    out = {}
     with db.get_db() as conn:
-        conn.execute(
-            "INSERT INTO users (id, username, password_hash, created_at) VALUES (1,'ada','\\x00','t')")
-        conn.execute(
-            "INSERT INTO users (id, username, password_hash, created_at) VALUES (2,'bob','\\x00','t')")
+        for name in ("ada", "bob"):
+            row = conn.execute(
+                "INSERT INTO users (username, password_hash, created_at) "
+                "VALUES (%s, %s, 't') RETURNING id", (name, b"\x00")).fetchone()
+            out[name] = row["id"]
+    return out
 
 
-def test_record_writes_a_row():
-    audit.record("login_ok", user_id=1, username="ada", ip="1.2.3.4", detail="ok")
+def test_record_writes_a_row(ids):
+    audit.record("login_ok", user_id=ids["ada"], username="ada", ip="1.2.3.4", detail="ok")
     rows = audit.recent()
     assert len(rows) == 1
     assert rows[0]["event"] == "login_ok"
     assert rows[0]["username"] == "ada"
 
 
-def test_recent_filters_by_event_and_user_and_orders_newest_first():
-    audit.record("login_ok", user_id=1, username="ada")
-    audit.record("login_fail", user_id=2, username="bob")
-    audit.record("login_ok", user_id=2, username="bob")
+def test_recent_filters_by_event_and_user_and_orders_newest_first(ids):
+    audit.record("login_ok", user_id=ids["ada"], username="ada")
+    audit.record("login_fail", user_id=ids["bob"], username="bob")
+    audit.record("login_ok", user_id=ids["bob"], username="bob")
 
     by_event = audit.recent(event="login_ok")
     assert {r["username"] for r in by_event} == {"ada", "bob"}
 
-    by_user = audit.recent(user_id=2)
+    by_user = audit.recent(user_id=ids["bob"])
     assert len(by_user) == 2
-    assert all(r["user_id"] == 2 for r in by_user)
+    assert all(r["user_id"] == ids["bob"] for r in by_user)
 
     all_rows = audit.recent()
     assert all_rows[0]["event"] == "login_ok" and all_rows[0]["username"] == "bob"

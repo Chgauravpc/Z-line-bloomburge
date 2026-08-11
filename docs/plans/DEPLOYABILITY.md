@@ -213,7 +213,17 @@ broken twice by guessing.
 
 ### B6 · No container image, and nothing to build one from (2 d)
 
-Verified absent from the entire tree: `Dockerfile`, `.dockerignore`, `docker-compose*`, `Procfile`,
+> **Superseded by the O4 deployment work (`Dockerfile`, `docker-compose.yml`, `deploy.yml`) and
+> by CD3 (`docs/plans/CONFIG-HARDENING-PLAN.md`).** The list below was true against `00958c1`
+> and is not true of the tree anymore: `Dockerfile`, `.dockerignore` and `docker-compose.yml`
+> all exist now. `vercel.json` briefly was **not** absent either — `21a4f3b` added it after this
+> was written, describing a serverless split this single-process application cannot run and
+> contradicting the owner-confirmed Hostinger VPS decision (register `PLAT1`); CD3 deleted it
+> once confirmed no live Vercel project pointed at this repo. Kept here as history rather than
+> rewritten, since the two-stage build design a few paragraphs down is still the reasoning
+> `Dockerfile` actually followed.
+
+Verified absent at `00958c1`: `Dockerfile`, `.dockerignore`, `docker-compose*`, `Procfile`,
 `fly.toml`, `render.yaml`, `railway.json`, `vercel.json`, `netlify.toml`, `app.yaml`,
 `wrangler.toml`, any Helm chart, any `k8s/`, any `*.tf`, any ansible playbook, any systemd unit, any
 `Makefile`, `.nvmrc`, `.python-version`, `pyproject.toml`, and any entrypoint script. The deploy
@@ -252,10 +262,12 @@ Five specifics that will otherwise be found the hard way:
 4. **Pin base images by digest**, matching the SHA-pinning discipline CI already applies to actions.
    Also add `.python-version` / `runtime.txt`: nothing in the repo declares a Python version today,
    though `X | None` syntax requires ≥3.10 and CI tests 3.10 and 3.13.
-5. **Two lockfiles coexist** — `zentinel-ai/bun.lock` (169 KB) and `package-lock.json` (343 KB),
-   plus `bunfig.toml`. CI uses npm, and `run-dev.sh:2-16` hard-requires node because bun's
-   `net.Socket` shim lacks `destroySoon()`. Delete `bun.lock` or the image build is one careless
-   `bun install` away from a different dependency tree.
+5. ~~Two lockfiles coexist — `zentinel-ai/bun.lock` (169 KB) and `package-lock.json` (343 KB),
+   plus `bunfig.toml`. Delete `bun.lock` or the image build is one careless `bun install` away
+   from a different dependency tree.~~ **Done.** `bun.lock` was deleted in `5384545`, and
+   `bunfig.toml` in CD4 (`docs/plans/CONFIG-HARDENING-PLAN.md`, register `IMG7`). Only
+   `package-lock.json` remains. CI uses npm, and `run-dev.sh:2-16` hard-requires node because
+   bun's `net.Socket` shim lacks `destroySoon()`.
 
 **Do not deploy the Cloudflare target.** `package.json:9` has `build:cloudflare` and
 `src/server.ts:45-59` is a Workers-shaped fetch handler, but there is no `wrangler.toml`, and

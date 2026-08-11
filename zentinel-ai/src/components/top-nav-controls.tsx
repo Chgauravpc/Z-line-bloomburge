@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { useTheme } from "./theme-provider";
 import { Moon, Sun, Terminal, Sparkles, LogOut, PanelRight, Keyboard } from "lucide-react";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
@@ -76,19 +77,52 @@ export function ThemeToggle() {
   );
 }
 
+/**
+ * The badge links to /profile, which is the only permanent way in.
+ *
+ * Before this it was inert, and the single link to /profile anywhere in the UI lived in the
+ * first-run panel -- which renders on `/` alone and whose dismissal is sticky per browser by
+ * design. `firstRunStore.reset()` exists to bring that panel back and its own comment says it
+ * is "used by the 'show me this again' affordance on the profile page", so the only route to
+ * the panel was the page the panel was the only route to. One click and a user was locked out
+ * of their own profile until they guessed the URL.
+ *
+ * Signed out the badge stays inert rather than linking: /api/profile answers 401 without a
+ * session, so a link would promise a page it cannot open. In practice <LoginGate> means this
+ * branch is not reachable from the terminal, but a control that lies when it is reached is
+ * worth the two lines to avoid.
+ */
 export function ProfileBadge() {
   const { username } = useSession();
   const name = username ?? "guest";
   const initials = name.slice(0, 2).toUpperCase();
 
+  const identity = (
+    <>
+      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
+        {initials}
+      </span>
+      <span className="hidden text-xs font-medium sm:inline">{name}</span>
+    </>
+  );
+
   return (
     <div className="flex items-center">
-      <span className="inline-flex h-8 items-center gap-2 rounded-md pl-1 pr-2 text-muted-foreground">
-        <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary">
-          {initials}
+      {username ? (
+        <Link
+          to="/profile"
+          aria-label={`Profile and preferences for ${name}`}
+          title="Profile and preferences"
+          className="inline-flex h-8 items-center gap-2 rounded-md pl-1 pr-2 text-muted-foreground transition hover:bg-surface hover:text-foreground"
+          activeProps={{ className: "bg-surface text-foreground" }}
+        >
+          {identity}
+        </Link>
+      ) : (
+        <span className="inline-flex h-8 items-center gap-2 rounded-md pl-1 pr-2 text-muted-foreground">
+          {identity}
         </span>
-        <span className="hidden text-xs font-medium sm:inline">{name}</span>
-      </span>
+      )}
       <button
         onClick={() => sessionAuth.logout()}
         aria-label="Log out"

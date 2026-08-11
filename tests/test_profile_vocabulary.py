@@ -8,7 +8,7 @@ injection surface.
 
 import pytest
 
-from server import profile
+from server import config, profile
 from server.config import UNIVERSE
 
 
@@ -150,7 +150,7 @@ def test_no_profile_is_exactly_the_order_everyone_gets_today():
 
 def test_a_promoted_surface_comes_first_and_the_rest_keep_their_order():
     """Stable, so the difference between two profiles is legible rather than a reshuffle."""
-    promoted = ["portfolio", "heatmap", "screener"]
+    promoted = ["portfolio", "heatmap", "universe"]
     got = profile.surface_order({"role": "portfolio_management"})
     assert got["order"][:3] == promoted
     assert got["order"][3:] == [s for s in profile.CANONICAL_SURFACES if s not in promoted]
@@ -167,7 +167,7 @@ def test_a_reordered_terminal_says_so_and_offers_the_way_back():
 def test_role_and_intent_compose_without_duplicating():
     got = profile.surface_order({"role": "trading", "intent": "monitor_positions"})
     assert got["order"].count("heatmap") == 1, "promoted by both, listed once"
-    assert got["order"][0] == "feed", "the role leads"
+    assert got["order"][0] == "universe", "the role leads"
     assert "and" in got["because"], "both reasons are disclosed"
 
 
@@ -209,21 +209,21 @@ def test_a_lower_house_default_is_not_raised_to_meet_a_role():
     assert profile.alert_threshold_pct({"role": "trading"}, 1.0) == 1.0
 
 
-def test_the_screener_defaults_only_when_one_industry_is_unambiguous():
+def test_the_universe_defaults_only_when_one_industry_is_unambiguous():
     """Two industries is not a default, it is a guess about which they meant today -- and unlike
     a tab order, a pre-applied filter genuinely removes rows from view."""
-    assert profile.screener_defaults({"industries": ["Utilities"]}) == {"sector": "Utilities"}
-    assert profile.screener_defaults({"industries": ["Utilities", "Energy"]}) == {}
-    assert profile.screener_defaults({"industries": []}) == {}
-    assert profile.screener_defaults(None) == {}
+    assert profile.universe_defaults({"industries": ["Utilities"]}) == {"sector": "Utilities"}
+    assert profile.universe_defaults({"industries": ["Utilities", "Energy"]}) == {}
+    assert profile.universe_defaults({"industries": []}) == {}
+    assert profile.universe_defaults(None) == {}
 
 
-def test_a_screener_default_is_always_a_sector_the_universe_actually_has():
+def test_a_universe_default_is_always_a_sector_the_universe_actually_has():
     """A stored value that predates a taxonomy change must not preselect a filter matching
     nothing, which would read as 'no results' rather than 'that sector is gone'."""
-    assert profile.screener_defaults({"industries": ["Cryptocurrency"]}) == {}
+    assert profile.universe_defaults({"industries": ["Cryptocurrency"]}) == {}
     for sector in profile.industries():
-        assert profile.screener_defaults({"industries": [sector]}) == {"sector": sector}
+        assert profile.universe_defaults({"industries": [sector]}) == {"sector": sector}
 
 
 # --- suggestions (sub-plan D): propose, never apply ---------------------------------------------
@@ -268,6 +268,101 @@ def test_counts_for_sectors_the_universe_does_not_have_are_ignored():
     assert got is not None
     assert got["industries"] == ["Utilities"]
     assert "Cryptocurrency" not in got["basis"]
+
+
+# --- sequential workflows (sub-plan A) -----------------------------------------------------------
+
+_PARAMETERISED_ROUTES = {"/company/$symbol"}
+
+
+def test_every_intent_has_a_sequence_entry():
+    """The `set(SPECS) == set(MODEL_TYPES)` pattern from test_modeling_no_fabrication.py, so a
+    new intent cannot silently ship with no workflow."""
+    assert set(profile._INTENT_STEPS) == set(profile.INTENTS)
+
+
+def test_unstated_has_no_sequence():
+    assert profile._INTENT_STEPS["unstated"] == ()
+
+
+def test_every_step_names_a_real_surface_or_a_known_parameterised_route():
+    canonical = set(profile.CANONICAL_SURFACES)
+    for intent, steps in profile._INTENT_STEPS.items():
+        for step in steps:
+            if "surface" in step:
+                assert step["surface"] in canonical, f"{intent} step names an unknown surface"
+                assert "route" not in step, f"{intent} step names both a surface and a route"
+            else:
+                assert step.get("route") in _PARAMETERISED_ROUTES, (
+                    f"{intent} step names an unrecognised route")
+                assert step.get("slot"), f"{intent} route step has no slot"
+                assert step.get("label"), f"{intent} route step has no label"
+            assert step.get("why"), f"{intent} step has no reason"
+
+
+def test_the_flag_off_yields_no_workflow_for_anyone(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", False)
+    for profile_obj in (None, {}, {"intent": "value_a_company"}, {"intent": "unstated"}):
+        got = profile.workflow_for(profile_obj)
+        assert got == {"intent": None, "label": "", "steps": []}
+
+
+def test_no_profile_or_unstated_or_unknown_intent_yields_no_workflow(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", True)
+    for profile_obj in (None, {}, {"intent": None}, {"intent": "unstated"},
+                        {"intent": "not-a-real-intent"}, "not-even-a-dict"):
+        got = profile.workflow_for(profile_obj)
+        assert got == {"intent": None, "label": "", "steps": []}
+
+
+def test_a_stated_intent_returns_its_full_sequence_with_every_key_present(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", True)
+    got = profile.workflow_for({"intent": "value_a_company"})
+    assert got["intent"] == "value_a_company"
+    assert got["label"] == profile.INTENTS["value_a_company"]
+    assert len(got["steps"]) == len(profile._INTENT_STEPS["value_a_company"])
+    for step in got["steps"]:
+        assert set(step) == {"surface", "route", "slot", "label", "why"}
+        assert (step["surface"] is None) != (step["route"] is None), (
+            "exactly one of surface/route must be set")
+        if step["route"] is None:
+            assert step["slot"] is None
+        else:
+            assert step["slot"] and step["label"]
+
+
+def test_a_surface_step_leaves_its_label_for_the_client_to_resolve(monkeypatch):
+    """TRAP 1: the server does not duplicate a tab's label, only its key -- a caption the client
+    already owns in lib/tabs.ts would be a fourth copy free to drift from the other three."""
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", True)
+    got = profile.workflow_for({"intent": "value_a_company"})
+    surface_steps = [s for s in got["steps"] if s["surface"]]
+    assert surface_steps
+    for step in surface_steps:
+        assert step["label"] == ""
+
+
+def test_a_route_step_carries_its_own_label():
+    for steps in profile._INTENT_STEPS.values():
+        for step in steps:
+            if "route" in step:
+                assert step["label"], "a route step has no tab to fall back on for a label"
+
+
+def test_the_workflow_prompt_line_is_off_by_default_regardless_of_intent(monkeypatch):
+    """The flag gates the copilot's awareness the same way it gates the rail (section 12) --
+    off, the prompt is byte-identical to before sub-plan E existed."""
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", False)
+    for intent in profile.INTENTS:
+        assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({"intent": intent})
+
+
+def test_the_workflow_prompt_line_appears_only_for_an_intent_with_a_sequence(monkeypatch):
+    monkeypatch.setattr(config, "WORKFLOW_RAIL_ENABLED", True)
+    assert profile._WORKFLOW_PROMPT_LINE in profile.prompt_lines({"intent": "value_a_company"})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({"intent": "unstated"})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines({})
+    assert profile._WORKFLOW_PROMPT_LINE not in profile.prompt_lines(None)
 
 
 def test_suggesting_cannot_write_anything():

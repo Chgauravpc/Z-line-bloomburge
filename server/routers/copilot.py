@@ -698,11 +698,18 @@ def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)
     `user` selects the profile context appended to the system prompt (§6.4). Resolving to
     None -- nobody logged in -- yields the prompt this endpoint has always sent.
 
-    The OPTIONAL dependency, never `get_current_user`. Everything but the MSG tab works
-    logged-out today, and a personalisation layer that turns the AI console into a 401 for
-    anonymous users is a worse product than no personalisation at all. `None` here is an
-    ordinary, supported state, not a failure -- which is why the tests assert an anonymous
-    question still gets a full answer rather than asserting the dependency is wired.
+    The OPTIONAL dependency, never `get_current_user`, at THIS layer -- P1-c's own design goal
+    was a personalisation layer that never turns the AI console into a 401 for an anonymous
+    user, since that would be a worse product than no personalisation at all. **AUTH10: that
+    goal has not been reachable in production since A1.** `server/main.py` wires this whole
+    router through the strict `AUTHENTICATED` dependency at `include_router()`, so an
+    anonymous request is refused before it ever reaches this function -- `user` can no longer
+    actually resolve to `None` here when this router is mounted the way production mounts it.
+    The optional dependency stays declared (harmless, and correct if that router-level wiring
+    is ever revisited) but `None` is not a state a live caller can currently produce. See
+    `tests/test_copilot_identity.py`'s own note on why it still tests this handler in isolation
+    despite that, and `tests/test_auth_authorization.py` for what an anonymous caller actually
+    gets today.
     """
     if not llm.available():
         return {"answer": "COPILOT OFFLINE: no API key configured yet. "

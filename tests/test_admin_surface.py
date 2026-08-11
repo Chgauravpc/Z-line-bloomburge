@@ -152,10 +152,10 @@ def test_metrics_reports_cache_coverage_and_sweep_duration(admin_client, monkeyp
     from server import metrics as metrics_module
 
     monkeypatch.setitem(metrics_module.SWEEP_DURATIONS_SEC, "quotes", 12.5)
-    # Full FeedItem-shaped rows (p/chg/vol), not `{}` -- the global cache singleton is shared
+    # Full quote-shaped rows (p/chg/vol), not `{}` -- the global cache singleton is shared
     # across the whole suite with no reset between tests (an established pattern here, see
     # tests/test_modeling_comps.py etc.), so leaving a malformed "quotes" entry behind breaks
-    # whichever OTHER test reads it next -- e.g. /api/feed's `q["p"]`.
+    # whichever OTHER test reads it next -- e.g. /api/universe's `q["p"]`.
     cache.set("quotes", {t: {"p": 100.0, "chg": 0.0, "vol": 0} for t in config.TICKERS[:3]})
 
     body = admin_client.get("/api/admin/metrics").json()
