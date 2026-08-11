@@ -15,9 +15,12 @@ sitting next to the real one -- AUTH8's stated failure, and the app would have b
 rule is append-only, and AUTH7's import path may still need what is in it on a deployment that
 isn't empty), so the janitor that prunes rows nothing writes any more still has a job.
 
-`hash_password` also survives, and is called from exactly one place -- `admin_cli.py`, for a
-deployment being prepared for AUTH7's import. Nothing in a request path hashes a password here
-any more; if that changes, this file has grown a second credential.
+`hash_password` and `verify_password` went with them. **There is no bcrypt call left anywhere in
+this application**, and that is the point rather than a side effect: a hashing helper sitting here
+unused is the seed of the second credential path AUTH8 warns about, and the next person needing
+"just a quick local password check" would find it. `admin_cli.py reset-password` -- the last
+caller -- now sets the password at the provider, where it actually lives, instead of writing a
+`users.password_hash` no code path reads.
 """
 
 import re
@@ -26,7 +29,6 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
-import bcrypt
 from fastapi import Cookie, Depends, HTTPException
 
 from server import config, supabase_auth
@@ -37,17 +39,6 @@ USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,24}$")
 
 def valid_username(username: str) -> bool:
     return bool(USERNAME_RE.match(username))
-
-
-def hash_password(password: str) -> bytes:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
-
-
-def verify_password(password: str, password_hash: bytes) -> bool:
-    try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash)
-    except ValueError:
-        return False
 
 
 def revoke_tokens_for_user(user_id: UUID) -> datetime:

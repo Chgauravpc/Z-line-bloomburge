@@ -151,6 +151,14 @@ class FakeGoTrue:
                     return {"id": user_id}
             raise supabase_client.SupabaseAuthError("no such user", status=404)
 
+        if method == "PUT" and path.startswith("/admin/users/"):
+            user_id = path.rsplit("/", 1)[-1]
+            for record in self.users.values():
+                if record["id"] == user_id:
+                    record["password"] = body.get("password")
+                    return {"id": user_id}
+            raise supabase_client.SupabaseAuthError("no such user", status=404)
+
         if method == "DELETE" and path.startswith("/admin/users/"):
             user_id = path.rsplit("/", 1)[-1]
             for email, record in list(self.users.items()):

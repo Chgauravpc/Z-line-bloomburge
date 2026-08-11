@@ -241,6 +241,24 @@ def update_password(access_token: str, new_password: str) -> None:
     )
 
 
+def admin_set_password(user_id: str, new_password: str) -> None:
+    """Set an account's password without knowing the old one. Service-role.
+
+    The operator's door (`admin_cli.py reset-password`), distinct from `update_password`, which is
+    the user's own and requires proving the current password first.
+
+    **This destroys that account's Olm message history on every device, and the CLI says so before
+    running it.** The pickle key is PBKDF2 over the password (AUTH3): change the password without
+    the browser holding both the old and the new one, and nothing can re-wrap it. That is the
+    whole reason AUTH4 built `rewrapPickleKey` for the user-facing flow -- an operator reset
+    cannot use it, because the operator does not have the old password either.
+    """
+    _transport(
+        "PUT", f"/admin/users/{user_id}", json={"password": new_password},
+        headers=_service_headers(),
+    )
+
+
 def delete_user(user_id: str) -> None:
     """Delete the identity. Service-role, and the second phase of AUTH9's erasure.
 
