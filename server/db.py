@@ -489,12 +489,43 @@ ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 -- lookup it rides on was already happening (username, app_role and is_active have to be read
 -- from the local projection anyway), which is what makes this free at runtime.
 --
--- STORED TRUNCATED TO THE SECOND, deliberately. A JWT's `iat` is whole seconds; `now()` has
--- microseconds. Comparing an `iat` of 12:00:00 against a `tokens_valid_after` of 12:00:00.4
--- would refuse a token minted in the same second as the revocation -- which is exactly the
--- token `change_password` mints for the caller who just proved they hold the new password, so
--- changing your password would sign you out along with everyone else.
+-- STORED AS THE START OF THE NEXT SECOND, and getting this backwards is a real vulnerability
+-- rather than an off-by-one, so read `auth.revoke_tokens_for_user` before changing it.
+--
+-- A JWT's `iat` is whole seconds; `now()` has microseconds. Truncating DOWN -- a cutoff of
+-- `date_trunc('second', now())` under `iat < cutoff` -- leaves every token minted during that
+-- same second still valid, including one an attacker obtained a few hundred milliseconds before
+-- the victim pressed "sign out everywhere", which is the exact case this column exists for. So
+-- every writer of this column stores `date_trunc('second', now()) + interval '1 second'`.
+--
+-- The cost is that a caller who wants to stay signed in has to wait for that boundary before
+-- minting its replacement token, or it is handed one its own revocation refuses. That is
+-- `auth.wait_until`, used by `change_password` and by nothing else. See AUTH12 plan section 10.1
+-- and ARCHITECTURE.md section 9, which both say the same thing.
 ALTER TABLE users ADD COLUMN tokens_valid_after TIMESTAMPTZ;
+"""
+
+_SIGNOUT_PENDING = """
+-- Migration 11: make "sign out everywhere" survive the identity provider being unreachable.
+--
+-- `tokens_valid_after` (migration 10) is only HALF of revocation, and the review that found this
+-- proved the other half silently optional. The two halves are: refuse the access tokens already
+-- issued (local, immediate, that column) and stop new ones being minted from a refresh token
+-- (`supabase_client.sign_out(scope="global")`, remote). But `sign_out` deliberately never raises,
+-- `logout-all` returned `{"ok": true}` regardless, and `POST /api/auth/refresh` consulted no local
+-- state at all -- so when the provider call failed, a held refresh cookie re-minted a working
+-- access token whose `iat` is NEWER than the cutoff, which `tokens_valid_after` therefore cannot
+-- refuse. Measured, not theorised: `/api/auth/me` answered 200 two seconds after "sign out
+-- everywhere", and likewise after a password change, which is the canonical remediation for a
+-- stolen session.
+--
+-- So the intent to revoke is now durable. Set when a global sign-out fails; `refresh_session`
+-- refuses any refresh for an account carrying it AND retries the sign-out with the fresh access
+-- token it just obtained, clearing this only when that finally succeeds. The result converges: as
+-- soon as the provider is reachable, every refresh chain for the account dies, the attacker's
+-- included. The legitimate owner pays at most one extra sign-in, and it is not cleared by a
+-- successful login on purpose -- doing that would hand the attacker's chain back.
+ALTER TABLE users ADD COLUMN pending_signout_at TIMESTAMPTZ;
 """
 
 MIGRATIONS = [
@@ -508,6 +539,7 @@ MIGRATIONS = [
     _MESSAGE_LENGTH_BOUND,
     _UUID_USER_KEYS,
     _SUPABASE_IDENTITY,
+    _SIGNOUT_PENDING,
 ]
 
 

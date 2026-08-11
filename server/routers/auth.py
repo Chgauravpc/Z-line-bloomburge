@@ -38,7 +38,9 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from server.auth import (
+    clear_signout_pending,
     get_current_user,
+    mark_signout_pending,
     revoke_tokens_for_user,
     user_for_access_token,
     valid_username,
@@ -51,9 +53,11 @@ log = logging.getLogger("zlcg.auth")
 
 router = APIRouter()
 
-# The only pg_advisory_xact_lock use in this codebase -- see register()'s comment for why it
-# exists. Any fixed constant works; picked once, must never change (a build mid-rollout with
-# the old value would no longer serialize against one running the new value).
+# See register()'s comment for why this lock exists. Any fixed constant works; picked once, must
+# never change (a build mid-rollout with the old value would no longer serialize against one
+# running the new value) -- and must stay DISTINCT from every other advisory-lock key in the
+# codebase, since they share one namespace. The other is `routers/admin._LAST_ADMIN_LOCK_KEY`,
+# which guards the last-active-admin check.
 _BOOTSTRAP_ADMIN_LOCK_KEY = 872341
 
 # One message for every way a credential can be wrong, so login cannot be used to tell an
@@ -349,6 +353,14 @@ def refresh_session(response: Response,
     Not rate-limited: the refresh cookie is itself the bound (an attacker without it gets a 401
     on the first call), and a limit here would break the legitimate many-tabs case that
     Supabase's own reuse-detection interval already covers.
+
+    **This route used to consult no local state whatsoever, and that was two bugs.** A grant from
+    the provider was treated as sufficient, so (1) a suspended account refreshed forever -- every
+    new token refused by every data route, which turned both sockets' `4401 -> refresh -> reconnect`
+    into an unbounded loop with no backoff -- and (2) `logout-all` and `change_password` could be
+    undone by a held refresh cookie, because the re-minted token's `iat` is newer than the
+    `tokens_valid_after` cutoff and so is not refusable by it. Both are now checked below, after
+    the grant, which is the first moment the account is known.
     """
     if not zlcg_rt:
         raise HTTPException(401, "not authenticated")
@@ -368,6 +380,34 @@ def refresh_session(response: Response,
         # it on every reconnect. A test pins this (test_a_spent_refresh_token_is_401...), because
         # nothing about the code reads wrong.
         refused = JSONResponse(status_code=401, content={"detail": "session expired -- sign in again"})
+        _clear_auth_cookies(refused)
+        return refused
+
+    # The grant succeeded; now ask the local projection whether this account may still have one.
+    with get_db() as db:
+        row = db.execute(
+            "SELECT is_active, pending_signout_at FROM users WHERE id = %s",
+            (tokens.user_id,),
+        ).fetchone()
+
+    if row is None or not row["is_active"] or row["pending_signout_at"] is not None:
+        if row is not None and row["pending_signout_at"] is not None:
+            # The one moment a valid access token for this account is in our hands again, which is
+            # what the provider's global sign-out needs. Retry the revocation that failed when
+            # `logout-all` (or `change_password`) asked for it. Succeeding here kills every refresh
+            # chain for the account -- this caller's and whoever else's -- so the flag comes off
+            # only then, and the loop converges as soon as the provider is reachable.
+            try:
+                supabase_client.sign_out(tokens.access_token, scope="global", strict=True)
+                clear_signout_pending(UUID(str(tokens.user_id)))
+                log.info("completed a deferred global sign-out for user %s", tokens.user_id)
+            except (supabase_client.SupabaseAuthError, supabase_client.SupabaseUnavailable):
+                log.warning("deferred global sign-out for user %s still failing; refusing the "
+                            "refresh and keeping the flag", tokens.user_id)
+        # Refused either way, and the cookies go with it: whichever of the two this is, retrying
+        # cannot help, and leaving a refresh cookie in place is what produced the reconnect loop.
+        refused = JSONResponse(
+            status_code=401, content={"detail": "session ended -- sign in again"})
         _clear_auth_cookies(refused)
         return refused
 
@@ -442,13 +482,28 @@ def change_password(body: PasswordChange, response: Response,
         raise HTTPException(400, str(exc))
 
     cutoff = revoke_tokens_for_user(user["id"])
-    supabase_client.sign_out(access_token, scope="global")
+    # strict, and the failure is NOT swallowed: a password change is the canonical remedy for a
+    # stolen session, and a review proved that a swallowed failure here left the thief's session
+    # fully alive -- they cannot sign in with the old password, but the refresh grant never asks
+    # for a password at all. The request still succeeds (the password really did change); the
+    # revocation is deferred to `refresh_session` and reported to the caller.
+    other_sessions_revoked = True
+    try:
+        supabase_client.sign_out(access_token, scope="global", strict=True)
+    except (supabase_client.SupabaseAuthError, supabase_client.SupabaseUnavailable):
+        other_sessions_revoked = False
+        mark_signout_pending(user["id"])
+        log.error("global sign-out after a password change for %r failed; revocation deferred",
+                  user["username"])
     # Wait for the revocation boundary before asking for the replacement, or the token this
     # caller is about to be handed is one the cutoff refuses. See auth.revoke_tokens_for_user.
     wait_until(cutoff)
     _set_auth_cookies(response, _sign_in(user["username"], body.newPassword))
-    audit.record("password_change", user_id=user["id"], username=user["username"])
-    return {"ok": True}
+    audit.record("password_change", user_id=user["id"], username=user["username"],
+                 detail=None if other_sessions_revoked else "provider sign-out FAILED; deferred")
+    # Additive field. A caller that ignores it is no worse off than before; one that reads it can
+    # tell the user their other sessions are not confirmed gone yet.
+    return {"ok": True, "otherSessionsRevoked": other_sessions_revoked}
 
 
 @router.post("/api/auth/logout-all")
@@ -457,10 +512,44 @@ def logout_all(response: Response,
                user=Depends(get_current_user)):
     """Sign out everywhere, including here. Both halves, because either alone is a half-measure:
     `tokens_valid_after` refuses the access tokens already issued, and the provider-side global
-    sign-out stops new ones being minted from a refresh token."""
+    sign-out stops new ones being minted from a refresh token.
+
+    **The second half is remote, so it can fail, and this used to report success when it did.**
+    A review proved the consequence: with the provider's `/logout` unreachable, a held refresh
+    cookie answered `POST /api/auth/refresh` with 204 and `/api/auth/me` with 200 two seconds
+    later. `tokens_valid_after` cannot catch that -- the re-minted token's `iat` is newer than the
+    cutoff by construction. So the failure is now recorded (`pending_signout_at`, migration 11)
+    where `refresh_session` will act on it, AND surfaced to the caller, because "your other
+    sessions are still live" is not something to learn from a log line. The local cookies are
+    cleared regardless: this browser asked to leave and it leaves.
+    """
     revoke_tokens_for_user(user["id"])
+    revoked = True
     if access_token:
-        supabase_client.sign_out(access_token, scope="global")
+        try:
+            supabase_client.sign_out(access_token, scope="global", strict=True)
+        except (supabase_client.SupabaseAuthError, supabase_client.SupabaseUnavailable):
+            revoked = False
+            mark_signout_pending(user["id"])
+            log.error("global sign-out for %r failed; refresh tokens may still be live. Marked "
+                      "pending -- the next refresh attempt will retry it and be refused.",
+                      user["username"])
     _clear_auth_cookies(response)
+
+    if not revoked:
+        audit.record("logout_all", user_id=user["id"], username=user["username"],
+                     detail="provider sign-out FAILED; revocation deferred")
+        # 502, not 200: the one thing this route promises is the part that did not happen. Deferred
+        # rather than lost -- any attempt to use a surviving refresh token is now refused -- but the
+        # caller is told, because during a provider outage the surviving sessions keep their own
+        # access tokens working until those expire.
+        return JSONResponse(status_code=502, content={
+            "ok": False,
+            "detail": "you are signed out here, and every existing access token is now refused. "
+                      "The identity provider could not be reached to revoke the refresh tokens, "
+                      "so that has been deferred and will complete automatically -- any attempt "
+                      "to use one is refused in the meantime. Retry if you want it confirmed.",
+        })
+
     audit.record("logout_all", user_id=user["id"], username=user["username"])
     return {"ok": True}

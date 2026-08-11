@@ -81,10 +81,37 @@ def email_for_username(username: str) -> str:
     return f"{username.lower()}@{config.IDENTITY_EMAIL_DOMAIN}"
 
 
+def _missing_config(headers: dict | None) -> str | None:
+    """Which required setting is absent, if any. Returns a name or None.
+
+    **Why this is checked here rather than trusted to the deployment checklist.** A request sent
+    with an empty `apikey` comes back 401 from the API gateway, which lands in
+    `SupabaseAuthError` -- and `routers/auth.login` answers a `SupabaseAuthError` with
+    `_refusal()`: the indistinguishable 401, *plus an increment of the per-username failure
+    counter*. So one unset environment variable told every user their password was wrong and then
+    progressively locked their username out, inside the one code path that goes to real lengths to
+    keep an outage from reading as a bad credential. `SupabaseUnavailable` is the honest class for
+    "this deployment cannot authenticate anyone", and it is what the 503 and the frontend's
+    explicit "sign-in unavailable" screen already key off.
+
+    The keys are checked against the headers actually being sent rather than globally, because the
+    service-role key is needed by exactly two calls and a deployment that never creates an account
+    through the API should not be refused sign-in over it.
+    """
+    if not config.SUPABASE_URL:
+        return "SUPABASE_URL"
+    sent = headers or {}
+    if sent.get("apikey") == "" or sent.get("apikey") is None:
+        # Both header builders always set `apikey`; an empty one means the config value is empty.
+        return "SUPABASE_ANON_KEY or SUPABASE_SERVICE_ROLE_KEY"
+    return None
+
+
 def _default_transport(method: str, path: str, *, json: dict | None = None,
                        params: dict | None = None, headers: dict | None = None) -> dict:
-    if not config.SUPABASE_URL:
-        raise SupabaseUnavailable("SUPABASE_URL is not configured")
+    missing = _missing_config(headers)
+    if missing is not None:
+        raise SupabaseUnavailable(f"{missing} is not configured")
     url = f"{config.SUPABASE_URL}/auth/v1{path}"
     try:
         resp = requests.request(
@@ -186,7 +213,7 @@ def refresh(refresh_token: str) -> TokenSet:
     return _token_set_from(body)
 
 
-def sign_out(access_token: str, *, scope: str = "global") -> None:
+def sign_out(access_token: str, *, scope: str = "global", strict: bool = False) -> None:
     """Revoke refresh tokens. `scope="global"` revokes every one for the account.
 
     **What this does NOT do, and it matters:** an access token already issued stays
@@ -194,10 +221,15 @@ def sign_out(access_token: str, *, scope: str = "global") -> None:
     to get a NEW one. Immediate refusal of existing tokens is `users.tokens_valid_after` --
     see `auth.user_for_access_token`.
 
-    Never raises: sign-out is the one operation that must not fail because the provider is
-    unreachable. The cookies are cleared regardless, so the browser is signed out either way,
-    and refusing to clear them because a remote call failed would leave the user looking at a
-    logged-in shell they asked to leave.
+    **`strict` exists because "never raises" was right for one caller and wrong for the others.**
+    For `POST /api/auth/logout` -- sign this browser out -- swallowing a provider failure is
+    correct: the cookies are cleared either way, and refusing to clear them because a remote call
+    failed would leave the user looking at a logged-in shell they asked to leave. But
+    `logout-all` and `change_password` exist to REVOKE, and this call is the only thing that can
+    kill a refresh token. Swallowing there meant they reported success while the session they were
+    asked to end stayed alive -- a held refresh cookie re-minted a valid access token, and
+    `tokens_valid_after` could not refuse it because the new `iat` is newer than the cutoff. Those
+    callers pass `strict=True` and act on the failure (see `auth.mark_signout_pending`).
     """
     try:
         _transport(
@@ -205,6 +237,8 @@ def sign_out(access_token: str, *, scope: str = "global") -> None:
             headers={**_anon_headers(), "Authorization": f"Bearer {access_token}"},
         )
     except (SupabaseAuthError, SupabaseUnavailable):
+        if strict:
+            raise
         log.warning("Supabase sign-out (scope=%s) failed; cookies cleared anyway", scope)
 
 
