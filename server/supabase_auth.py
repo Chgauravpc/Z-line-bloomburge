@@ -46,6 +46,26 @@ def _default_fetch_jwks() -> dict:
     return resp.json()
 
 
+# AUTH12 seam. `verify_supabase_jwt`'s `fetch_jwks` keyword still exists and still wins when
+# passed -- test_supabase_auth.py calls it that way and must stay green unchanged. What is new
+# is that the DEFAULT is resolved at call time from this module attribute rather than bound to
+# `_default_fetch_jwks` in the function signature. A default argument captures its value at
+# `def` time, so a caller that omits the keyword -- which is every caller inside a request
+# path, including `auth.user_for_access_token` -- could not be redirected by
+# `monkeypatch.setattr(supabase_auth, "_default_fetch_jwks", fake)`. It would still call the
+# original and reach the network, which is exactly the offline guarantee AUTH11 exists to
+# protect. Tests patch THIS name.
+_fetch_jwks = _default_fetch_jwks
+
+
+def set_jwks_fetcher(fetcher: Callable[[], dict]) -> None:
+    """Replace the process-wide JWKS fetcher and drop the cache. For tests and for nothing
+    else -- production never calls this, it just uses the default."""
+    global _fetch_jwks
+    _fetch_jwks = fetcher
+    reset_jwks_cache_for_tests()
+
+
 def reset_jwks_cache_for_tests() -> None:
     _jwks_cache["keys"] = None
     _jwks_cache["fetched_at"] = 0.0
@@ -78,7 +98,7 @@ def _get_signing_key(kid: str, *, fetch_jwks: Callable[[], dict]) -> jwt.PyJWK:
     return jwt.PyJWK.from_dict(match)
 
 
-def verify_supabase_jwt(token: str, *, fetch_jwks: Callable[[], dict] = _default_fetch_jwks) -> dict:
+def verify_supabase_jwt(token: str, *, fetch_jwks: Callable[[], dict] | None = None) -> dict:
     """Verify a Supabase access token and return its claims.
 
     Checks: signature against a key fetched from Supabase's own JWKS (never a caller-supplied
@@ -86,7 +106,11 @@ def verify_supabase_jwt(token: str, *, fetch_jwks: Callable[[], dict] = _default
     can pick which key verifies it), algorithm restricted to config.SUPABASE_JWT_ALGORITHMS
     (alg=none is refused structurally: it is never in that list, so PyJWT never considers it),
     issuer, audience, expiry and not-before with a stated clock-skew allowance.
+
+    `fetch_jwks` defaults to the module-level `_fetch_jwks` -- resolved here, at call time, not
+    captured in the signature. See that name's comment for why the difference matters.
     """
+    fetch = fetch_jwks or _fetch_jwks
     try:
         header = jwt.get_unverified_header(token)
     except jwt.InvalidTokenError as exc:
@@ -96,7 +120,7 @@ def verify_supabase_jwt(token: str, *, fetch_jwks: Callable[[], dict] = _default
     if not kid:
         raise SupabaseJWTError("token header carries no kid")
 
-    signing_key = _get_signing_key(kid, fetch_jwks=fetch_jwks)
+    signing_key = _get_signing_key(kid, fetch_jwks=fetch)
 
     try:
         claims = jwt.decode(
