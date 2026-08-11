@@ -1,7 +1,9 @@
 # Exact pins on direct dependencies (not a full transitive lockfile) so that two installs
-# a week apart are the same software and CI can reproduce a past run. This is what stopped
-# the register() bcrypt 500 (5.0.0 raises above 72 bytes, older 4.x truncated silently) from
-# being able to recur silently -- see server/routers/auth.py's password length check.
+# a week apart are the same software and CI can reproduce a past run. The case that proved
+# the point: `register()` used to 500 on a >72-byte password because bcrypt 5.0.0 raises
+# where 4.x truncated silently, and a pin is what stopped that recurring by surprise.
+# (AUTH12 has since removed bcrypt entirely -- Supabase Auth holds the password now -- so
+# that example is history rather than a live dependency. The rule it illustrates stands.)
 # Bump deliberately, one PR at a time, not by floating the version back open.
 fastapi==0.141.1
 uvicorn[standard]==0.52.0
@@ -9,7 +11,6 @@ yfinance==1.5.2
 requests==2.34.2
 pydantic==2.13.4
 lxml==6.1.1
-bcrypt==5.0.0
 defusedxml==0.7.1
 openpyxl==3.1.5
 python-multipart==0.0.32

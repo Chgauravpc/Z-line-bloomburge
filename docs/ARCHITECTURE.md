@@ -69,7 +69,7 @@ prices progressively and bound memory, not for locking.
 | `config.py` | 1371 | All tunables and the 1,513-ticker universe (S&P Composite 1500 + headline 100). No secrets. |
 | `cache.py` | 34 | The dict, plus `updated_at` timestamps used for staleness headers |
 | `db.py` | 321 | `zlcg.db` connection helper (Postgres/Supabase — see its module docstring) |
-| `auth.py` | 156 | bcrypt hashing, session cookie issue/verify |
+| `auth.py` | ~150 | Verifies the Supabase access token from a cookie and resolves the local `users` projection (AUTH12). No password handling — there is no bcrypt call left in this application |
 | `models.py` | 107 | Pydantic response models |
 
 ### Data clients (one per upstream)
@@ -581,8 +581,8 @@ if that is ever bought, wire it here rather than reintroducing a synthetic versi
 
 | Concern | Handling |
 |---|---|
-| Passwords | bcrypt, `auth.py` |
-| Sessions | Opaque token in an HttpOnly cookie, row in `sessions`; destroyed on logout. Idle sessions (no request in `ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7) are deleted rather than merely refused; a live session is touched at most every `SESSION_TOUCH_INTERVAL_SEC` (300s) so a grid poll is not a write on every request |
+| Passwords | **Supabase Auth holds them** (AUTH1/AUTH12). This application never stores, hashes or compares one; sign-in is a server-side call to GoTrue (`server/supabase_client.py`), which is also what keeps the provider's API keys out of the browser. `users.password_hash` still exists as a nullable column for AUTH7's import path to read, and nothing writes it |
+| Sessions | A Supabase access token in an `HttpOnly` cookie (`zlcg_at`, `Path=/` so it reaches both WebSocket handshakes) plus a path-scoped `SameSite=Strict` refresh cookie (`zlcg_rt`). Verified locally on every request — signature, pinned algorithm, issuer, audience, `exp` — against a cached JWKS. Expiry is the provider's (one hour by default); immediate revocation, which a stateless token cannot do on its own, is `users.tokens_valid_after` (§9's AUTH12 entry). The `sessions` table is no longer part of the credential path |
 | Username enumeration | Login returns 401 for both bad password and unknown user, **and** for a locked-out username (A6) — a 429 that only ever appeared for real accounts would hand the property back |
 | Message content | E2EE via Olm; the server stores ciphertext only and cannot read it |
 | One-time keys | Consumed exactly once, then claims return `null`. Publishing is capped per call and cumulatively per account (D8); claiming is rate-limited and audited — exhausting a victim's keys cannot be prevented (claiming one is the protocol) but is now slowed and visible |
