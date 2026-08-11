@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from server import db
 from server.routers import health as health_router
+from server.spa import available as spa_available
 
 
 @pytest.fixture
@@ -70,11 +71,20 @@ def test_readyz_503s_if_the_database_is_unreachable(client, monkeypatch):
 
 def test_readyz_does_not_gate_on_the_spa_being_built(client):
     """An API-only dev checkout (no `npm run build` yet) is a supported working state, not a
-    readiness failure -- server/main.py's own fallback `/` route says so."""
+    readiness failure -- server/main.py's own fallback `/` route says so.
+
+    Asserts the 200 (the property this test is named for) unconditionally, and asserts `spaBuilt`
+    against what is ACTUALLY on disk rather than against a hardcoded False. It used to assert
+    False outright, which quietly encoded "whoever runs this has never built the frontend": the
+    test failed on any checkout where `zentinel-ai/dist/client` exists -- `dist` is gitignored, so
+    that is invisible in a diff and depends entirely on what you last ran. Found when a session
+    that had run `npm run build` to verify a frontend change got a failure with nothing to do with
+    what it had changed. CI never saw it because its pytest job does not build the frontend.
+    """
     db.init_db()
     res = client.get("/api/readyz")
     assert res.status_code == 200
-    assert res.json()["spaBuilt"] is False
+    assert res.json()["spaBuilt"] is spa_available(health_router._BASE_DIR)
 
 
 def test_neither_route_is_in_the_openapi_schema(app):
