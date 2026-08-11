@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from server import config, db, pubsub, supabase_client
+from server import config, db, supabase_client
 from server.routers import auth as auth_router
 from server.routers import messages as messages_router
 from server.routers import stream as stream_router
@@ -58,7 +58,6 @@ def _clean_socket_registries():
     yield
     stream_router.CLIENTS.clear()
     messages_router.CONNECTIONS.clear()
-    pubsub.reset_for_tests() if hasattr(pubsub, "reset_for_tests") else None
 
 
 # --- "both sockets connect after a fresh login" -----------------------------------------

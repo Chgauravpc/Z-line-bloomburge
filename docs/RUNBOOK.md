@@ -560,18 +560,33 @@ rather than an improvised one:**
   something is wrong and is telling me*, which is the entire point of writing this down before
   it happens instead of after. This applies equally to a brand-new sign-in attempted during
   the outage — refused with the same explicit state, not a generic error.
-- **This is a decision to build against, not something already built.** No frontend code
-  implements the explicit state yet, and no code path yet calls Supabase for anything live —
-  see `server/supabase_auth.py`'s own docstring (AUTH2) for why the verifier is not wired into
-  a request path yet. Recorded here first so whoever builds the frontend sign-in flow is
-  building toward a decided answer, not inventing one under time pressure during AUTH12's work.
+- **Built by AUTH12, 2026-08-11.** This section was written as a decision to build against; the
+  build has landed. `SessionState` in `zentinel-ai/src/lib/session-auth.ts` carries a third
+  status, `unavailable`, and `LoginGate` renders an explicit "sign-in unavailable" screen for it
+  — checked *before* the signed-out branch, because an outage can hit someone already signed in
+  (a refresh that failed) as easily as someone signing in fresh, and both need the explicit
+  state rather than a login form that cannot succeed. A "try again" button re-probes, so a
+  provider that comes back recovers without a page reload.
 
-**Verification, once there is something to verify:** block the Supabase host at the firewall
-on a scratch deploy. A signed-in session should keep working until its token's natural expiry;
-a new sign-in attempt should show the explicit state; and this should page someone — which
-depends on OBS6 (uptime monitoring) actually being wired up, itself still an open vendor
-decision (§3 above). Until both the frontend sign-in flow and OBS6 exist, this verification
-step cannot be run for real; recorded here so it is not forgotten once they do.
+**How the two failure modes are told apart, since everything above depends on it:**
+`server/supabase_client.py` raises `SupabaseUnavailable` (DNS, TLS, timeout, 5xx, a paused
+free-tier project) separately from `SupabaseAuthError` (a credential GoTrue judged and refused).
+The routers map the first to **503** and the second to **401**, and the frontend keys the explicit
+state off the 503. Collapsing them is how an outage comes to read as *everyone's password stopped
+working*. One consequence worth knowing: an outage does **not** advance the per-username lockout
+counter, because the password was never actually judged — pinned by
+`test_an_outage_does_not_count_as_a_failed_login_attempt`.
+
+**Verification — now runnable, and still not run for real.** Block the Supabase host at the
+firewall on a scratch deploy. Expect: a signed-in session keeps working until its token's natural
+expiry (nothing in the request path calls the provider — the JWT verifier works off a cached
+JWKS); a new sign-in attempt shows the explicit state; both sockets close with 4402 at expiry and
+then fail to refresh, leaving the same explicit state rather than an endless reconnect loop. The
+paging half still depends on OBS6 (uptime monitoring), which remains an open vendor decision (§3
+above). The application behaviour is covered offline by
+`tests/test_auth12_token_transport.py::test_an_already_signed_in_caller_keeps_working_during_an_outage`;
+what the firewall test adds is proof that a real network partition presents the same way as the
+fake's `unavailable` flag.
 
 ---
 

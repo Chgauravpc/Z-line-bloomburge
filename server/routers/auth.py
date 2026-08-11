@@ -30,6 +30,7 @@ behaviours GoTrue does not substitute for.
 import logging
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import UUID
 
 import psycopg
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
@@ -164,8 +165,13 @@ def register(creds: Credentials, request: Request, response: Response):
 
     # --- Phase 2: create the identity ------------------------------------------------------
     try:
-        user_id = supabase_client.admin_create_user(
-            supabase_client.email_for_username(creds.username), creds.password)
+        # Parsed into a UUID here, at the boundary, rather than carried around as the string
+        # GoTrue returned. `users.id` is a uuid column and every audit/foreign-key use downstream
+        # wants the real type -- and a `sub` that is not a UUID means the provider's contract
+        # changed, which is worth failing on rather than discovering as a cast error three calls
+        # later.
+        user_id = UUID(supabase_client.admin_create_user(
+            supabase_client.email_for_username(creds.username), creds.password))
     except supabase_client.SupabaseUnavailable:
         raise HTTPException(503, _UNAVAILABLE)
     except supabase_client.SupabaseAuthError as exc:
@@ -177,6 +183,9 @@ def register(creds: Credentials, request: Request, response: Response):
             log.warning("Supabase refused to create an identity for %r", creds.username)
             raise HTTPException(409, "that username cannot be registered on this deployment")
         raise HTTPException(502, "the identity provider refused to create the account")
+    except ValueError:
+        log.error("Supabase returned a non-UUID user id for %r", creds.username)
+        raise HTTPException(502, "the identity provider returned an unusable account id")
 
     # --- Phase 3: consume the invite and project the identity, atomically ------------------
     bootstrap = False
@@ -229,7 +238,7 @@ def register(creds: Credentials, request: Request, response: Response):
         # failure HERE is the orphan AUTH9's reconciliation job is for -- logged loudly rather
         # than swallowed, because nothing else will notice it.
         try:
-            supabase_client.delete_user(user_id)
+            supabase_client.delete_user(str(user_id))
         except Exception:                                # noqa: BLE001 -- see the comment
             log.error("ORPHANED Supabase identity %s for username %r: created, not projected, "
                       "and could not be deleted. AUTH9 reconciliation needed.", user_id,

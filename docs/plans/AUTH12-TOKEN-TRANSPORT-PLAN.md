@@ -1,5 +1,12 @@
 # AUTH12 — where the Supabase access token lives, and how both WebSockets keep working
 
+> **✅ BUILT, 2026-08-11.** This document was written as a plan and is kept as the record of why
+> the transport is what it is. What shipped follows the plan below with **five corrections**, each
+> found by building it and each marked inline with **⟢ BUILT:**. Read §10 first if you only want
+> the differences. The ledger row in `CLAUDE.md` and the decision write-up in
+> `docs/ARCHITECTURE.md` §9 ("AUTH12 — how the token reaches the server") are the durable records;
+> this file keeps the reasoning and the rejected options.
+
 Audited at `origin/main` @ `a8cbee2` (2026-08-11). Every state claim below was checked against the
 code in this repository, not read off the register — the register's own status column is stale in
 both directions and two of the corrections change what AUTH12 has left to do.
@@ -452,3 +459,58 @@ database to the Hostinger VPS, which is the `DB*` rows' job.
 **The thing to be most careful about, if only one:** the token must never become a query
 parameter. It is the one mistake in this row that cannot be undone by a later commit, because by
 then it is in log files, proxy logs and browser histories that nobody in this repository controls.
+
+---
+
+## 10. What the build changed about this plan
+
+Five corrections, all discovered by writing the code rather than by re-reading the plan. Recorded
+here because a plan that quietly diverges from what shipped is worse than no plan.
+
+**10.1 · The one-second `iat` problem, which this plan missed entirely.** §5.6 proposed
+`tokens_valid_after` and compared it against the token's `iat`. Both are timestamps, but `iat` has
+**one-second resolution** and `now()` has microseconds — so a cutoff of `date_trunc('second',
+now())` under `iat < cutoff` leaves every token minted during that same second still valid,
+including one an attacker obtained a few hundred milliseconds before the victim pressed "sign out
+everywhere". The cutoff rounds **up** to the next second instead, and `change_password` — the one
+caller that revokes and then wants to stay signed in — waits for that boundary before asking for
+its replacement token, or it hands the caller a token its own revocation refuses. Two tests pin the
+two halves and fail in opposite directions if either is dropped.
+
+**10.2 · `register()` needed a three-phase shape, not a two-phase one.** §5 assumed registration
+was "create the identity, insert the row". It spans two databases with no transaction across them,
+so the order decides what an interrupted registration leaves behind: identity-first means every
+refused registration (closed mode, bad invite, taken username) orphans an account at the provider
+that permanently blocks its own username, because `admin_create_user` refuses a duplicate email.
+Shipped as: refuse cheaply against the local database → create the identity → consume the invite
+and insert the projection atomically, with a compensating `delete_user` if the last phase fails.
+This is also why `tests/test_registration_gate.py`'s advisory-lock source pin now targets the
+**last** `SELECT COUNT(*)` rather than the first.
+
+**10.3 · Raising an `HTTPException` discards cookies set on the injected `Response`.** §5.2's
+refresh route was written as `_clear_auth_cookies(response)` followed by `raise HTTPException(401)`.
+FastAPI's exception handler builds a *fresh* response, so that clears nothing — the browser keeps a
+refresh cookie that can never work again and retries it on every reconnect. The route returns a
+`JSONResponse` directly instead. Nothing about the original code reads wrong, which is exactly why
+`test_a_spent_refresh_token_is_401_and_clears_both_cookies` exists; it is the one bug the new tests
+caught rather than confirmed.
+
+**10.4 · The synthetic email domain defaults to `.invalid`, not to a domain the deployment owns.**
+§4.1 recommended an owned subdomain. RFC 2606 reserves `.invalid` as permanently non-resolvable,
+which is strictly safer for an address that must never receive mail: nothing here needs
+deliverability (accounts are created pre-confirmed, and AUTH4 requires the reset flow to be
+app-owned rather than emailed), so an owned domain only adds a way to accidentally send to a real
+mailbox. `ZLCG_IDENTITY_EMAIL_DOMAIN` still overrides it.
+
+**10.5 · The mid-socket-expiry close needed a heartbeat interaction on `/ws/quotes`.** §5.3
+described scheduling a close at `exp`. The quotes socket already had a 40-second heartbeat timeout,
+so the two deadlines had to be merged into one `wait_for` — and a timeout firing now means either
+"the client stopped heartbeating" (close normally) or "the token expired" (close 4402). Conflating
+them would have made a routine hourly rotation look like a dead client, which is a silent
+reconnect rather than a refresh. The messages socket has no heartbeat and needed a `wait_for`
+introduced purely to wake the loop at the deadline — a client that sends nothing for an hour is
+normal there and must not be treated as gone.
+
+**What did NOT change:** the transport decision itself (§3), its reasoning, the CSRF analysis, the
+GoTrue seam that kept the 21 register-based test files untouched (§4.2 — the single most valuable
+call in this document), and the effort estimate. Three days was right.
