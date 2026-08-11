@@ -2,8 +2,6 @@
 # a week apart are the same software and CI can reproduce a past run. The case that proved
 # the point: `register()` used to 500 on a >72-byte password because bcrypt 5.0.0 raises
 # where 4.x truncated silently, and a pin is what stopped that recurring by surprise.
-# (AUTH12 has since removed bcrypt entirely -- Supabase Auth holds the password now -- so
-# that example is history rather than a live dependency. The rule it illustrates stands.)
 # Bump deliberately, one PR at a time, not by floating the version back open.
 fastapi==0.141.1
 uvicorn[standard]==0.52.0
@@ -11,6 +9,12 @@ yfinance==1.5.2
 requests==2.34.2
 pydantic==2.13.4
 lxml==6.1.1
+# Still here after the AUTH12 cutover, for ONE job that is not a credential: hashing U4's
+# six-digit recovery code at rest (`auth.hash_reset_code`). Supabase holds passwords now, and
+# there is no bcrypt password path left -- the helpers are named for the code so nobody
+# mistakes one for the other. The >72-byte note above is history for passwords and irrelevant
+# to a six-digit code.
+bcrypt==5.0.0
 defusedxml==0.7.1
 openpyxl==3.1.5
 python-multipart==0.0.32

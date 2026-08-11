@@ -502,11 +502,17 @@ def test_search_filings_schema_matches_its_docstring():
     assert norm(copilot.search_filings.__doc__) == norm(schema["description"])
 
 
-def test_search_filings_is_offered_whenever_sec_is_on():
+def test_search_filings_is_offered_whenever_sec_is_usable():
     """Filing-text search now keyword-degrades without an embeddings key (it ranks the cached
-    filing text instead of embedding it), so it is advertised whenever SEC data is enabled --
-    it is no longer gated behind an embeddings key as it once was."""
-    if not copilot.config.SEC_ENABLED:
+    filing text instead of embedding it), so it is advertised independently of an embeddings
+    key -- it is no longer gated behind one as it once was.
+
+    It IS gated on `sec_client.available()` rather than the bare `SEC_ENABLED` flag: with no
+    SEC_USER_AGENT configured, the CIK map never loads, no filing text is ever cached, and the
+    tool could only ever answer "no results" -- advertising it in that state would spend a
+    tool-call round-trip on a capability that does not exist yet, and see docs/plans/
+    SECRETS-REMEDIATION-PLAN.md for why the default is now unconfigured out of the box."""
+    if not copilot.sec_client.available():
         return
     assert "search_filings" in copilot.TOOL_FNS
     assert "search_filings" in {s["function"]["name"] for s in copilot.TOOL_SCHEMAS}

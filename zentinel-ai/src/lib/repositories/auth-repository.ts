@@ -1,4 +1,4 @@
-import { apiGet, apiPost } from "./api-client";
+import { apiGet, apiPost, apiPut } from "./api-client";
 import type { MeResponse } from "./types";
 
 export type Credentials = { username: string; password: string };
@@ -17,4 +17,19 @@ export const authRepository = {
    * request. Returns nothing; the new cookies are the effect.
    */
   refresh: () => apiPost<void>("/api/auth/refresh"),
+
+  // U4. `forgotPassword` resolves the same way for a known and an unknown address -- the
+  // server refuses to distinguish them, so the UI must not imply it can either.
+  forgotPassword: (email: string) =>
+    apiPost<{ ok: boolean; detail: string }>("/api/auth/forgot-password", { email }),
+  /**
+   * `encryptedMessagesLost` is always true and is not a failure -- see the server route. A reset
+   * by emailed code means the browser never held the old password, so the Olm pickle key cannot be
+   * re-wrapped and this account's message history is gone on every device (AUTH4). The screen that
+   * calls this must say so.
+   */
+  resetPassword: (body: { email: string; code: string; newPassword: string }) =>
+    apiPost<{ ok: boolean; encryptedMessagesLost?: boolean }>("/api/auth/reset-password", body),
+  setEmail: (body: { email: string; currentPassword: string }) =>
+    apiPut<{ ok: boolean }>("/api/auth/email", body),
 };

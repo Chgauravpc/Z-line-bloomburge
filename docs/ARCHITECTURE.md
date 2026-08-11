@@ -415,6 +415,17 @@ live cookie skips the gate. Until mid-2026 this gate was a hardcoded `root`/`roo
 the browser — the credentials shipped in the bundle, and passing it established no server
 session, so everything behind it still answered 401.
 
+**The two modes land in different places, on purpose.** Logging in navigates to `/`; registering
+navigates to `/profile`, because a brand-new account has no profile and nothing in the tab strip
+would send it looking for one — §6.3's missing onboarding step, closed by routing rather than by
+a modal tour. `lib/just-registered.ts` carries the difference: an in-memory flag (no
+`localStorage`, deliberately) that tells `/profile` to present itself as the last step of signing
+up — "Welcome" eyebrow, a line saying none of it is required, and a `Continue to terminal` button
+— instead of as the settings page it is on every other visit. It is not persisted because
+surviving a reload would show a finish-signing-up affordance to someone opening their settings a
+week later. One consequence worth knowing: both branches navigate explicitly, so a deep link is
+not resumed after login — a shared `/company/NVDA` link lands the user on the overview.
+
 The MSG tab asks for the password a second time on purpose. The server session proves *who
 you are*; the Olm identity in IndexedDB is encrypted under a PBKDF2 key derived from the
 password, which the server never has and cannot supply. See §9.
@@ -873,7 +884,7 @@ token over the socket (which would require the token to be readable by browser J
 the client refreshes and reconnects silently instead of showing a login screen. That is AUTH13's
 decision — "keeps working until its access token actually expires" — expressed in code.
 
-**Revocation is `users.tokens_valid_after` (migration 10).** A verified JWT has no row to delete,
+**Revocation is `users.tokens_valid_after` (migration 11).** A verified JWT has no row to delete,
 and Supabase's global sign-out only stops *new* tokens being minted, so on its own it would have
 silently downgraded a control that works instantly today (AC6's suspend, AC7's sign-out-
 everywhere). The cutoff is stored as the **start of the next second**: `iat` has one-second

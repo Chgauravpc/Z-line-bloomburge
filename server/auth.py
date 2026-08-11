@@ -15,12 +15,20 @@ sitting next to the real one -- AUTH8's stated failure, and the app would have b
 rule is append-only, and AUTH7's import path may still need what is in it on a deployment that
 isn't empty), so the janitor that prunes rows nothing writes any more still has a job.
 
-`hash_password` and `verify_password` went with them. **There is no bcrypt call left anywhere in
-this application**, and that is the point rather than a side effect: a hashing helper sitting here
-unused is the seed of the second credential path AUTH8 warns about, and the next person needing
-"just a quick local password check" would find it. `admin_cli.py reset-password` -- the last
-caller -- now sets the password at the provider, where it actually lives, instead of writing a
-`users.password_hash` no code path reads.
+`hash_password` and `verify_password` went with them. **There is no bcrypt PASSWORD path left in
+this application**, and that is the point rather than a side effect: a password-hashing helper
+sitting here unused is the seed of the second credential path AUTH8 warns about, and the next
+person needing "just a quick local password check" would find it. `admin_cli.py reset-password` --
+the last caller -- now sets the password at the provider, where it actually lives, instead of
+writing a `users.password_hash` no code path reads.
+
+**Narrowed from "no bcrypt anywhere" when U4 merged**, and the narrowing is deliberate rather than
+a concession. U4's emailed recovery hashes its six-digit code at rest, which is a real requirement
+(a `password_resets` table read out of a backup must not hand over live codes) and is not a
+credential this application verifies logins against. So bcrypt stays, for that one job, behind
+`hash_reset_code` / `verify_reset_code` -- named for what they do so that nobody can reach for them
+as a password check, which is the actual property AUTH8 wanted. `bcrypt` therefore also stays in
+`requirements.txt`.
 """
 
 import re
@@ -29,6 +37,7 @@ from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
+import bcrypt
 from fastapi import Cookie, Depends, HTTPException
 
 from server import config, supabase_auth
@@ -41,11 +50,33 @@ def valid_username(username: str) -> bool:
     return bool(USERNAME_RE.match(username))
 
 
+def hash_reset_code(code: str) -> bytes:
+    """Hash U4's one-time recovery code for storage. NOT a password hash -- see the module
+    docstring for why the distinction is in the name.
+
+    bcrypt's cost is a feature for a six-digit secret rather than the liability it would be for a
+    high-entropy one, but it is not what makes six digits safe: `password_resets.attempts` and its
+    cap are. A million guesses beats any six-digit code however it is stored.
+    """
+    return bcrypt.hashpw(code.encode("utf-8"), bcrypt.gensalt())
+
+
+def verify_reset_code(code: str, code_hash: bytes | memoryview) -> bool:
+    """Constant-time-ish comparison via bcrypt. `memoryview` because psycopg hands BYTEA back as
+    one, and `bcrypt.checkpw` will not take it."""
+    try:
+        return bcrypt.checkpw(code.encode("utf-8"), bytes(code_hash))
+    except ValueError:
+        # A malformed stored hash -- refuse rather than raise into a 500 on a route whose entire
+        # design is to answer identically whatever happens.
+        return False
+
+
 def revoke_tokens_for_user(user_id: UUID) -> datetime:
     """Refuse every access token this account already holds, from the next request onward.
     Returns the cutoff it set.
 
-    The replacement for `delete_sessions_for_user`, and the reason migration 10 exists. A
+    The replacement for `delete_sessions_for_user`, and the reason migration 11 exists. A
     verified JWT has no row to delete: revoking Supabase's refresh tokens
     (`supabase_client.sign_out(scope="global")`) stops new access tokens being minted and does
     nothing about the ones already in a browser, which stay valid until their own `exp`. Both

@@ -1,5 +1,13 @@
 import { Olm, type OlmAccount, type OlmSession } from "./olm-runtime";
-import { idbGet, idbGetAll, idbGetAllByIndex, idbPut, idbPutMany, type MessageRow } from "./idb";
+import {
+  idbClearAll,
+  idbGet,
+  idbGetAll,
+  idbGetAllByIndex,
+  idbPut,
+  idbPutMany,
+  type MessageRow,
+} from "./idb";
 import { keysRepository } from "@/lib/repositories/keys-repository";
 import { pinOrVerifyIdentity } from "./verification";
 
@@ -207,6 +215,60 @@ export class OlmMessenger {
       },
       5 * 60 * 1000,
     ); // 5 min -- cheap poll against GET /api/keys/count (RL10)
+  }
+
+  /**
+   * U4. Abandon this device's E2EE identity and establish a new one under a new password.
+   *
+   * The only way back after a password reset. `rewrapPickleKey` is the graceful path and it
+   * cannot help here: it needs the OLD password to open what it re-wraps, and someone who
+   * reset theirs does not have it. Nothing on this device can be decrypted any more -- not by
+   * us, not by anyone -- so the honest move is to drop it and start over rather than keep
+   * rows that will never open again.
+   *
+   * DESTRUCTIVE, and the caller must have said so to the user first: message history on this
+   * device goes, and peers will see a key-change warning the next time they start a session
+   * (D3's TOFU pinning, working as intended -- the identity really did change).
+   *
+   * Server order matters and is not interchangeable. `rotate-identity` FIRST, because
+   * `publish` refuses a changed identity key with 409 (keys.py's first-write-wins rule);
+   * once the rotation has landed, the follow-up publish sees a matching identity, treats that
+   * half as a no-op, and stores the fresh one-time keys.
+   */
+  async startNewIdentity(username: string, password: string): Promise<void> {
+    await this.olmInit();
+    this.username = username;
+
+    // Local wipe first. If the server calls below fail, this device is left with no identity
+    // at all -- which `ensureAccount` treats as a first-time device and handles -- rather
+    // than with a fresh local account the server has never heard of.
+    await idbClearAll();
+    this.reset();
+    this.username = username;
+
+    const fresh = await derivePickleKey(password, null);
+    this.pickleKey = fresh.pickleKey;
+    this.account = new Olm.Account();
+    this.account.create();
+    this.account.generate_one_time_keys(20);
+    await idbPut("identity", {
+      username,
+      pbkdf2Salt: fresh.saltB64,
+      pickledAccount: this.account.pickle(this.pickleKey),
+    });
+
+    const idKeys = JSON.parse(this.account.identity_keys()) as {
+      curve25519: string;
+      ed25519: string;
+    };
+    await keysRepository.rotateIdentity({
+      identityCurve25519: idKeys.curve25519,
+      identityEd25519: idKeys.ed25519,
+      oneTimeKeys: [],
+    });
+    await this.publishKeysToServer();
+    await this.persistAccount();
+    this.startReplenishTimer();
   }
 
   async ensureAccount(username: string, password: string): Promise<void> {

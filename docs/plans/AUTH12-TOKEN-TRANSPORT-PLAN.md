@@ -536,12 +536,63 @@ call in this document), and the effort estimate. Three days was right.
 
 ---
 
-## 11. What a review of the built code found
+## 11. Merging U4 (emailed password recovery), which landed on `main` mid-branch
+
+`67b8ca5` shipped password recovery by emailed one-time code while this branch was open. It touches
+the same three things AUTH12 does — the password, `users`, and the auth router — so the merge was
+not textual. Recorded here because two of the three collisions are the *same* failure §10.6 already
+caught once, and the third is an open decision rather than a resolved one.
+
+**11.1 · Migration renumbering. AUTH12's is 11, not 10.** U4's `_ACCOUNT_EMAIL` reached `main`
+first and has therefore already run somewhere, so it keeps index 10 and `_SUPABASE_IDENTITY` goes
+after it — append-only, never reorder (rule §3.6). Any comment on this branch still saying
+"migration 10" of the token work predates the merge. §5.7 above is the plan as written and is left
+alone for that reason.
+
+**11.2 · Three of U4's routes would have become silent no-ops, and one would have failed closed
+forever.** Every one of them wrote or read `users.password_hash`, the column the cutover orphaned:
+
+| Route | What the naive merge produced | Ported to |
+| --- | --- | --- |
+| `POST /api/auth/reset-password` | `UPDATE users SET password_hash` → **200 and nothing changed**. The user receives a code, sets a password, is told it worked, and their password is untouched. | `supabase_client.admin_set_password` + `revoke_tokens_for_user` |
+| `PUT /api/auth/email` | `verify_password(..., password_hash)` against a NULL column → **401 "current password is incorrect" to everybody, forever**, so no address can ever be attached and recovery is unreachable end to end | a real `sign_in_with_password`, which is strictly stronger than a local hash compare |
+| `reset_password`'s session kill | called `delete_sessions_for_user`, deleted with the sessions table → `NameError` | `revoke_tokens_for_user` |
+
+This is §10.6's lesson for the third time, so it is worth stating as a rule rather than an
+anecdote: **after a cutover, grep for readers of the column you orphaned, not for the routes you
+edited.** The routes that break are the ones written by someone who never saw the cutover.
+
+**11.3 · bcrypt comes back, for one job that is not a credential.** U4 hashes its six-digit code at
+rest, which is a real requirement — a `password_resets` table read out of a backup must not hand
+over live codes. So `bcrypt` returns to `requirements.txt` and the claim "no bcrypt call left
+anywhere in this application" narrows to **no bcrypt password path**, which is the property AUTH8
+actually wanted. The helpers are named `hash_reset_code` / `verify_reset_code` rather than
+`hash_password` / `verify_password` precisely so the next person cannot reach for them as a password
+check — the seed-of-a-second-credential-path hazard `auth.py`'s docstring describes is avoided by
+the naming, not by the absence.
+
+**11.4 · Unresolved, and deliberately not decided here: U4's flow contradicts AUTH4 in writing.**
+A reset by emailed code means the browser never holds the old password, so `rewrapPickleKey` cannot
+run and the account's entire Olm message history becomes permanently undecryptable. AUTH4 decided
+reset must be app-owned for exactly this reason, and `supabase_client.admin_set_password`'s
+docstring already spells out the same consequence for the operator path. U4 shipped the emailed
+flow anyway.
+
+The merge makes the consequence **visible** rather than resolving it: `reset_password` returns
+`encryptedMessagesLost: true`, the repository method documents it, and the route's docstring says
+what AUTH4 says. That is the most a merge should do. Whoever owns AUTH4 has three real options —
+accept the loss and warn on the reset screen before the code is sent; gate emailed reset to
+accounts with no message history; or withdraw the emailed flow in favour of the app-owned one AUTH4
+specified — and picking one is a product decision, not a conflict resolution.
+
+---
+
+## 12. What a review of the built code found
 
 Four things, on a suite that was green. Two were confirmed by running them rather than by reading,
 which is the only reason they are here: each one is a case every existing test walked past.
 
-**11.1 · `logout-all` and `change_password` did not revoke, whenever the provider's `/logout`
+**12.1 · `logout-all` and `change_password` did not revoke, whenever the provider's `/logout`
 failed.** §5.6 reasoned that `tokens_valid_after` plus a global sign-out covered revocation, and it
 does — but only if both halves happen. `supabase_client.sign_out` was written never to raise
 (correct for `POST /api/auth/logout`, where the cookies are cleared either way), both routes
@@ -559,7 +610,7 @@ login, which would hand the chain back. `logout-all` answers 502 instead of 200 
 fails. **The lesson: a "never raises" helper is a decision about one caller, and it silently
 becomes a decision about every later one.**
 
-**11.2 · A suspended account put both sockets into a hot reconnect loop — the exact symptom §5.4
+**12.2 · A suspended account put both sockets into a hot reconnect loop — the exact symptom §5.4
 was written to end, reached from the other direction.** The handshake refuses with 4401;
 `actionForCloseCode` maps 4401 to `refresh`; the refresh *succeeds*, because it checked no local
 state; the reconnect is refused again. `refreshTokens()` clears its own single-flight in a
@@ -573,7 +624,7 @@ Fixed at both ends, deliberately: `RefreshGate` bounds it to one attempt per fai
 re-armed by a socket *opening* rather than by a refresh succeeding; and the refresh route now
 refuses a suspended account outright, so an old bundle cannot loop either.
 
-**11.3 · A missing `SUPABASE_ANON_KEY` presented as "invalid username or password", and locked
+**12.3 · A missing `SUPABASE_ANON_KEY` presented as "invalid username or password", and locked
 accounts out.** `_default_transport` guarded only `SUPABASE_URL` for emptiness and mapped only
 `>= 500` to `SupabaseUnavailable`. An empty `apikey` comes back 401 from the API gateway →
 `SupabaseAuthError` → `login`'s `_refusal()`, which is the indistinguishable 401 **plus an
@@ -584,7 +635,7 @@ The RUNBOOK checklist line ("nobody can log in without all three") was true and 
 this. Nothing caught it because `fake_gotrue` ignores the apikey header, which is a reasonable
 fake and an unreasonable amount of trust to place in a checklist.
 
-**11.4 · Migration 10's own comment described the cutoff as truncated DOWN**, i.e. as the
+**12.4 · Migration 10's own comment described the cutoff as truncated DOWN**, i.e. as the
 vulnerability rather than the design, while §10.1 above, `auth.revoke_tokens_for_user` and
 `ARCHITECTURE.md` §9 all correctly said *next* second. It was the sole outlier, and it is the
 artefact a reader hits while looking at the column itself — so the next person to "fix" the

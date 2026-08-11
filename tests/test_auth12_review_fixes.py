@@ -198,6 +198,44 @@ def test_an_ordinary_logout_all_still_returns_200_and_revokes(client, gotrue):
     assert gotrue.refresh_tokens == {}
 
 
+def test_an_emailed_password_reset_kills_the_provider_side_refresh_chain(app, gotrue, monkeypatch):
+    """U4's reset is the recovery path for a COMPROMISED account, so the thief's refresh token has
+    to die with it -- and the local cutoff cannot do that on its own, because a refresh mints a
+    token whose `iat` is newer than the cutoff.
+
+    Merged from main, `reset_password` revoked locally and stopped there. This pins the other half.
+    """
+    from server import mailer
+
+    box: list[tuple[str, str]] = []
+    monkeypatch.setattr(mailer, "send",
+                        lambda *, to, subject, text: box.append((to, text)) or True)
+    monkeypatch.setattr(mailer, "configured", lambda: True)
+
+    c = TestClient(app)
+    assert c.post("/api/auth/register", json=CREDS).status_code == 200
+    assert c.put("/api/auth/email", json={"email": "rev@example.com",
+                                          "currentPassword": CREDS["password"]}).status_code == 200
+    stolen = c.cookies.get(config.REFRESH_COOKIE)
+    assert stolen
+
+    assert c.post("/api/auth/forgot-password", json={"email": "rev@example.com"}).status_code == 200
+    code = next(w for w in box[-1][1].split() if w.isdigit())
+    r = c.post("/api/auth/reset-password", json={
+        "email": "rev@example.com", "code": code, "newPassword": "reset-password-9"})
+    assert r.status_code == 200, r.text
+    # AUTH4, surfaced rather than silently true.
+    assert r.json()["encryptedMessagesLost"] is True
+
+    # The chain is gone at the provider, not merely refused by us.
+    assert stolen not in gotrue.refresh_tokens
+
+    time.sleep(PAST_THE_CUTOFF_SEC)
+    thief = _replay(app, stolen)
+    assert thief.post("/api/auth/refresh").status_code == 401
+    assert thief.get("/api/auth/me").status_code == 401
+
+
 # --- 2. the refresh route consults the local projection ---------------------------------
 
 def test_a_suspended_account_cannot_refresh(client):
@@ -265,14 +303,18 @@ def test_a_missing_url_is_still_reported_first(monkeypatch):
 
 # --- 4. the migration says what the code does -------------------------------------------
 
-def test_migration_10_does_not_describe_the_cutoff_as_truncated_down(zlcg_db):
+def test_migration_11_does_not_describe_the_cutoff_as_truncated_down(zlcg_db):
     """A comment asserting the opposite of the code is what the next reviewer trusts instead of
     checking -- and here it would send them to 'fix' the `+ interval '1 second'` as an off-by-one,
     reopening the same-second window `wait_until` exists to close.
 
     Pinned as an assertion rather than a doc fix so it cannot silently drift back.
     """
-    migration = db.MIGRATIONS[9]
+    # Index 10, not 9: U4's `_ACCOUNT_EMAIL` reached main first and keeps index 9 (migration 10),
+    # so the token work is migration 11. Asserted by content rather than trusted by position --
+    # picking the wrong index is exactly how this test would start passing vacuously.
+    migration = db.MIGRATIONS[10]
+    assert "tokens_valid_after" in migration, "MIGRATIONS[10] is not the token-revocation migration"
     assert "TRUNCATED TO THE SECOND" not in migration
     assert "START OF THE NEXT SECOND" in migration
 
@@ -292,7 +334,7 @@ def test_migration_10_does_not_describe_the_cutoff_as_truncated_down(zlcg_db):
         assert "date_trunc('second', now()) + interval '1 second'" in " ".join(src.split())
 
 
-def test_migration_11_added_the_column_it_documents(zlcg_db):
+def test_migration_12_added_the_column_it_documents(zlcg_db):
     db.init_db()
     with get_db() as conn:
         row = conn.execute(

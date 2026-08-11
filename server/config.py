@@ -1739,7 +1739,14 @@ SEC_ENABLED = _env_bool("ZLCG_SEC_ENABLED", True)
 # SEC mandates a real, monitored contact in this header and 403s a request without one
 # (sec_client.py) -- env-driven (O4/B1) so a fork or a different deployment can point 403s
 # at whoever actually operates it, rather than editing source to change a contact address.
-SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "ZLCG Terminal zlinecapital@gmail.com")
+#
+# Default is empty, not a shipped address. This module's own default used to be the maintainer's
+# personal email, which every deployment that set nothing then sent to SEC on every request --
+# a personal-data leak by omission rather than by anyone choosing it. sec_client.available()
+# requires this the same way ferc_client/eia_client require their keys, so an unset value
+# disables the SEC overlay loudly (see main.py's startup log) instead of shipping a default
+# nobody chose. See docs/plans/SECRETS-REMEDIATION-PLAN.md.
+SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "")
 SEC_REFRESH_SEC = 24 * 60 * 60
 SEC_INSIDER_MAX = 15
 
@@ -1999,6 +2006,12 @@ RL_LOGIN_LOCKOUT_SEC = _env_int("ZLCG_RL_LOGIN_LOCKOUT_SEC", 15 * 60)
 RL_REGISTER_PER_IP = (_env_int("ZLCG_RL_REGISTER_PER_IP", 5), 60 * 60)
 RL_KEYS_PUBLISH_PER_USER = (12, 60 * 60)
 RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
+# U4. Two dimensions because they stop different things. Per-IP stops one host mining the
+# endpoint for which addresses have accounts (the response is identical either way, but
+# volume is still worth bounding). Per-EMAIL stops mailbox-bombing one victim, which an
+# IP limit alone does not -- a botnet has as many addresses as it wants.
+RL_PASSWORD_RESET_PER_IP = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_IP", 10), 60 * 60)
+RL_PASSWORD_RESET_PER_EMAIL = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_EMAIL", 4), 60 * 60)
 RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
 # D7 (2.8): ciphertext has no length bound today, so an authenticated account can fill the
 # disk arbitrarily cheaply. 64 KiB is generous for an Olm-encrypted chat message -- even a
@@ -2008,6 +2021,17 @@ MAX_MESSAGE_CIPHERTEXT_BYTES = 64 * 1024
 # Trusting X-Forwarded-For unconditionally makes every per-IP limit above bypassable with
 # one header. Off by default; turn it on only when a reverse proxy you control sets it.
 TRUST_PROXY_IP = _env_bool("ZLCG_TRUST_PROXY_IP", False)
+
+# --- Password reset (U4) --------------------------------------------------------------
+# Short on purpose. The code travels through email, which is not a confidential channel and
+# leaves copies in places nobody controls; a long window is a long time for one of those
+# copies to be useful.
+PASSWORD_RESET_TTL_SEC = _env_int("ZLCG_PASSWORD_RESET_TTL_SEC", 15 * 60)
+# What actually makes six digits safe. A million-guess search is trivial; six tries is not.
+# The cap is per ISSUED CODE, so burning it costs an attacker a fresh email each time -- which
+# is what RL_PASSWORD_RESET_PER_EMAIL above then bounds.
+PASSWORD_RESET_MAX_ATTEMPTS = _env_int("ZLCG_PASSWORD_RESET_MAX_ATTEMPTS", 6)
+PASSWORD_RESET_CODE_DIGITS = 6
 
 # --- WebSocket inbound frame cap (RL8). The real bound is uvicorn's --ws-max-size; this is
 # defense in depth only, in case a future ASGI server ever ignores that flag.
@@ -2037,7 +2061,12 @@ WS_ALLOWED_ORIGINS = _env_str("ZLCG_WS_ALLOWED_ORIGINS", "")
 # the same vocabulary. Deliberately NOT every env var this app reads -- only actual bearer
 # credentials. SEC_USER_AGENT is a public descriptive string, not a secret, and doesn't belong
 # here.
-TRACKED_SECRETS = ("OPENROUTER_API_KEY", "FERC_API_KEY", "EIA_API_KEY", "DATABASE_URL")
+#
+# EMBEDDINGS_API_KEY is tracked, OPENAI_API_KEY (its documented fallback NAME for the same
+# credential, server/embeddings.py) deliberately is not: tracking both would double-count one
+# secret and report whichever name is unused as perpetually stale.
+TRACKED_SECRETS = ("OPENROUTER_API_KEY", "FERC_API_KEY", "EIA_API_KEY", "EMBEDDINGS_API_KEY",
+                   "DATABASE_URL", "RESEND_API_KEY")
 SECRET_ROTATION_MAX_AGE_DAYS = 90
 
 # --- Housekeeping ----------------------------------------------------------------------

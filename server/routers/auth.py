@@ -25,10 +25,35 @@ credential, so:
 audit records, the invite gate and the virgin-database admin rule (AC5), and the
 indistinguishable-401 property that keeps login from being a username oracle. Those are local
 behaviours GoTrue does not substitute for.
+
+**U4's emailed recovery, and what the cutover did to it.** `forgot-password`, `reset-password`
+and `PUT /api/auth/email` landed on `main` while this branch was open, and every one of them wrote
+or read `users.password_hash` -- a column nothing consults after the cutover. Merged naively they
+would each have become a **silent no-op**: the user receives a code, sets a new password, is told
+it worked, and their password is unchanged. That is exactly the `admin_cli reset-password` failure
+recorded in section 10.6 of the AUTH12 plan, recurring for routes written after the plan was. Both
+now go to the provider (`supabase_client.admin_set_password`, and a real sign-in to verify a
+current password), and both revoke afterwards. The rule section 10.6 states is worth repeating
+because it caught the same class of bug twice: *"which code paths read this column?" is a better
+cutover checklist than "which routes did I change?"*
+
+Bcrypt survives here for **one** job and it is not a credential: hashing U4's six-digit reset code
+at rest (`auth.hash_reset_code`). The AUTH12 claim that no bcrypt call is left anywhere is
+therefore narrowed rather than abandoned -- there is no bcrypt *password* path, which is the
+property AUTH8 actually wanted, and the helpers are named for the one thing they now do so nobody
+reaches for them as a password check.
+
+**Unresolved, and deliberately left for the owner rather than decided here (AUTH4):** an emailed
+reset means the user never holds their old password in the browser, so `rewrapPickleKey` cannot
+run and the account's entire Olm message history becomes permanently undecryptable. AUTH4 decided
+in writing that reset must be app-owned for exactly this reason; U4 shipped the emailed flow
+anyway. `reset_password` now says so in its own docstring and in its response, but saying so is not
+the same as resolving it.
 """
 
 import logging
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -40,13 +65,15 @@ from pydantic import BaseModel
 from server.auth import (
     clear_signout_pending,
     get_current_user,
+    hash_reset_code,
     mark_signout_pending,
     revoke_tokens_for_user,
     user_for_access_token,
     valid_username,
+    verify_reset_code,
     wait_until,
 )
-from server import audit, config, ratelimit, supabase_client
+from server import audit, config, mailer, ratelimit, supabase_client
 from server.db import get_db
 
 log = logging.getLogger("zlcg.auth")
@@ -504,6 +531,286 @@ def change_password(body: PasswordChange, response: Response,
     # Additive field. A caller that ignores it is no worse off than before; one that reads it can
     # tell the user their other sessions are not confirmed gone yet.
     return {"ok": True, "otherSessionsRevoked": other_sessions_revoked}
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str
+    newPassword: str
+
+
+# Returned by forgot-password whatever happened. A caller cannot tell an unknown address from
+# a known one, a mail failure from a mail success, or a rate-limited retry from a fresh send.
+_RESET_SENT = {"ok": True,
+               "detail": "if that address has an account, a reset code is on its way"}
+
+
+@router.post("/api/auth/forgot-password")
+def forgot_password(body: ForgotPasswordRequest, request: Request):
+    """Issue a one-time code. ALWAYS answers 200 with the same body.
+
+    Anti-enumeration, the same property login states at its own 401: this endpoint is
+    unauthenticated and public, so any difference between "no such address" and "code sent"
+    is a free membership oracle for whoever wants to know who banks here.
+
+    That is also why a rate-limited caller gets the same 200 rather than a 429. The 429 login
+    returns is fine there -- it leaks nothing, since it fires on an address-independent IP
+    counter. Here the per-EMAIL counter is the one that matters, and a 429 from it would say
+    "this address exists and someone has been asking about it".
+    """
+    ip = ratelimit.client_ip(request)
+    email = _normalise_email(body.email)
+
+    ip_limit, ip_window = config.RL_PASSWORD_RESET_PER_IP
+    email_limit, email_window = config.RL_PASSWORD_RESET_PER_EMAIL
+    if not ratelimit.take(f"reset:ip:{ip}", limit=ip_limit, window_sec=ip_window).allowed:
+        audit.record("rate_limited", ip=ip, detail="forgot_password")
+        return _RESET_SENT
+    if not ratelimit.take(f"reset:email:{email}",
+                          limit=email_limit, window_sec=email_window).allowed:
+        audit.record("rate_limited", ip=ip, detail="forgot_password")
+        return _RESET_SENT
+
+    with get_db() as db:
+        row = db.execute(
+            "SELECT id, username FROM users WHERE LOWER(email) = %s AND is_active = 1",
+            (email,),
+        ).fetchone()
+
+        # Recorded even when nothing matched: an operator reading the audit trail during an
+        # attack needs the misses, and they are invisible anywhere else. No address in
+        # `detail` -- `audit.record` truncates and stores it, and an address is user data.
+        if row is None:
+            audit.record("password_reset_requested", ip=ip)
+            return _RESET_SENT
+
+        code = "".join(secrets.choice("0123456789")
+                       for _ in range(config.PASSWORD_RESET_CODE_DIGITS))
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=config.PASSWORD_RESET_TTL_SEC)
+
+        # Any code still outstanding for this account is retired first. Without this, asking
+        # twice leaves two live codes and doubles the guessing surface for the same attempt
+        # budget -- and the user is only ever looking at the newest mail anyway.
+        db.execute(
+            "UPDATE password_resets SET consumed_at = %s "
+            "WHERE user_id = %s AND consumed_at IS NULL",
+            (now.isoformat(), row["id"]),
+        )
+        db.execute(
+            "INSERT INTO password_resets (user_id, code_hash, created_at, expires_at) "
+            "VALUES (%s, %s, %s, %s)",
+            (row["id"], hash_reset_code(code), now.isoformat(), expires.isoformat()),
+        )
+
+    audit.record("password_reset_requested", user_id=row["id"], username=row["username"], ip=ip)
+
+    minutes = config.PASSWORD_RESET_TTL_SEC // 60
+    sent = mailer.send(
+        to=email,
+        subject="Your Z-Line Terminal reset code",
+        text=(f"Your password reset code is {code}\n\n"
+              f"It expires in {minutes} minutes and can be used once.\n\n"
+              f"Resetting your password makes any encrypted messages already on your devices "
+              f"unreadable, and your contacts will see a key-change warning. If you did not "
+              f"ask for this, ignore this email -- your password has not changed."),
+    )
+    if not sent and not mailer.configured():
+        # Development escape hatch, and narrow on purpose: only when no API key is set at
+        # all, never when a configured provider merely failed. Without this there is no way
+        # to exercise the flow locally, and with it any wider there would be a way to print
+        # live codes on a real deployment.
+        log.warning("no mail transport configured -- reset code for this request is %s", code)
+
+    return _RESET_SENT
+
+
+@router.post("/api/auth/reset-password")
+def reset_password(body: ResetPasswordRequest, request: Request):
+    """Consume a code and rewrite the password."""
+    if len(body.newPassword) < 8:
+        raise HTTPException(400, "password must be at least 8 characters")
+    if len(body.newPassword.encode("utf-8")) > 72:
+        raise HTTPException(400, "password must be at most 72 bytes")
+
+    ip = ratelimit.client_ip(request)
+    email = _normalise_email(body.email)
+    now = datetime.now(timezone.utc)
+
+    # One message for every failure below -- wrong code, expired, already used, no such
+    # address, attempts exhausted. Distinguishing them tells an attacker which half of the
+    # pair they got right, and tells a prober that an address exists.
+    invalid = HTTPException(400, "that code is not valid -- request a new one")
+
+    # Deliberately three phases rather than one transaction, because `get_db()` ROLLS BACK on
+    # exception (db.py's own contextmanager). An attempt counted in the same block as the
+    # `raise` for a wrong code would be undone by that rollback, and the cap would silently
+    # never bind -- caught by test_a_wrong_code_is_refused_and_burns_an_attempt, which failed
+    # exactly this way before the split.
+    #
+    # Phase 1: read and charge the attempt, then leave the block so it COMMITS.
+    with get_db() as db:
+        user = db.execute(
+            "SELECT id, username FROM users WHERE LOWER(email) = %s AND is_active = 1",
+            (email,),
+        ).fetchone()
+        pending = None
+        if user is not None:
+            pending = db.execute(
+                "SELECT id, code_hash, expires_at, attempts FROM password_resets "
+                "WHERE user_id = %s AND consumed_at IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+        usable = (
+            pending is not None
+            and pending["expires_at"] > now.isoformat()
+            and pending["attempts"] < config.PASSWORD_RESET_MAX_ATTEMPTS
+        )
+        if usable:
+            db.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = %s",
+                       (pending["id"],))
+
+    if not usable:
+        raise invalid
+
+    # Phase 2: the comparison, outside any transaction. bcrypt is 100-300ms of CPU and there
+    # is no reason to hold a connection open across it.
+    if not verify_reset_code(body.code.strip(), pending["code_hash"]):
+        raise invalid
+
+    # Phase 3: consume and rewrite. Single-use is decided by the database, not by phase 1's
+    # read: two requests arriving together both see `consumed_at IS NULL`, and only one can
+    # win this conditional write. Same atomic-consume shape register() uses for invite codes.
+    with get_db() as db:
+        consumed = db.execute(
+            "UPDATE password_resets SET consumed_at = %s "
+            "WHERE id = %s AND consumed_at IS NULL",
+            (now.isoformat(), pending["id"]),
+        )
+        if consumed.rowcount == 0:
+            raise invalid
+
+    # AUTH12: the password lives at the provider now. This used to be
+    # `UPDATE users SET password_hash = ...`, which after the cutover writes a column no code path
+    # reads -- so this route would have answered `{"ok": true}` and changed nothing at all. Same
+    # failure as `admin_cli reset-password` (plan section 10.6), same fix.
+    #
+    # Ordered after the atomic consume on purpose, and the trade is stated rather than hidden: a
+    # provider failure here leaves the code spent and the password unchanged, so the user has to
+    # request another one. The alternative -- set the password first, consume second -- risks a
+    # live code sitting next to an already-changed password, which is strictly worse.
+    try:
+        supabase_client.admin_set_password(str(user["id"]), body.newPassword)
+    except supabase_client.SupabaseUnavailable:
+        log.error("password reset for %r: code consumed, provider unreachable", user["username"])
+        raise HTTPException(503, "that code was accepted, but the identity provider could not be "
+                                 "reached to set your new password -- request a new code shortly")
+    except supabase_client.SupabaseAuthError as exc:
+        # The provider's own password policy lives here. Pass its reason through: the user has to
+        # know what to type instead, and the code is already spent either way.
+        log.warning("password reset for %r refused by the provider", user["username"])
+        raise HTTPException(400, str(exc))
+
+    # Every session, with no exception token: unlike change_password there is no caller here
+    # who has proved they hold the old password, and the likeliest reason someone is on this
+    # path at all is that the account was compromised. `delete_sessions_for_user` is gone with
+    # the sessions table (AUTH12); this is the replacement, and it is immediate.
+    revoke_tokens_for_user(user["id"])
+
+    # ...and the provider-side half, which the local cutoff cannot do. Without this the thief's
+    # REFRESH token survives the reset: `POST /api/auth/refresh` mints a token whose `iat` is newer
+    # than the cutoff, so `tokens_valid_after` cannot refuse it by construction. On a route whose
+    # whole purpose is recovering a compromised account that is the difference between evicting the
+    # attacker and only appearing to.
+    #
+    # A global sign-out needs a user access token and nobody is signed in here, so one is obtained
+    # with the password that was just set and then immediately spent revoking every chain including
+    # its own. If the provider cannot be reached the intent is recorded instead (migration 12) and
+    # the next refresh attempt both retries it and is refused.
+    try:
+        fresh = supabase_client.sign_in_with_password(
+            supabase_client.email_for_username(user["username"]), body.newPassword)
+        supabase_client.sign_out(fresh.access_token, scope="global", strict=True)
+    except (supabase_client.SupabaseAuthError, supabase_client.SupabaseUnavailable):
+        mark_signout_pending(user["id"])
+        log.error("password reset for %r: provider-side revocation failed, deferred",
+                  user["username"])
+    audit.record("password_reset_completed", user_id=user["id"], username=user["username"],
+                 ip=ip)
+    # AUTH4, surfaced rather than silently true. A reset by emailed code means the browser never
+    # held the old password, so `rewrapPickleKey` cannot run and this account's encrypted message
+    # history is now unreadable on every device. Whether this flow should exist in that form at all
+    # is AUTH4's open question; what is not acceptable is not saying so.
+    return {"ok": True, "encryptedMessagesLost": True}
+
+
+class EmailUpdate(BaseModel):
+    email: str
+    currentPassword: str
+
+
+def _normalise_email(raw: str) -> str:
+    """Lowercased and trimmed. Matches the LOWER(email) unique index migration 10 creates."""
+    return raw.strip().lower()
+
+
+def _plausible_email(value: str) -> bool:
+    """Deliberately not a validating regex.
+
+    RFC 5322 is not something to reimplement here, and a strict pattern rejects real
+    addresses. The only thing worth refusing is input that cannot be an address at all --
+    anything past that is settled by whether the code actually arrives.
+    """
+    if len(value) > 254 or value.count("@") != 1:
+        return False
+    local, _, domain = value.partition("@")
+    return bool(local) and "." in domain and not domain.startswith(".") \
+        and not domain.endswith(".") and " " not in value
+
+
+@router.put("/api/auth/email")
+def set_email(body: EmailUpdate, user=Depends(get_current_user)):
+    """Attach or change the address password recovery will use.
+
+    The current password is required, and that is the whole point of this endpoint rather
+    than folding the field into the profile form: an attacker holding a stolen session could
+    otherwise point recovery at their own mailbox and take the account permanently. Proving
+    knowledge of the password is what stops a session-theft becoming an account-theft.
+
+    **AUTH12: that proof is now a real sign-in, not a hash read.** This checked
+    `verify_password(..., users.password_hash)`, and after the cutover that column is NULL for every
+    account created since -- so the route would have answered 401 "current password is incorrect"
+    to everybody, forever, making U4's recovery unreachable end to end (you cannot attach an
+    address, so you can never receive a code). Verifying at the provider keeps the property the
+    paragraph above describes and is strictly stronger than comparing against a local hash.
+    """
+    email = _normalise_email(body.email)
+    if not _plausible_email(email):
+        raise HTTPException(400, "that does not look like an email address")
+
+    # Before the transaction: this is a network call, and holding a connection across it is the
+    # same mistake U4's own reset flow avoided by hashing outside the transaction.
+    try:
+        supabase_client.sign_in_with_password(
+            supabase_client.email_for_username(user["username"]), body.currentPassword)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError:
+        raise HTTPException(401, "current password is incorrect")
+
+    with get_db() as db:
+        try:
+            db.execute("UPDATE users SET email = %s WHERE id = %s", (email, user["id"]))
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(409, "that email is already on another account")
+
+    audit.record("email_set", user_id=user["id"], username=user["username"])
+    return {"ok": True}
 
 
 @router.post("/api/auth/logout-all")

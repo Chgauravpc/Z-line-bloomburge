@@ -277,6 +277,17 @@ jobs:
   # output, not something to discover incidentally in a retained CI log on every PR. The history
   # sweep is a one-off someone should run and act on, not a per-PR gate; this job guards the
   # thing a PR can actually introduce, which is a secret in the tree it is adding.
+  #
+  # That one-off HAS been run, so this is no longer an open deferral: at main@6e782c5
+  # (2026-08-09), all 400 commits on all refs in this clone were swept for a tracked-then-
+  # rotated key -- every OPENROUTER_API_KEY=/FERC_API_KEY=/EIA_API_KEY=/EMBEDDINGS_API_KEY=
+  # shaped value in any added line, a pickaxe on provider prefixes (sk-or-v1-, sk_live,
+  # service_role, ...), and whether .env was ever tracked. Result: no live credential has ever
+  # been committed; every `sk-or-v1-` hit in history is the literal placeholder in a template or
+  # a doc example. Commands and the two stated limits (refs reachable from this clone only;
+  # pattern-based, not entropy-based) are in
+  # docs/plans/SECRETS-REMEDIATION-PLAN.md §3. `--no-git` stays -- the reasoning above was
+  # right -- and this comment is the record the original deferral had none of.
   secret-scan:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

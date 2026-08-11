@@ -28,11 +28,26 @@ services:
     environment:
       ZLCG_ENV: production
       ZLCG_DATA_DIR: /data
+      # Everything else (DATABASE_URL, OPENROUTER_API_KEY, FERC_API_KEY, EIA_API_KEY,
+      # EMBEDDINGS_API_KEY, ZLCG_SEC_USER_AGENT, ...) comes from the shell's own environment /
+      # a real .env this file does not commit -- nothing loads .env for you (server/config.py's
+      # own module docstring), so an operator sources it before `docker compose up`, same as the
+      # bare-uvicorn recipe in RUNBOOK.md §9. All six forwarded explicitly below: a variable
+      # left off this list is silently unset in the container even when it's set in the shell,
+      # which is exactly how a compose deploy used to lose semantic search AND ship an empty
+      # SEC contact -- both looking like a healthy deployment.
       DATABASE_URL: ${DATABASE_URL:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       FERC_API_KEY: ${FERC_API_KEY:-}
       EIA_API_KEY: ${EIA_API_KEY:-}
+      EMBEDDINGS_API_KEY: ${EMBEDDINGS_API_KEY:-}
       ZLCG_SEC_USER_AGENT: ${ZLCG_SEC_USER_AGENT:-}
+      # U4 password recovery, and the same trap the comment above describes: without
+      # RESEND_API_KEY the reset endpoint still answers 200 (it must, or it becomes a
+      # membership oracle) and simply mails nothing, so the omission looks like a working
+      # deployment from the outside. See docs/RUNBOOK.md.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      ZLCG_MAIL_FROM: ${ZLCG_MAIL_FROM:-}
     volumes:
       - zlcg-data:/data
     healthcheck:

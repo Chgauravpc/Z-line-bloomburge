@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { KeyRound, Lock } from "lucide-react";
 import type { Credentials } from "@/lib/repositories/auth-repository";
 
 export function MessagingAuthForm({
@@ -7,11 +7,16 @@ export function MessagingAuthForm({
   register,
   busy,
   error,
+  staleIdentity,
+  startNewIdentity,
 }: {
   login: (creds: Credentials) => void;
   register: (creds: Credentials) => void;
   busy: boolean;
   error: string | null;
+  /** The sign-in worked but this device's encrypted store will not open -- see below. */
+  staleIdentity?: boolean;
+  startNewIdentity?: () => void;
 }) {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
@@ -59,7 +64,35 @@ export function MessagingAuthForm({
           className="w-full rounded-md border border-hairline bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
         />
 
-        {error && <p className="text-[11.5px] text-destructive">{error}</p>}
+        {error && !staleIdentity && <p className="text-[11.5px] text-destructive">{error}</p>}
+
+        {/* U4. Reached after a password reset: the account is fine and the session was
+            established, but the Olm pickle on THIS device was wrapped with a key derived from
+            the old password and can no longer be opened -- by anyone, including us. Showing
+            the raw "wrong password" here would be misleading (the password was right) and a
+            dead end (retyping it can never work). The way out is a new identity, which is
+            destructive, so it says exactly what it discards before the button. */}
+        {staleIdentity && (
+          <div className="space-y-2 rounded-md border border-down/40 bg-down/5 p-2.5">
+            <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-foreground">
+              <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-down" />
+              Your password is correct, but the encryption keys stored in this browser were locked
+              with your previous one and cannot be opened.
+            </p>
+            <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+              Starting a new identity discards the messages held on this device and shows your
+              contacts a key-change warning. New conversations work normally afterwards.
+            </p>
+            <button
+              type="button"
+              onClick={() => startNewIdentity?.()}
+              disabled={busy}
+              className="w-full rounded-md border border-down/50 py-1.5 text-[11.5px] font-medium text-down transition hover:bg-down/10 disabled:opacity-50"
+            >
+              {busy ? "Setting up…" : "Start a new encryption identity"}
+            </button>
+          </div>
+        )}
 
         <button
           type="submit"
