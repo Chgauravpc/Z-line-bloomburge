@@ -7,7 +7,7 @@ company_tickers.json CIK is an alias entity that owns no /Archives folder.
 
 import pytest
 
-from server import sec_client
+from server import config, sec_client
 
 
 @pytest.fixture(autouse=True)
@@ -15,6 +15,31 @@ def _clear_archive_cache():
     sec_client._ARCHIVE_CIK.clear()
     yield
     sec_client._ARCHIVE_CIK.clear()
+
+
+# --- available(): the credential gate docs/plans/SECRETS-REMEDIATION-PLAN.md's T2 added ------
+#
+# Pinned on the LOGIC via monkeypatch rather than on the ambient environment: a version of this
+# that asserted `config.SEC_USER_AGENT == ""` broke for anyone who actually exported
+# ZLCG_SEC_USER_AGENT, which is exactly what .env.example and RUNBOOK.md now tell people to do.
+
+def test_available_requires_a_contact(monkeypatch):
+    monkeypatch.setattr(config, "SEC_USER_AGENT", "")
+    assert sec_client.available() is False
+    monkeypatch.setattr(config, "SEC_USER_AGENT", "Sample Co admin@sample.com")
+    assert sec_client.available() is True
+
+
+def test_get_makes_no_request_without_a_contact(monkeypatch):
+    """The central fix: every one of _get's 14 callers is covered by this one guard rather than
+    each fetcher remembering to check first. A future refactor that drops this line would not be
+    caught by any other test here -- they all monkeypatch _edgar_cik_by_ticker or test pure
+    parsers, never _get itself."""
+    monkeypatch.setattr(config, "SEC_USER_AGENT", "")
+    called = []
+    monkeypatch.setattr(sec_client._session, "get", lambda *a, **k: called.append(1))
+    assert sec_client._get("https://data.sec.gov/x") is None
+    assert not called
 
 
 def test_archive_cik_unchanged_when_entity_self_files(monkeypatch):
