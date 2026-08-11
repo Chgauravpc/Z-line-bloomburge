@@ -182,6 +182,10 @@ _USER_FK_COLUMNS = [
     ("watchlist_items", "user_id"),
     ("positions", "user_id"),
     ("demo_orders", "user_id"),
+    # U4, migration 10. Added after the AUTH5 re-key, so it is UUID-keyed from birth rather
+    # than converted -- but it belongs in this list all the same: the point of the list is
+    # that EVERY table referencing users is accounted for, not just the ones 9 touched.
+    ("password_resets", "user_id"),
 ]
 
 
@@ -294,3 +298,53 @@ def test_registration_still_works_without_supplying_an_id(zlcg_db):
             "INSERT INTO users (username, password_hash, created_at) VALUES "
             "('ada', %s, 't') RETURNING id", (b"h",)).fetchone()[0]
     assert isinstance(new_id, UUID)
+
+
+def test_a_version_nine_database_adopts_migration_ten_without_losing_accounts(zlcg_db):
+    """U4, migration 10. Adds a nullable column to the one table that must never lose a row.
+
+    The account is created BEFORE the migration and must come out the other side with its
+    username, hash and role intact and `email` NULL -- an existing user is someone who never
+    supplied an address, and the reset flow has to treat that as "no self-service recovery",
+    not as an empty string that could later collide on the unique index.
+    """
+    with psycopg.connect(zlcg_db, autocommit=True) as conn:
+        for ddl in db.MIGRATIONS[:9]:
+            conn.execute(ddl)
+        conn.execute(
+            "CREATE TABLE schema_migrations "
+            "(version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (9)")
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at, app_role) VALUES "
+            "('ada', %s, 't', 'admin')", (b"hash-ada",))
+    assert _version(zlcg_db) == 9
+
+    assert db.init_db(zlcg_db) == len(db.MIGRATIONS)
+
+    with psycopg.connect(zlcg_db) as conn:
+        row = conn.execute(
+            "SELECT username, password_hash, app_role, email FROM users").fetchone()
+        assert row == ("ada", b"hash-ada", "admin", None)
+
+
+def test_two_accounts_may_both_have_no_email_but_not_the_same_one(zlcg_db):
+    """The unique index is partial and case-folded, and both halves are load-bearing.
+
+    Partial: every pre-existing account has NULL, so a plain UNIQUE that treated NULLs as
+    equal would make the migration unappliable. Case-folded: `A@b.com` and `a@b.com` are one
+    mailbox, so allowing both would let two accounts recover each other.
+    """
+    db.init_db(zlcg_db)
+    with psycopg.connect(zlcg_db, autocommit=True) as conn:
+        conn.execute("INSERT INTO users (username, password_hash, created_at) "
+                     "VALUES ('nobody1', %s, 't')", (b"h",))
+        conn.execute("INSERT INTO users (username, password_hash, created_at) "
+                     "VALUES ('nobody2', %s, 't')", (b"h",))
+        assert conn.execute("SELECT count(*) FROM users WHERE email IS NULL").fetchone()[0] == 2
+
+        conn.execute("INSERT INTO users (username, password_hash, created_at, email) "
+                     "VALUES ('ada', %s, 't', 'ada@example.com')", (b"h",))
+        with pytest.raises(psycopg.errors.UniqueViolation):
+            conn.execute("INSERT INTO users (username, password_hash, created_at, email) "
+                         "VALUES ('mallory', %s, 't', 'ADA@Example.COM')", (b"h",))

@@ -31,10 +31,17 @@ export const CAP_BANDS: Record<CapBandKey, (mc: number | null) => boolean> = {
   "Small · <$2B": (mc) => mc != null && mc < 2,
 };
 
-/** What to call the page when this band is the active filter. Keeps the title honest --
- * see the module docstring. */
-export const CAP_BAND_TITLES: Record<CapBandKey, string> = {
-  All: "All Companies",
+/**
+ * What to call the table when this band is the active filter. Keeps the title honest -- see the
+ * module docstring for the bug that makes this table exist.
+ *
+ * `"All"` is deliberately absent, and the type says so rather than leaving an entry nothing uses.
+ * A heading reading "All Companies" while a sector or P/E filter is narrowing the rows would be
+ * the same stale-label failure in a new costume, so the unfiltered case shows the tab's own name
+ * instead (`universe-table.tsx`). Every remaining entry states something true of every row on
+ * screen, even when another filter is also active.
+ */
+export const CAP_BAND_TITLES: Record<Exclude<CapBandKey, "All">, string> = {
   "Mega · >$200B": "Mega Cap Companies",
   "Large · $10–200B": "Large Cap Companies",
   "Small & Mid · <$10B": "Small & Mid Cap Companies",

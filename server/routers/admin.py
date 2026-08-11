@@ -252,7 +252,7 @@ def set_active(username: str, body: ActiveBody, user=Depends(require_admin)):
             #
             # AUTH12 changed the mechanism, not the intent. It used to be
             # `DELETE FROM sessions`; a verified JWT has no row to delete, so revocation is now
-            # `tokens_valid_after` (see auth.revoke_tokens_for_user and migration 10). The
+            # `tokens_valid_after` (see auth.revoke_tokens_for_user and migration 11). The
             # provider's refresh tokens are NOT revoked from here on purpose: that call needs
             # the target's own access token, which an admin does not have, and it would only
             # stop new tokens being minted -- which `is_active` already refuses at login.

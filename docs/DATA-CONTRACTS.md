@@ -413,8 +413,10 @@ identical between sweeps — the cache timestamp advances while values do not.
 
 ## 6. SEC EDGAR
 
-**Auth:** none, but a descriptive `User-Agent` is **mandatory** — `SEC_USER_AGENT`, set to
-`zlinecapital@gmail.com`. Requests without it are blocked.
+**Auth:** none, but a descriptive `User-Agent` is **mandatory**, set via `ZLCG_SEC_USER_AGENT`
+(`config.SEC_USER_AGENT`). Requests without it are blocked (403). The default is empty, not a
+shipped address — `sec_client.available()` requires it, so an unset value disables the SEC
+overlay rather than sending a contact nobody chose.
 
 CIK map covered **524/524** of the original universe. The universe has since grown to
 1,513 tickers (S&P Composite 1500); the added mid- and small-caps are SEC filers and

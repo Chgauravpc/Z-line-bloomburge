@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLogin, useLogout, useMe, useRegister } from "@/hooks/use-auth";
 import { messagesRepository } from "@/lib/repositories/messages-repository";
@@ -6,6 +6,10 @@ import { olmMessenger } from "@/lib/olm/messenger";
 import { messagesStream } from "@/lib/olm/messages-stream";
 import type { MessageRow } from "@/lib/olm/idb";
 import type { Credentials } from "@/lib/repositories/auth-repository";
+
+// The exact string messenger.ensureAccount throws when the stored pickle will not open. Kept
+// here as a constant so the match is one place rather than a literal copied into a condition.
+const STALE_IDENTITY = "wrong password for this device's saved encryption keys";
 
 export function useMessagingAuth() {
   const { data: me } = useMe();
@@ -15,10 +19,17 @@ export function useMessagingAuth() {
   const [cryptoReady, setCryptoReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // U4. Set when the sign-in succeeded but the LOCAL key material could not be opened -- the
+  // signature of a password that was reset since this device last used it. Held in a ref, not
+  // state: it is the password, and it exists only long enough to re-key with, never rendered
+  // and never persisted.
+  const [staleIdentity, setStaleIdentity] = useState(false);
+  const pendingCreds = useRef<Credentials | null>(null);
 
   const submit = useCallback(
     async (mode: "login" | "register", creds: Credentials) => {
       setError(null);
+      setStaleIdentity(false);
       setBusy(true);
       try {
         if (mode === "login") await login.mutateAsync(creds);
@@ -27,8 +38,16 @@ export function useMessagingAuth() {
         setCryptoReady(true);
         messagesStream.connect();
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        setError(message);
         setCryptoReady(false);
+        // The account itself is fine here -- the session was established. Only this device's
+        // encrypted store is unreadable, which is recoverable, so offer that rather than
+        // leaving a dead end that reads like a wrong password.
+        if (message === STALE_IDENTITY) {
+          pendingCreds.current = creds;
+          setStaleIdentity(true);
+        }
       } finally {
         setBusy(false);
       }
@@ -36,9 +55,30 @@ export function useMessagingAuth() {
     [login, register],
   );
 
+  /** Destructive. Only call after the user has been told what it discards. */
+  const startNewIdentity = useCallback(async () => {
+    const creds = pendingCreds.current;
+    if (!creds || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await olmMessenger.startNewIdentity(creds.username, creds.password);
+      pendingCreds.current = null;
+      setStaleIdentity(false);
+      setCryptoReady(true);
+      messagesStream.connect();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [busy]);
+
   const doLogout = useCallback(async () => {
     messagesStream.disconnect();
     olmMessenger.reset();
+    pendingCreds.current = null;
+    setStaleIdentity(false);
     setCryptoReady(false);
     await logout.mutateAsync();
   }, [logout]);
@@ -49,6 +89,8 @@ export function useMessagingAuth() {
     isLoggedIn: Boolean(me?.username) && cryptoReady,
     busy,
     error,
+    staleIdentity,
+    startNewIdentity,
     login: (creds: Credentials) => submit("login", creds),
     register: (creds: Credentials) => submit("register", creds),
     logout: doLogout,
