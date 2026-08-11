@@ -8,6 +8,7 @@ import { useWatchlist } from "@/hooks/use-watchlist";
 import { apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
+import { authRepository } from "@/lib/repositories/auth-repository";
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -183,6 +184,10 @@ function ProfilePage() {
         </button>
       </Section>
 
+      <Section title="Account recovery">
+        <RecoveryEmail />
+      </Section>
+
       <Section title="Getting started">
         <p className="text-[11.5px] text-muted-foreground">
           The welcome panel on the Universe tab explains how the terminal is laid out. Bring it back
@@ -232,6 +237,86 @@ function Choices({
           {label}
         </button>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Where an account gains the address its password reset will use.
+ *
+ * The current password is required, and that requirement is the feature rather than friction:
+ * an attacker holding a stolen session could otherwise point recovery at their own mailbox and
+ * convert a borrowed session into a permanent takeover. The server enforces it too
+ * (`PUT /api/auth/email`) -- this field only makes the reason visible.
+ *
+ * There is deliberately no "your current address is ..." readout. `/api/auth/me` returns the
+ * username alone, and inventing a display from what was just typed would show a value that may
+ * not be what is stored.
+ */
+function RecoveryEmail() {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [state, setState] = useState<{ kind: "idle" | "ok" | "error"; message?: string }>({
+    kind: "idle",
+  });
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (!email.trim() || !password || busy) return;
+    setBusy(true);
+    setState({ kind: "idle" });
+    try {
+      await authRepository.setEmail({ email: email.trim(), currentPassword: password });
+      setPassword("");
+      setState({ kind: "ok", message: "Saved. Password resets will go to that address." });
+    } catch (err) {
+      setState({
+        kind: "error",
+        message: err instanceof Error ? err.message : "could not reach the terminal backend",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <p className="text-[11.5px] text-muted-foreground">
+        Without an address on file there is no self-service password reset — only an administrator
+        can help. Adding one is what makes the recovery flow work for you.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <input
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          type="email"
+          placeholder="you@example.com"
+          autoComplete="email"
+          aria-label="Recovery email address"
+          className="mono h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-[11.5px] outline-none focus:border-primary"
+        />
+        <input
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          type="password"
+          placeholder="current password"
+          autoComplete="current-password"
+          aria-label="Current password"
+          className="mono h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-[11.5px] outline-none focus:border-primary"
+        />
+        <button
+          onClick={submit}
+          disabled={busy || !email.trim() || !password}
+          className="h-8 shrink-0 rounded-md bg-primary px-3 text-[11.5px] text-primary-foreground disabled:opacity-50"
+        >
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+      {state.kind !== "idle" && (
+        <p role="status" className={`text-[11px] ${state.kind === "ok" ? "text-up" : "text-down"}`}>
+          {state.message}
+        </p>
+      )}
     </div>
   );
 }

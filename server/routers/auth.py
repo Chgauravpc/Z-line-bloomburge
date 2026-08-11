@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import psycopg
@@ -17,8 +19,10 @@ from server.auth import (
     valid_username,
     verify_password,
 )
-from server import audit, config, ratelimit
+from server import audit, config, mailer, ratelimit
 from server.db import get_db
+
+log = logging.getLogger("zlcg.auth")
 
 router = APIRouter()
 
@@ -234,6 +238,232 @@ def change_password(body: PasswordChange, zlcg_session: Optional[str] = Cookie(d
     # proved it holds the current password.
     delete_sessions_for_user(user["id"], except_token=zlcg_session)
     audit.record("password_change", user_id=user["id"], username=user["username"])
+    return {"ok": True}
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str
+    newPassword: str
+
+
+# Returned by forgot-password whatever happened. A caller cannot tell an unknown address from
+# a known one, a mail failure from a mail success, or a rate-limited retry from a fresh send.
+_RESET_SENT = {"ok": True,
+               "detail": "if that address has an account, a reset code is on its way"}
+
+
+@router.post("/api/auth/forgot-password")
+def forgot_password(body: ForgotPasswordRequest, request: Request):
+    """Issue a one-time code. ALWAYS answers 200 with the same body.
+
+    Anti-enumeration, the same property login states at its own 401: this endpoint is
+    unauthenticated and public, so any difference between "no such address" and "code sent"
+    is a free membership oracle for whoever wants to know who banks here.
+
+    That is also why a rate-limited caller gets the same 200 rather than a 429. The 429 login
+    returns is fine there -- it leaks nothing, since it fires on an address-independent IP
+    counter. Here the per-EMAIL counter is the one that matters, and a 429 from it would say
+    "this address exists and someone has been asking about it".
+    """
+    ip = ratelimit.client_ip(request)
+    email = _normalise_email(body.email)
+
+    ip_limit, ip_window = config.RL_PASSWORD_RESET_PER_IP
+    email_limit, email_window = config.RL_PASSWORD_RESET_PER_EMAIL
+    if not ratelimit.take(f"reset:ip:{ip}", limit=ip_limit, window_sec=ip_window).allowed:
+        audit.record("rate_limited", ip=ip, detail="forgot_password")
+        return _RESET_SENT
+    if not ratelimit.take(f"reset:email:{email}",
+                          limit=email_limit, window_sec=email_window).allowed:
+        audit.record("rate_limited", ip=ip, detail="forgot_password")
+        return _RESET_SENT
+
+    with get_db() as db:
+        row = db.execute(
+            "SELECT id, username FROM users WHERE LOWER(email) = %s AND is_active = 1",
+            (email,),
+        ).fetchone()
+
+        # Recorded even when nothing matched: an operator reading the audit trail during an
+        # attack needs the misses, and they are invisible anywhere else. No address in
+        # `detail` -- `audit.record` truncates and stores it, and an address is user data.
+        if row is None:
+            audit.record("password_reset_requested", ip=ip)
+            return _RESET_SENT
+
+        code = "".join(secrets.choice("0123456789")
+                       for _ in range(config.PASSWORD_RESET_CODE_DIGITS))
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=config.PASSWORD_RESET_TTL_SEC)
+
+        # Any code still outstanding for this account is retired first. Without this, asking
+        # twice leaves two live codes and doubles the guessing surface for the same attempt
+        # budget -- and the user is only ever looking at the newest mail anyway.
+        db.execute(
+            "UPDATE password_resets SET consumed_at = %s "
+            "WHERE user_id = %s AND consumed_at IS NULL",
+            (now.isoformat(), row["id"]),
+        )
+        db.execute(
+            "INSERT INTO password_resets (user_id, code_hash, created_at, expires_at) "
+            "VALUES (%s, %s, %s, %s)",
+            (row["id"], hash_password(code), now.isoformat(), expires.isoformat()),
+        )
+
+    audit.record("password_reset_requested", user_id=row["id"], username=row["username"], ip=ip)
+
+    minutes = config.PASSWORD_RESET_TTL_SEC // 60
+    sent = mailer.send(
+        to=email,
+        subject="Your Z-Line Terminal reset code",
+        text=(f"Your password reset code is {code}\n\n"
+              f"It expires in {minutes} minutes and can be used once.\n\n"
+              f"Resetting your password makes any encrypted messages already on your devices "
+              f"unreadable, and your contacts will see a key-change warning. If you did not "
+              f"ask for this, ignore this email -- your password has not changed."),
+    )
+    if not sent and not mailer.configured():
+        # Development escape hatch, and narrow on purpose: only when no API key is set at
+        # all, never when a configured provider merely failed. Without this there is no way
+        # to exercise the flow locally, and with it any wider there would be a way to print
+        # live codes on a real deployment.
+        log.warning("no mail transport configured -- reset code for this request is %s", code)
+
+    return _RESET_SENT
+
+
+@router.post("/api/auth/reset-password")
+def reset_password(body: ResetPasswordRequest, request: Request):
+    """Consume a code and rewrite the password."""
+    if len(body.newPassword) < 8:
+        raise HTTPException(400, "password must be at least 8 characters")
+    if len(body.newPassword.encode("utf-8")) > 72:
+        raise HTTPException(400, "password must be at most 72 bytes")
+
+    ip = ratelimit.client_ip(request)
+    email = _normalise_email(body.email)
+    now = datetime.now(timezone.utc)
+
+    # One message for every failure below -- wrong code, expired, already used, no such
+    # address, attempts exhausted. Distinguishing them tells an attacker which half of the
+    # pair they got right, and tells a prober that an address exists.
+    invalid = HTTPException(400, "that code is not valid -- request a new one")
+
+    # Deliberately three phases rather than one transaction, because `get_db()` ROLLS BACK on
+    # exception (db.py's own contextmanager). An attempt counted in the same block as the
+    # `raise` for a wrong code would be undone by that rollback, and the cap would silently
+    # never bind -- caught by test_a_wrong_code_is_refused_and_burns_an_attempt, which failed
+    # exactly this way before the split.
+    #
+    # Phase 1: read and charge the attempt, then leave the block so it COMMITS.
+    with get_db() as db:
+        user = db.execute(
+            "SELECT id, username FROM users WHERE LOWER(email) = %s AND is_active = 1",
+            (email,),
+        ).fetchone()
+        pending = None
+        if user is not None:
+            pending = db.execute(
+                "SELECT id, code_hash, expires_at, attempts FROM password_resets "
+                "WHERE user_id = %s AND consumed_at IS NULL "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user["id"],),
+            ).fetchone()
+        usable = (
+            pending is not None
+            and pending["expires_at"] > now.isoformat()
+            and pending["attempts"] < config.PASSWORD_RESET_MAX_ATTEMPTS
+        )
+        if usable:
+            db.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = %s",
+                       (pending["id"],))
+
+    if not usable:
+        raise invalid
+
+    # Phase 2: the comparison, outside any transaction. bcrypt is 100-300ms of CPU and there
+    # is no reason to hold a connection open across it.
+    if not verify_password(body.code.strip(), pending["code_hash"]):
+        raise invalid
+
+    # Phase 3: consume and rewrite. Single-use is decided by the database, not by phase 1's
+    # read: two requests arriving together both see `consumed_at IS NULL`, and only one can
+    # win this conditional write. Same atomic-consume shape register() uses for invite codes.
+    with get_db() as db:
+        consumed = db.execute(
+            "UPDATE password_resets SET consumed_at = %s "
+            "WHERE id = %s AND consumed_at IS NULL",
+            (now.isoformat(), pending["id"]),
+        )
+        if consumed.rowcount == 0:
+            raise invalid
+
+        db.execute("UPDATE users SET password_hash = %s WHERE id = %s",
+                   (hash_password(body.newPassword), user["id"]))
+
+    # Every session, with no exception token: unlike change_password there is no caller here
+    # who has proved they hold the old password, and the likeliest reason someone is on this
+    # path at all is that the account was compromised.
+    delete_sessions_for_user(user["id"])
+    audit.record("password_reset_completed", user_id=user["id"], username=user["username"],
+                 ip=ip)
+    return {"ok": True}
+
+
+class EmailUpdate(BaseModel):
+    email: str
+    currentPassword: str
+
+
+def _normalise_email(raw: str) -> str:
+    """Lowercased and trimmed. Matches the LOWER(email) unique index migration 10 creates."""
+    return raw.strip().lower()
+
+
+def _plausible_email(value: str) -> bool:
+    """Deliberately not a validating regex.
+
+    RFC 5322 is not something to reimplement here, and a strict pattern rejects real
+    addresses. The only thing worth refusing is input that cannot be an address at all --
+    anything past that is settled by whether the code actually arrives.
+    """
+    if len(value) > 254 or value.count("@") != 1:
+        return False
+    local, _, domain = value.partition("@")
+    return bool(local) and "." in domain and not domain.startswith(".") \
+        and not domain.endswith(".") and " " not in value
+
+
+@router.put("/api/auth/email")
+def set_email(body: EmailUpdate, user=Depends(get_current_user)):
+    """Attach or change the address password recovery will use.
+
+    The current password is required, and that is the whole point of this endpoint rather
+    than folding the field into the profile form: an attacker holding a stolen session could
+    otherwise point recovery at their own mailbox and take the account permanently. Proving
+    knowledge of the password is what stops a session-theft becoming an account-theft.
+    """
+    email = _normalise_email(body.email)
+    if not _plausible_email(email):
+        raise HTTPException(400, "that does not look like an email address")
+
+    with get_db() as db:
+        row = db.execute(
+            "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
+        ).fetchone()
+        if not verify_password(body.currentPassword, row["password_hash"]):
+            raise HTTPException(401, "current password is incorrect")
+        try:
+            db.execute("UPDATE users SET email = %s WHERE id = %s", (email, user["id"]))
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(409, "that email is already on another account")
+
+    audit.record("email_set", user_id=user["id"], username=user["username"])
     return {"ok": True}
 
 

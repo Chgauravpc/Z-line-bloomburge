@@ -3,32 +3,14 @@ import { Lock, Eye, EyeOff, AlertTriangle, Timer } from "lucide-react";
 import { ZLBrand } from "./brand";
 import { sessionAuth, useSession } from "@/lib/session-auth";
 import { ApiError } from "@/lib/repositories/api-client";
-
-const MIN_PASSWORD_CHARS = 8;
-const MAX_PASSWORD_BYTES = 72;
-
-function passwordBytes(pw: string): number {
-  return new TextEncoder().encode(pw).length;
-}
-
-/**
- * Advisory only, and labelled as such. The server's rules are exactly two -- at least 8
- * characters, at most 72 bytes (`server/routers/auth.py`) -- so those are reported as pass/fail
- * facts. Everything above the minimum is a suggestion, never a gate: a meter that refuses a
- * password the backend would accept is the interface asserting a rule that does not exist.
- */
-function strengthOf(pw: string): { score: 0 | 1 | 2 | 3; label: string; tone: string } {
-  if (pw.length < MIN_PASSWORD_CHARS) return { score: 0, label: "too short", tone: "bg-down" };
-  const variety =
-    Number(/[a-z]/.test(pw)) +
-    Number(/[A-Z]/.test(pw)) +
-    Number(/[0-9]/.test(pw)) +
-    Number(/[^A-Za-z0-9]/.test(pw));
-  if (pw.length >= 16 || (pw.length >= 12 && variety >= 3))
-    return { score: 3, label: "strong", tone: "bg-up" };
-  if (pw.length >= 12 || variety >= 3) return { score: 2, label: "fair", tone: "bg-primary" };
-  return { score: 1, label: "weak", tone: "bg-down" };
-}
+import { ForgotPassword } from "./forgot-password";
+import {
+  MIN_PASSWORD_CHARS,
+  MAX_PASSWORD_BYTES,
+  passwordBytes,
+  passwordHint,
+  strengthOf,
+} from "@/lib/password-rules";
 
 function retryPhrase(sec: number): string {
   if (sec < 60) return `${sec} second${sec === 1 ? "" : "s"}`;
@@ -60,6 +42,7 @@ function Checking() {
 }
 
 function LoginScreen() {
+  const [recovering, setRecovering] = useState(false);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -105,6 +88,16 @@ function LoginScreen() {
     const state = e.getModifierState?.("CapsLock");
     if (typeof state === "boolean") setCapsOn(state);
   };
+
+  if (recovering) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card">
+          <ForgotPassword onBack={() => setRecovering(false)} />
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -197,13 +190,7 @@ function LoginScreen() {
                   {strength.label}
                 </span>
               </div>
-              <p className="text-[10.5px] text-muted-foreground">
-                {password.length < MIN_PASSWORD_CHARS
-                  ? `The terminal requires at least ${MIN_PASSWORD_CHARS} characters.`
-                  : tooLong
-                    ? `Too long — the terminal accepts at most ${MAX_PASSWORD_BYTES} bytes (this is ${bytes}).`
-                    : "Long enough. Length beyond this is a suggestion, not a requirement."}
-              </p>
+              <p className="text-[10.5px] text-muted-foreground">{passwordHint(password)}</p>
             </div>
           )}
 
@@ -238,14 +225,17 @@ function LoginScreen() {
             unlock the encryption keys it holds only in this browser.
           </p>
 
-          {/* No self-serve reset exists and none is being implied: accounts carry no email
-              address, so there is nowhere to send a link. Saying who to ask is the honest
-              version of a "forgot password?" link that could only lead to a dead end. */}
+          {/* Recovery reaches only accounts that supplied an address -- `users.email` is
+              nullable and every account predating U4 has none. The flow itself repeats that
+              caveat rather than this link promising something it cannot always deliver. */}
           {mode === "login" && (
-            <p className="text-[10.5px] leading-relaxed text-muted-foreground">
-              Lost your password? There is no self-serve reset — accounts carry no email address.
-              Ask a terminal administrator to reset it for you.
-            </p>
+            <button
+              type="button"
+              onClick={() => setRecovering(true)}
+              className="w-full text-[10.5px] text-muted-foreground transition hover:text-foreground"
+            >
+              Forgot your password?
+            </button>
           )}
         </form>
       </section>

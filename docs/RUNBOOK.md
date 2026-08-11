@@ -995,3 +995,44 @@ firewalled host the app still works — text falls back to system fonts and the 
 but the request is attempted on every cold load. Self-host the two families if that matters;
 it is cosmetic, not functional. The CSP (`server/middleware.py`) allows this host by name for
 exactly this reason.
+
+### Password recovery email (U4)
+
+`/api/auth/forgot-password` mails a six-digit code through [Resend](https://resend.com). Two
+environment variables, both optional in the sense that the app starts without them, and both
+required for a real user to ever recover an account:
+
+- `RESEND_API_KEY` — the bearer token. It is in `TRACKED_SECRETS`, so
+  `admin_cli.py rotate-secret RESEND_API_KEY` knows about it.
+- `ZLCG_MAIL_FROM` — the sender. Defaults to Resend's shared `onboarding@resend.dev`.
+
+**The deliverability trap, verified against the live API rather than read off the docs.** With
+the default shared sender and no verified domain, Resend accepts a send ONLY to the address
+that owns the Resend account and refuses everything else with:
+
+```
+403 validation_error: You can only send testing emails to your own email address (...).
+To send emails to other recipients, please verify a domain at resend.com/domains,
+and change the `from` address to an email using this domain.
+```
+
+So on a fresh key the flow appears to work end to end — the endpoint answers 200, the code is
+issued, the audit row lands — and no user other than the account owner ever receives anything.
+Nothing in the app can detect this on their behalf: `forgot-password` **must** answer
+identically whether or not mail went out, or it becomes a membership oracle. The only signal
+is `mail provider rejected the send (HTTP 403)` in the server log.
+
+To reach real users: verify a domain in the Resend dashboard, then set `ZLCG_MAIL_FROM` to an
+address on it. That is a config change; no code changes.
+
+**With no `RESEND_API_KEY` set at all**, the code is written to the server log instead
+(`reset code for this request is ...`) so the flow can be exercised locally. That fallback is
+deliberately narrow — absent key only, never a configured provider that merely failed — so a
+real deployment whose provider is down cannot start printing live codes.
+
+**What a reset costs the user.** The Olm pickle key is PBKDF2-derived from the password, so
+after a reset the E2EE material on every one of their devices is permanently unopenable — by
+them, by their contacts, and by this server. The MSG tab detects it and offers a new identity,
+which routes through `POST /api/keys/rotate-identity` (`publish` refuses a changed identity
+key with 409). Their contacts will then see a TOFU key-change warning, which is D3 working
+correctly: the identity really did change.

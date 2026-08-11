@@ -18,7 +18,17 @@ export const Route = createFileRoute("/messages")({
 });
 
 function MessagesPage() {
-  const { isLoggedIn, username, logout, login, register, busy, error } = useMessagingAuth();
+  const {
+    isLoggedIn,
+    username,
+    logout,
+    login,
+    register,
+    busy,
+    error,
+    staleIdentity,
+    startNewIdentity,
+  } = useMessagingAuth();
   const [peer, setPeer] = useState<string | null>(null);
 
   return (
@@ -51,7 +61,14 @@ function MessagesPage() {
           <ThreadView peer={peer} />
         </section>
       ) : (
-        <MessagingAuthForm login={login} register={register} busy={busy} error={error} />
+        <MessagingAuthForm
+          login={login}
+          register={register}
+          busy={busy}
+          error={error}
+          staleIdentity={staleIdentity}
+          startNewIdentity={startNewIdentity}
+        />
       )}
     </AppShell>
   );

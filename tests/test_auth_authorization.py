@@ -62,6 +62,11 @@ PUBLIC = [
     # A frontend crash can happen before login (e.g. on the login page itself); the sink
     # must not require a session to reach it.
     ("POST", "/api/errors/frontend"),
+    # U4. Public by necessity -- someone who has forgotten their password has no session to
+    # authenticate with. Both answer identically for a known and an unknown address, so being
+    # reachable without a session leaks nothing about who has an account.
+    ("POST", "/api/auth/forgot-password"),
+    ("POST", "/api/auth/reset-password"),
 ]
 
 # (method, template_path, concrete_path, kwargs-for-requests). `template_path` is the form
@@ -125,6 +130,10 @@ PROTECTED = [
      {"json": {"currentPassword": "correct-horse-1", "newPassword": "correct-horse-2"}}),
     ("POST", "/api/auth/logout-all", "/api/auth/logout-all", {}),
     ("GET", "/api/auth/sessions", "/api/auth/sessions", {}),
+    # U4. Setting the recovery address is the one part of the flow that MUST have a session --
+    # it is what an attacker holding a stolen one would point at their own mailbox.
+    ("PUT", "/api/auth/email", "/api/auth/email",
+     {"json": {"email": "someone@example.com", "currentPassword": "correct-horse-1"}}),
         # D4 (2.7): export/delete-for-me-or-everyone/erasure, added after this table existed --
     # same append-at-the-bottom pattern as the admin/password/sessions block just above.
     ("GET", "/api/account/export", "/api/account/export", {}),

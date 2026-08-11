@@ -107,3 +107,33 @@ export async function idbPutMany(items: { store: string; value: unknown }[]): Pr
     tx.onerror = () => reject(tx.error);
   });
 }
+
+/**
+ * U4. Wipe every store this device holds for the E2EE identity, in ONE transaction.
+ *
+ * Only reachable from the post-password-reset recovery path, and destructive by design: the
+ * pickle key is derived from the password, so after a reset none of this can be decrypted by
+ * anyone -- keeping it would leave permanently unreadable rows that only get in the way of
+ * establishing the new identity.
+ *
+ * One transaction across every store for the same reason `idbPutMany` uses one: a half-wiped
+ * device (fresh identity, stale sessions pickled under a key that no longer exists) is a
+ * state nothing downstream can detect or recover from.
+ */
+export async function idbClearAll(): Promise<void> {
+  const db = await idbOpen();
+  const storeNames = [
+    "identity",
+    "sessions",
+    "messages",
+    "verifiedContacts",
+    "pinnedIdentities",
+  ].filter((s) => db.objectStoreNames.contains(s));
+  if (storeNames.length === 0) return;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeNames, "readwrite");
+    for (const store of storeNames) tx.objectStore(store).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}

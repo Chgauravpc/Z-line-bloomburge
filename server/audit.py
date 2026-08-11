@@ -24,6 +24,12 @@ EVENTS = frozenset({
     "identity_key_rotated", "message_sent", "model_built", "model_downloaded",
     "llm_budget_declined", "admin_cli", "account_deleted", "secret_rotated",
     "reactivated",
+    # U4. `password_reset_requested` is recorded for a request against an address with no
+    # account too -- that is the only place the distinction is visible, and an operator
+    # investigating an attack needs to see the attempts that found nothing. The reset CODE
+    # never appears in any of these: `detail` is documented above as never carrying a secret,
+    # and a code sitting in the audit table would be a live credential readable by any admin.
+    "password_reset_requested", "password_reset_completed", "email_set",
 })
 
 
