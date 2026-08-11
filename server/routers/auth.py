@@ -33,6 +33,7 @@ from typing import Optional
 
 import psycopg
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from server.auth import (
@@ -350,8 +351,16 @@ def refresh_session(response: Response,
         # A refused refresh token is terminal: it was revoked, expired, or already rotated
         # outside the reuse interval. Clear both cookies so the frontend renders the login
         # screen rather than retrying a credential that will never work again.
-        _clear_auth_cookies(response)
-        raise HTTPException(401, "session expired -- sign in again")
+        #
+        # Returned rather than raised, and that is not a style choice. Raising an HTTPException
+        # discards the injected `response` object -- FastAPI's exception handler builds a fresh
+        # one -- so `_clear_auth_cookies(response)` followed by a `raise` sets no cookies at all,
+        # silently. The browser would keep a refresh cookie that can never work again and retry
+        # it on every reconnect. A test pins this (test_a_spent_refresh_token_is_401...), because
+        # nothing about the code reads wrong.
+        refused = JSONResponse(status_code=401, content={"detail": "session expired -- sign in again"})
+        _clear_auth_cookies(refused)
+        return refused
 
     _set_auth_cookies(response, tokens)
     return None

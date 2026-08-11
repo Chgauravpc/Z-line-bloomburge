@@ -42,8 +42,43 @@ export function LoginGate({ children }: { children: ReactNode }) {
   // Hold the shell back until /api/auth/me settles, or a reload with a valid cookie
   // flashes the login screen before the answer arrives.
   if (session.status === "checking") return <Checking />;
+  // AUTH13, and the ordering matters: this is checked BEFORE the signed-out branch, because a
+  // provider outage can happen to someone who is signed in (a refresh that failed) and to
+  // someone who is not (a sign-in attempted during the outage). Both need the explicit state
+  // rather than a login form that cannot succeed. RUNBOOK section 4.10: never a blank terminal,
+  // never a silent logout.
+  if (session.status === "unavailable") return <SignInUnavailable />;
   if (!session.username) return <LoginScreen />;
   return <>{children}</>;
+}
+
+function SignInUnavailable() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+      <div className="flex max-w-md flex-col items-center gap-4 text-center">
+        <ZLBrand size={72} />
+        <div className="flex items-center gap-2 text-[11px] tracking-[0.22em] text-down uppercase">
+          <AlertTriangle className="h-4 w-4" />
+          Sign-in unavailable
+        </div>
+        <p className="text-sm text-muted-foreground">
+          The identity provider could not be reached, so sign-in and session renewal are
+          temporarily unavailable. Market data and the rest of the terminal are unaffected for
+          anyone already signed in.
+        </p>
+        <p className="text-xs text-muted-foreground">
+          This is an outage, not a problem with your password. Nothing has been signed out.
+        </p>
+        <button
+          type="button"
+          onClick={() => sessionAuth.retryAfterOutage()}
+          className="mt-1 border border-border px-4 py-2 text-[11px] tracking-[0.18em] uppercase hover:bg-muted"
+        >
+          Try again
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function Checking() {
