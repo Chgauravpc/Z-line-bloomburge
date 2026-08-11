@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   actionForCloseCode,
+  RefreshGate,
   WS_FORBIDDEN_ORIGIN,
   WS_TOKEN_EXPIRED,
   WS_TOO_MANY_CLIENTS,
@@ -43,6 +44,13 @@ describe("actionForCloseCode", () => {
     expect(actionForCloseCode(1006)).toBe("retry");
   });
 
+  it("does not promise that a failed refresh is the ONLY way to stop", () => {
+    // The premise this file used to carry in a comment -- "the refresh call failing is what turns
+    // this into a stop" -- was wrong, and RefreshGate below is the correction. A suspended account
+    // refreshes successfully and is refused anyway, so the mapping alone cannot terminate.
+    expect(actionForCloseCode(WS_UNAUTHENTICATED)).toBe("refresh");
+  });
+
   it("keeps the two auth codes distinct", () => {
     // Conflating them is the failure mode: 4402 must never mean "show the login screen", and the
     // numbers have to match server/ws_close.py exactly or the mapping above is decorative.
@@ -50,5 +58,50 @@ describe("actionForCloseCode", () => {
     expect(WS_TOKEN_EXPIRED).toBe(4402);
     expect(WS_FORBIDDEN_ORIGIN).toBe(4403);
     expect(WS_TOO_MANY_CLIENTS).toBe(4429);
+  });
+});
+
+describe("RefreshGate", () => {
+  it("allows exactly one refresh attempt per failure episode", () => {
+    const gate = new RefreshGate();
+    expect(gate.allow()).toBe(true);
+    expect(gate.allow()).toBe(false);
+    expect(gate.allow()).toBe(false);
+  });
+
+  it("reproduces the suspended-account loop and stops it", () => {
+    // The exact sequence measured against the server: the handshake is refused with 4401, the
+    // refresh SUCCEEDS (POST /api/auth/refresh consulted the refresh cookie, not is_active), and
+    // the reconnect is refused with 4401 again. Before the gate this ran forever with no backoff
+    // at all -- one GoTrue call and one handshake per turn, on both sockets, for as long as the
+    // tab stayed open.
+    const gate = new RefreshGate();
+    let refreshCalls = 0;
+    for (let turn = 0; turn < 50; turn++) {
+      if (actionForCloseCode(WS_UNAUTHENTICATED) !== "refresh") break;
+      if (!gate.allow()) break; // -> stop, revalidate, no reconnect
+      refreshCalls++;
+      // The reconnect that follows is refused again. onopen never fires, so nothing re-arms.
+    }
+    expect(refreshCalls).toBe(1);
+  });
+
+  it("re-arms once a socket actually opens, so a later expiry still refreshes", () => {
+    // The routine hourly 4402 has to keep working indefinitely, or the gate has traded one bug
+    // for a worse one: a terminal that stops refreshing after its first token rotation.
+    const gate = new RefreshGate();
+    expect(gate.allow()).toBe(true);
+    gate.reset(); // onopen: the reconnect succeeded
+    expect(gate.allow()).toBe(true);
+    gate.reset();
+    expect(gate.allow()).toBe(true);
+  });
+
+  it("is not re-armed by a successful refresh alone", () => {
+    // The distinction the whole class rests on. A refresh succeeding says the refresh cookie is
+    // good; only a socket opening says the server accepts this account.
+    const gate = new RefreshGate();
+    expect(gate.allow()).toBe(true);
+    expect(gate.allow()).toBe(false);
   });
 });

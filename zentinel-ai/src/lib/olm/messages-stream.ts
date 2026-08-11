@@ -1,7 +1,7 @@
 import { wsUrl } from "@/lib/repositories/api-client";
 import type { IncomingMessageEvent } from "@/lib/repositories/types";
 import { sessionAuth } from "@/lib/session-auth";
-import { actionForCloseCode } from "@/lib/ws-close";
+import { actionForCloseCode, RefreshGate } from "@/lib/ws-close";
 import { olmMessenger } from "./messenger";
 
 export type DecryptedIncoming = {
@@ -17,11 +17,18 @@ class MessagesStream {
   private ws: WebSocket | null = null;
   private listeners = new Set<Listener>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshGate = new RefreshGate();
 
   connect() {
     if (this.ws || typeof window === "undefined" || !olmMessenger.currentUser) return;
     const ws = new WebSocket(wsUrl("/ws/messages"));
     this.ws = ws;
+
+    // A socket that opened ends the failure episode -- see RefreshGate. This socket had no
+    // onopen handler before; it exists only for that.
+    ws.onopen = () => {
+      this.refreshGate.reset();
+    };
 
     ws.onmessage = async (ev) => {
       let data: IncomingMessageEvent;
@@ -72,6 +79,16 @@ class MessagesStream {
         return;
       }
       if (action === "refresh") {
+        // One attempt per episode. Unbounded here meant a suspended account looped refresh ->
+        // reconnect -> 4401 with no backoff, silently, while the MSG tab looked normal.
+        if (!this.refreshGate.allow()) {
+          console.error(
+            `/ws/messages was refused again (code ${ev.code}) immediately after a successful ` +
+              `token refresh -- not retrying. Incoming messages will not arrive.`,
+          );
+          sessionAuth.revalidate();
+          return;
+        }
         void sessionAuth.refreshTokens().then((ok) => {
           if (ok && olmMessenger.currentUser) this.connect();
         });
