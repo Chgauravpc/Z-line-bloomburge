@@ -464,7 +464,7 @@ then it is in log files, proxy logs and browser histories that nobody in this re
 
 ## 10. What the build changed about this plan
 
-Five corrections, all discovered by writing the code rather than by re-reading the plan. Recorded
+Seven corrections, all discovered by writing the code rather than by re-reading the plan. Recorded
 here because a plan that quietly diverges from what shipped is worse than no plan.
 
 **10.1 · The one-second `iat` problem, which this plan missed entirely.** §5.6 proposed
@@ -510,6 +510,25 @@ them would have made a routine hourly rotation look like a dead client, which is
 reconnect rather than a refresh. The messages socket has no heartbeat and needed a `wait_for`
 introduced purely to wake the loop at the deadline — a client that sends nothing for an hour is
 normal there and must not be treated as gone.
+
+**10.6 · The cutover silently turned two `admin_cli.py` commands into no-ops, and this plan never
+looked at that file.** §7 listed what AUTH8 features the cutover would force a decision on and
+stopped at the HTTP routes. `admin_cli.py reset-password` wrote `users.password_hash` and deleted
+`sessions` rows — after the cutover nothing reads either, so the break-glass password reset printed
+its success message and changed nothing at all. `deactivate` was half-broken the same way. Both now
+go where the thing they change actually lives, `hash_password`/`verify_password` are deleted
+outright (there is no bcrypt call left anywhere in the application), and
+`tests/test_admin_cli_credentials.py` covers a path that previously had no tests at all. **The
+lesson worth carrying: "which code paths read this column?" is a better cutover checklist than
+"which routes did I change?"**
+
+**10.7 · The CSRF answer in §3 was written and not built.** §3's "the CSRF consequence, written
+down as the row requires" named three controls, one of which was an `Origin` check on unsafe HTTP
+methods. Both `routers/auth.py`'s docstring and `ARCHITECTURE.md` §9 then described it as though it
+existed. It did not, until a self-review caught the gap; `middleware.CrossOriginWriteGuard` is now
+real and wired into `server.main.app`, with a positive control in its tests so a guard that refused
+*everything* could not pass. A comment asserting a control that does not exist is worse than no
+comment — it is what the next reviewer trusts instead of checking.
 
 **What did NOT change:** the transport decision itself (§3), its reasoning, the CSRF analysis, the
 GoTrue seam that kept the 21 register-based test files untouched (§4.2 — the single most valuable
