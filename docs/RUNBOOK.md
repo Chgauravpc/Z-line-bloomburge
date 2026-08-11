@@ -37,7 +37,38 @@ covered just below. `.env` and `.env.*` are gitignored.
 | `FERC_API_KEY` | FERC ingest | 40 chars. FERC docs warn explicitly against exposing it; it is tied to a named individual and throttled per key. |
 | `OPENROUTER_API_KEY` | Copilot | `sk-or-v1-…`. Free tier is 50 req/day **per account**, shared by all users. |
 | `EMBEDDINGS_API_KEY` | Copilot RAG (optional) | OpenAI-compatible key for semantic `search_docs`/`search_filings`. `OPENAI_API_KEY` accepted as a fallback name. **Without it the copilot still works** — doc search degrades to keyword and `search_filings` keyword-ranks the cached filing text instead of embedding it (still advertised, still returns real passages). |
-| `EIA_API_KEY` | EIA overlay | Free, instant signup. **Without it** `ZLCG_EIA_ENABLED` still defaults true and every EIA call 403s, logged once at startup into a log nobody is watching — looks exactly like the upstream being down. |
+| `EIA_API_KEY` | EIA energy data (`/api/eia/state/{state}`) | Free, instant registration at eia.gov/opendata. **Without it** `ZLCG_EIA_ENABLED` still defaults true and every EIA call 403s, logged once at startup into a log nobody is watching — so an unset key means a silently empty panel that looks exactly like the upstream being down, rather than the subsystem visibly turning off. Set `ZLCG_EIA_ENABLED=false` if you mean to run without EIA. |
+| `ZLCG_SEC_USER_AGENT` | SEC overlay | Not a credential — SEC requires no API key, only a real, monitored contact string, and 403s a request without one. **Defaults to empty**, not a shipped address: `sec_client.available()` requires it the same way the API-key clients require theirs, so an unset value disables the SEC overlay (filings, insider trades, segments, subsidiaries) rather than sending a made-up contact. |
+
+**Ownership and rotation.** `config.TRACKED_SECRETS` names five of the six above (not
+`ZLCG_SEC_USER_AGENT` — it is a public contact string, not a credential) and the housekeeping
+pass (`main.py`, `audit.check_for_rotations`/`audit.stale_secrets`) detects a rotation
+automatically and flags anything unrotated past `SECRET_ROTATION_MAX_AGE_DAYS` (90) at
+`GET /api/admin/audit`. What that mechanism cannot supply is the human half — who actually holds
+each one and where it gets re-issued:
+
+| Secret | Holder | Re-issued at | What breaks during the gap |
+|---|---|---|---|
+| `DATABASE_URL` | *(named owner not yet recorded — this is the one entry that cannot be deferred; see below)* | Supabase dashboard → Settings → Database → Reset password | Everything: accounts, sessions, E2EE messaging. No degraded mode. |
+| `OPENROUTER_API_KEY` | *(named owner not yet recorded)* | openrouter.ai → Keys → Create Key (shown once) | `/api/copilot` returns in-band `COPILOT OFFLINE`, HTTP 200. Nothing else affected. |
+| `FERC_API_KEY` | *(named owner not yet recorded — FERC's own key is already tied to whoever registered it; that person IS the holder)* | data.ferc.gov/developer → re-register, or email FERC's API support | FERC panel and ingest loop empty. Nothing else affected. |
+| `EIA_API_KEY` | *(named owner not yet recorded)* | eia.gov/opendata/register.php (instant) | EIA panel silently empty (subsystem does not visibly turn off — see the table above). |
+| `EMBEDDINGS_API_KEY` | *(named owner not yet recorded)* | dash.voyageai.com → API Keys | `search_docs` degrades to keyword search, `search_filings` keyword-ranks instead of embedding. Copilot still answers. |
+
+**This table is deliberately incomplete, not wrong.** Naming a person here on this repository's
+own behalf would be a guess dressed as a fact — exactly what rule §3.2 exists to prevent — and
+whoever actually operates this deployment is the only one who can fill in the "Holder" column
+honestly. Do that before treating `SEC3` as closed. `DATABASE_URL`'s row is flagged separately
+because it is the one secret with no degraded mode: a gap there is not "one panel goes empty",
+it is the whole terminal down.
+
+**The rehearsal this table's mechanism still needs.** `record_rotation_if_changed` is proven
+against `tests/test_secret_rotation.py`'s fixtures, not against a real provider re-issuing a
+live key. Before relying on it in an incident, rotate one real secret end to end (a paid
+`OPENROUTER_API_KEY` is the lowest-blast-radius choice) and confirm the next housekeeping pass
+logs the detection and that `stale_secrets` clears for it. That rehearsal is an operational
+action against a live deployment, not a code change, so it is named here rather than performed
+by this edit.
 
 Nothing loads `.env` for you — no module in `server/` calls `load_dotenv`. Source it in the
 shell you start uvicorn from, or the copilot answers `COPILOT OFFLINE` while the key sits in
@@ -66,7 +97,7 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_RL_LOGIN_PER_IP` / `ZLCG_RL_LOGIN_FAILS_PER_USERNAME` / `ZLCG_RL_LOGIN_LOCKOUT_SEC` / `ZLCG_RL_REGISTER_PER_IP` | `.env.example` | Rate limits; the defaults are sane for a small deployment. |
 | `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
-| `ZLCG_SEC_USER_AGENT` | `ZLCG Terminal zlinecapital@gmail.com` | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. Read at import, not call time, unlike the four keys above; a bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
+| `ZLCG_SEC_USER_AGENT` | *empty* | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. **No address ships as a default**: unset disables the SEC overlay rather than sending someone else's contact, the same way the API-key clients treat a missing key. Format SEC asks for: `Sample Company Name AdminContact@sample.com`. A bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
 | `ZLCG_WORKFLOW_RAIL_ENABLED` | `false` | Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md). Off: `GET /api/profile`'s `workflow` key is empty for everyone. Flip only after walking the plan's section 13.1 browser protocol in a real browser — there is no frontend test suite to catch a regression in the rail otherwise. |
 | `ZLCG_STREAM_MAX_CLIENTS` | `64` | Caps concurrent `/ws/quotes` connections. |
 

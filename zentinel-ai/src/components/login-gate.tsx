@@ -1,7 +1,9 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Lock, Eye, EyeOff, AlertTriangle, Timer } from "lucide-react";
 import { ZLBrand } from "./brand";
 import { sessionAuth, useSession } from "@/lib/session-auth";
+import { justRegisteredStore } from "@/lib/just-registered";
 import { ApiError } from "@/lib/repositories/api-client";
 import { ForgotPassword } from "./forgot-password";
 import {
@@ -51,6 +53,7 @@ function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [throttled, setThrottled] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
 
   const bytes = passwordBytes(password);
   const tooLong = bytes > MAX_PASSWORD_BYTES;
@@ -64,10 +67,25 @@ function LoginScreen() {
     setThrottled(null);
     setBusy(true);
     try {
-      await (mode === "login" ? sessionAuth.login : sessionAuth.register).call(sessionAuth, {
-        username: name,
-        password,
-      });
+      // The two modes end in different places, which is the whole point of separating them
+      // here rather than sharing one call. Registering leads to /profile because a brand-new
+      // account has no profile and the tab strip gives it no reason to look for one; logging
+      // in leads to the grid, which is what a returning user came for.
+      //
+      // Both navigate explicitly rather than relying on where the router happened to be. That
+      // does mean a deep link is not resumed after login -- someone opening a shared
+      // /company/NVDA link lands on the overview instead. Deliberate for now, and a one-line
+      // change if it turns out to be the wrong trade.
+      if (mode === "register") {
+        await sessionAuth.register({ username: name, password });
+        // Set before navigating so /profile renders the signup framing on its first paint
+        // rather than flipping into it a frame later.
+        justRegisteredStore.set(true);
+        await navigate({ to: "/profile" });
+      } else {
+        await sessionAuth.login({ username: name, password });
+        await navigate({ to: "/" });
+      }
     } catch (err) {
       // A 429 is a different thing from a rejected credential and has to read that way --
       // told "invalid username or password" while actually rate-limited, the user retypes a

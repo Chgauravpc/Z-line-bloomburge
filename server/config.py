@@ -1739,7 +1739,14 @@ SEC_ENABLED = _env_bool("ZLCG_SEC_ENABLED", True)
 # SEC mandates a real, monitored contact in this header and 403s a request without one
 # (sec_client.py) -- env-driven (O4/B1) so a fork or a different deployment can point 403s
 # at whoever actually operates it, rather than editing source to change a contact address.
-SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "ZLCG Terminal zlinecapital@gmail.com")
+#
+# Default is empty, not a shipped address. This module's own default used to be the maintainer's
+# personal email, which every deployment that set nothing then sent to SEC on every request --
+# a personal-data leak by omission rather than by anyone choosing it. sec_client.available()
+# requires this the same way ferc_client/eia_client require their keys, so an unset value
+# disables the SEC overlay loudly (see main.py's startup log) instead of shipping a default
+# nobody chose. See docs/plans/SECRETS-REMEDIATION-PLAN.md.
+SEC_USER_AGENT = _env_str("ZLCG_SEC_USER_AGENT", "")
 SEC_REFRESH_SEC = 24 * 60 * 60
 SEC_INSIDER_MAX = 15
 
@@ -2008,8 +2015,12 @@ WS_ALLOWED_ORIGINS = _env_str("ZLCG_WS_ALLOWED_ORIGINS", "")
 # the same vocabulary. Deliberately NOT every env var this app reads -- only actual bearer
 # credentials. SEC_USER_AGENT is a public descriptive string, not a secret, and doesn't belong
 # here.
-TRACKED_SECRETS = ("OPENROUTER_API_KEY", "FERC_API_KEY", "EIA_API_KEY", "DATABASE_URL",
-                   "RESEND_API_KEY")
+#
+# EMBEDDINGS_API_KEY is tracked, OPENAI_API_KEY (its documented fallback NAME for the same
+# credential, server/embeddings.py) deliberately is not: tracking both would double-count one
+# secret and report whichever name is unused as perpetually stale.
+TRACKED_SECRETS = ("OPENROUTER_API_KEY", "FERC_API_KEY", "EIA_API_KEY", "EMBEDDINGS_API_KEY",
+                   "DATABASE_URL", "RESEND_API_KEY")
 SECRET_ROTATION_MAX_AGE_DAYS = 90
 
 # --- Housekeeping ----------------------------------------------------------------------

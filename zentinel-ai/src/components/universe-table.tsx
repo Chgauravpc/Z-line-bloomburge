@@ -11,6 +11,7 @@ import type { UniverseItem } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 import {
   CAP_BANDS,
+  CAP_BAND_TITLES,
   MOVE_FILTERS,
   PE_FILTERS,
   toggleSort,
@@ -119,7 +120,14 @@ export function UniverseTable() {
     <section className="rounded-lg border border-hairline bg-card">
       <div className="hairline-b flex flex-wrap items-end justify-between gap-3 px-4 py-3">
         <div>
-          <h2 className="text-[13px] font-semibold text-foreground">Overview</h2>
+          {/* Tracks the CAP BAND only, which is what CAP_BAND_TITLES exists for and what the
+              original SCREENER bug was about. Deliberately does not try to describe the sector,
+              move and P/E filters too: a heading composed from four filters is one that will
+              eventually misdescribe one of them, and that is the failure this is fixing rather
+              than a nicer version of it. Unfiltered shows the tab's own name. */}
+          <h2 className="text-[13px] font-semibold text-foreground">
+            {cap === "All" ? "Overview" : CAP_BAND_TITLES[cap]}
+          </h2>
           <p className="text-[10.5px] text-muted-foreground">
             {rows.length} of {data?.length ?? 0} companies
             {fromProfile && sector !== "All" ? ` · ${sector} from your profile` : ""}

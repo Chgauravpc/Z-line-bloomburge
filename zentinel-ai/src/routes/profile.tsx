@@ -9,6 +9,7 @@ import { apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
 import { authRepository } from "@/lib/repositories/auth-repository";
+import { useJustRegistered } from "@/lib/just-registered";
 
 export const Route = createFileRoute("/profile")({
   head: () => ({
@@ -51,6 +52,12 @@ function ProfilePage() {
   const { data: universe } = useUniverse();
   const { symbols: watchlist } = useWatchlist();
   const queryClient = useQueryClient();
+
+  // Set by the register branch of the login gate. When true this page is the last step of signing
+  // up rather than settings someone navigated to, which changes the framing -- see
+  // lib/just-registered.ts for why it is not persisted. The way OUT is the persistent Continue
+  // link in the header either way, so this flag no longer gates any navigation.
+  const justRegistered = useJustRegistered();
 
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -105,7 +112,7 @@ function ProfilePage() {
       <div className="mb-5 flex items-start justify-between gap-4">
         <div>
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
-            Profile
+            {justRegistered ? "Welcome" : "Profile"}
           </div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight">What you work on</h1>
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
@@ -113,7 +120,23 @@ function ProfilePage() {
             comes first.
             {layout.personalised ? ` Currently arranged for ${layout.because}.` : ""}
           </p>
+          {/* Said once, plainly, at the only moment a user is entitled to read this page as a
+              required step -- which is only possible now that registering ROUTES here. Nothing
+              below is mandatory and the Continue link beside this works with every choice left
+              untouched, so claiming otherwise would be a rule the backend does not have. */}
+          {justRegistered && (
+            <p className="mt-2 text-[11.5px] text-muted-foreground">
+              Your account is ready. Answering these three questions now means the terminal opens
+              closer to your work — but none of it is required, and you can change any of it later
+              from the badge in the top-right.
+            </p>
+          )}
         </div>
+        {/* Persistent, not signup-only: anyone who lands here from the badge wants a way back
+            without hunting for the OVERVIEW tab. It also serves the signup case, which is why
+            the earlier signup-only button at the foot of this page was dropped in the merge
+            rather than kept alongside it -- two Continue buttons on one page is worse than
+            either one alone. */}
         <Link
           to="/"
           className="mono inline-flex h-8 shrink-0 items-center rounded-md bg-primary px-3 text-[11.5px] text-primary-foreground hover:opacity-90"
@@ -217,6 +240,15 @@ function ProfilePage() {
           Show the welcome panel again
         </button>
       </Section>
+
+      {/* The cold-start note belongs to signup specifically -- a returning user already knows the
+          grid fills over a few minutes, and does not need telling every visit. The way OUT is the
+          persistent Continue link in the header, so there is no button here. */}
+      {justRegistered && (
+        <p className="hairline-t mt-8 pt-4 text-[11px] text-muted-foreground">
+          The grid takes a few minutes to fill on a cold start — panels say so while they load.
+        </p>
+      )}
     </AppShell>
   );
 }

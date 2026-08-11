@@ -464,24 +464,27 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(stream.broadcast_loop()))
 
     if config.SEC_ENABLED:
-        # B4. `load_cik_map` degrades gracefully on its own (returns 0 and logs a warning) --
-        # but `_get` RAISES SECRateLimitError on an HTTP 429, which `load_cik_map` does not
-        # catch, so a 429 during boot used to propagate out of `lifespan` and abort startup
-        # entirely. Under any auto-restart policy that's actively dangerous: startup aborts ->
-        # the platform restarts the container -> it fetches SEC again -> the rate limit gets
-        # deeper. Wrapped the same way the FERC/EIA/PUC/RAG inits above already are, so a bad
-        # response degrades the SEC overlay instead of blocking every other feature from
-        # starting.
-        try:
-            cik_map_loaded = await asyncio.to_thread(sec_client.load_cik_map)
-        except Exception:
-            log.exception("SEC CIK map fetch failed -- SEC refresh loops not started this run")
-            cik_map_loaded = False
-        if cik_map_loaded:
-            tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in SEC_TASKS]
-            log.info("started %d SEC refresh loops", len(SEC_TASKS))
+        if sec_client.available():
+            # B4. `load_cik_map` degrades gracefully on its own (returns 0 and logs a warning)
+            # -- but `_get` RAISES SECRateLimitError on an HTTP 429, which `load_cik_map` does
+            # not catch, so a 429 during boot used to propagate out of `lifespan` and abort
+            # startup entirely. Under any auto-restart policy that's actively dangerous: startup
+            # aborts -> the platform restarts the container -> it fetches SEC again -> the rate
+            # limit gets deeper. Wrapped the same way the FERC/EIA/PUC/RAG inits above already
+            # are, so a bad response degrades the SEC overlay instead of blocking every other
+            # feature from starting.
+            try:
+                cik_map_loaded = await asyncio.to_thread(sec_client.load_cik_map)
+            except Exception:
+                log.exception("SEC CIK map fetch failed -- SEC refresh loops not started this run")
+                cik_map_loaded = False
+            if cik_map_loaded:
+                tasks += [asyncio.create_task(_loop(name, interval, fn)) for name, interval, fn in SEC_TASKS]
+                log.info("started %d SEC refresh loops", len(SEC_TASKS))
+            else:
+                log.warning("SEC CIK map empty -- SEC refresh loops not started")
         else:
-            log.warning("SEC CIK map empty -- SEC refresh loops not started")
+            log.warning("SEC_ENABLED but ZLCG_SEC_USER_AGENT is unset -- SEC loops not started")
 
     if config.FERC_ENABLED:
         if ferc_client.available():
