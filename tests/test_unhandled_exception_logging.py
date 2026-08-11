@@ -49,5 +49,5 @@ def test_an_unhandled_exception_is_logged_and_answers_with_a_clean_500(client, m
 
 
 def test_a_normal_401_is_unaffected_by_the_catch_all_handler(client):
-    res = client.get("/api/feed")
+    res = client.get("/api/news")
     assert res.status_code == 401

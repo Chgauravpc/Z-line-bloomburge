@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { ZLBrand } from "./brand";
 import { CommandBar } from "./command-bar";
 import { TerminalTabs } from "./terminal-tabs";
+import { WorkflowRail } from "./workflow-rail";
 import { TickerTape } from "./ticker-tape";
 import { NewsTicker } from "./news-ticker";
 import {
@@ -36,6 +37,7 @@ export function TopNav() {
       </div>
 
       <TerminalTabs />
+      <WorkflowRail />
       <TickerTape />
       <NewsTicker />
     </header>

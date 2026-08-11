@@ -75,8 +75,8 @@ export function FirstRun() {
       </div>
 
       <p className="mt-2 text-[10.5px] text-muted-foreground">
-        Setting a profile reorders the tabs and screener defaults toward your work. It never hides
-        anything, and you can switch back to the default order in one click.
+        Setting a profile reorders the tabs and the Overview's default filters toward your work. It
+        never hides anything, and you can switch back to the default order in one click.
       </p>
     </section>
   );

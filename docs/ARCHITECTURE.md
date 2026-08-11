@@ -458,7 +458,7 @@ In their place:
 
 - `hooks/tracked-query.ts` exports `tracked()`, which wraps a repository call, pings
   `backend-status.ts`'s `setOnline()`/`setOffline()`, and **re-throws** rather than
-  swallowing the error. Every read hook — `use-universe.ts`, `use-feed.ts`, `use-world.ts`,
+  swallowing the error. Every read hook — `use-universe.ts`, `use-world.ts`,
   `use-econ.ts`, `use-news.ts`, `use-sec.ts`, `use-history.ts` — wraps its `queryFn` in it.
   The copilot mutations (`use-copilot.ts`, `use-model-copilot.ts`) call their repositories
   directly and are not wrapped in `tracked()` — a failed LLM turn is not a backend-offline
@@ -472,7 +472,7 @@ In their place:
   derived from the thrown error, plus a `Retry` button when `onRetry` is passed), and
   `PanelEmpty` (a real "nothing here" state, not a placeholder built to look occupied).
   Eleven files consume them: `universe-table.tsx`, `chart-panel.tsx`, `sec-panel.tsx`,
-  `news-feed.tsx`, and the `feed`/`world`/`econ`/`news`/`earnings`/`heatmap` routes.
+  `news-feed.tsx`, and the `world`/`econ`/`news`/`earnings`/`heatmap` routes.
 - The status pill (`components/top-nav-controls.tsx` `StatusPill`) reads `useBackendOnline()`
   from `lib/backend-status.ts` and renders `LIVE` or `OFFLINE` — the same store `tracked()`
   updates, so any read hook's failure is what flips it, not a fetch a component runs itself.
@@ -523,12 +523,19 @@ shape (subscribe/persist/list), all empty until the user acts:
   `Blotter` tab). Nothing is routed anywhere — the button reads "Log demo ticket" and the
   header says "Demo ticket · not routed" — it replaced a hardcoded blotter of invented fills.
 
-The screener (`routes/screener.tsx`) is the fourth surface Category-A work touched, though it
-holds no local store: it filters/sorts the same 1,513-row universe the Universe tab shows
-(search, sector, market-cap band, day move, P/E), re-pricing every row from
-`useQuoteStream()` the same way the portfolio does. It replaced eight hardcoded rows with an
-invented "AI signals" column (`1d3be8d`); there is no signals column now because there is no
-sentiment/flow pipeline behind one.
+The screener was the fourth surface Category-A work touched: it filtered/sorted the same
+1,513-row universe the Universe tab shows (search, sector, market-cap band, day move, P/E),
+re-pricing every row from `useQuoteStream()` the same way the portfolio does. It replaced
+eight hardcoded rows with an invented "AI signals" column (`1d3be8d`); there was no signals
+column even then, because there is no sentiment/flow pipeline behind one.
+
+It no longer exists as a separate route. Once its filter vocabulary and the Universe tab's had
+converged completely (both offering cap band/day move/P-E/sector over the same data), the
+separate tab read as a redundant copy rather than a distinct surface, so `routes/screener.tsx`
+was removed and its filters merged into `universe-table.tsx` -- see `lib/market-filters.ts`
+and `components/market-table-bits.tsx` for the shared pieces both tabs now draw from (Universe
+being the only one left). `server/profile.py`'s `screener_defaults` became `universe_defaults`
+for the same reason.
 
 ### Sector taxonomy and the sector filter
 
@@ -537,32 +544,38 @@ sectors, tagged in `server/config.py`. The values were sourced from the S&P 500/
 constituent tables (with yfinance as the fallback for the handful of non-index names), not
 hand-assigned — see the generation note in that file's history.
 
-Six tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
+Four tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
 option list is always derived from the live rows (`sectorsOf()` → `new Set(rows.map(r => r.s))`),
 never a hardcoded constant, so it reflects exactly what the backend tags and cannot drift
 out of sync with `config.py`:
 
-- **Universe** (`universe-table.tsx`), **Screener**, **Earnings**, **Heatmap** filter their
-  rows/tiles directly on `r.s`.
-- **Feed** (`routes/feed.tsx`) and **News** (`routes/news.tsx`) are not universe grids —
-  their rows are ticks and headlines — so they map to a sector *through* the universe:
-  Feed looks up each `sym`'s sector; News keeps a headline when any ticker it is tagged with
-  is in the chosen sector (wire headlines with no ticker drop out of a specific-sector view,
-  which is intended). The News price-move alerts filter directly on `AlertItem.s`, which the
-  backend already fills from the universe (`routers/news.py`).
+- **Earnings** and **Heatmap** filter their tiles directly on `r.s` through `SectorFilter`.
+  **Universe** (`universe-table.tsx`) filters on the same field but through its own
+  `LabeledSelect` (`market-table-bits.tsx`) instead, paired with the Cap/Move/P-E filters it
+  absorbed from the former Screener tab -- a richer control for a page that needs more than
+  one filter, not a second implementation of the same one.
+- **News** (`routes/news.tsx`) is not a universe grid — its rows are headlines, not
+  tickers — so it maps to a sector *through* the universe: it keeps a headline when any
+  ticker it is tagged with is in the chosen sector (wire headlines with no ticker drop out
+  of a specific-sector view, which is intended). The News price-move alerts filter directly
+  on `AlertItem.s`, which the backend already fills from the universe (`routers/news.py`).
 
 The Portfolio tab consumes the same field for its sector-concentration panel (no filter — a
 book is small enough to read whole).
 
 ### What is still sample data
 
-`components/depth-ladder.tsx` (used on the company page, `routes/company.$symbol.tsx`) is
-the one surface that still fabricates numbers, and it is the model the rest of this section
-followed: a seeded PRNG (`mulberry32`, keyed off the symbol and price) generates bid/ask
-levels around the live price. The panel is titled **"Simulated Depth (L2)"** with the copy
-"Synthetic order book — real L2 data requires a paid market-data feed, not available here"
-directly in the UI. Real L2 is out of scope without a paid feed; this is the honest way to
-show a depth-ladder-shaped panel without one.
+Nothing, as of this writing. Two surfaces used to fabricate numbers and were removed rather
+than kept behind a label: `server/routers/feed.py`'s `_synthetic_bid_ask(price)` (the Live
+Feed tab's bid/ask spread, a formula around the live price, not a real quote) and
+`components/depth-ladder.tsx` (the company page's "Simulated Depth (L2)" panel, a seeded PRNG
+generating an order book around the live price). Both were honestly labeled while they
+existed — the depth ladder said "Synthetic order book — real L2 data requires a paid
+market-data feed" directly in the UI — but honest labeling of a fake number is still a
+narrower guarantee than not showing one, and neither panel's real content (as opposed to its
+fabricated part) was distinguishable from what Overview and the company page already show
+from real data. Real L2 and real NBBO remain out of scope without a paid market-data feed;
+if that is ever bought, wire it here rather than reintroducing a synthetic version of it.
 
 ## 9. Security posture
 

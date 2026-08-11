@@ -13,7 +13,7 @@ export type FunctionKey = { key: string; label: string; to?: string; action?: ()
  */
 export const FUNCTION_KEYS: FunctionKey[] = [
   { key: "F1", label: "Universe", to: "/" },
-  { key: "F2", label: "Live Feed", to: "/feed" },
+  // F2 (Live Feed) was removed along with the tab -- see lib/tabs.ts.
   { key: "F3", label: "Portfolio & Risk", to: "/portfolio" },
   { key: "F4", label: "Heatmap", to: "/heatmap" },
   { key: "F5", label: "Messages", to: "/messages" },
@@ -21,7 +21,8 @@ export const FUNCTION_KEYS: FunctionKey[] = [
   { key: "F7", label: "Earnings", to: "/earnings" },
   { key: "F8", label: "World Markets", to: "/world" },
   { key: "F9", label: "News & Alerts", to: "/news" },
-  { key: "F10", label: "Screener", to: "/screener" },
+  // Reoccupies the slot Screener left behind.
+  { key: "F10", label: "AI Agents", to: "/ai-agents" },
   { key: "F11", label: "Modeling", to: "/model" },
   { key: "F12", label: "Toggle AI Console", action: () => aiConsoleState.toggle() },
   { key: "F13", label: "Stock Analyser", to: "/analysis" },
