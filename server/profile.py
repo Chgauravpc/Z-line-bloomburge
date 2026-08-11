@@ -257,7 +257,12 @@ def workflow_for(profile: dict | None) -> dict:
 
     return {
         "intent": intent,
-        "label": INTENTS.get(intent, ""),
+        # `intent or ""` for the same reason line 254 needs it: `.get("intent")` is typed
+        # `Any | None`, and mypy will not accept that where a `str` key is expected. Reaching this
+        # line already proves `intent` is a real key -- a falsy one yields no steps and returns
+        # above -- so the `or ""` branch is unreachable, not a fallback. Narrowing it here rather
+        # than asserting keeps the two lookups spelled identically.
+        "label": INTENTS.get(intent or "", ""),
         "steps": [
             {
                 "surface": s.get("surface"),

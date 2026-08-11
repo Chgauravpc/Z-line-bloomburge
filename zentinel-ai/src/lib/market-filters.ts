@@ -1,11 +1,13 @@
 /**
- * Filter definitions shared between the OVERVIEW table (universe-table.tsx) and the SCREENER
- * (routes/screener.tsx). Both render the same 1,513-name universe; before this file existed,
- * each one defined its own copy of these bands and its own page title logic, which is how
- * SCREENER's heading ended up hardcoded to "Small & Mid Cap Companies" regardless of which cap
- * band was actually selected -- a stale label masquerading as live state. One table here is now
- * the only place a cap band's filter AND its title are defined together, so they cannot drift
- * apart again.
+ * Filter definitions for the OVERVIEW table (universe-table.tsx).
+ *
+ * Extracted while OVERVIEW and the since-removed SCREENER tab still both existed and both
+ * rendered the same universe, each with its own copy of these bands and its own page-title
+ * logic -- which is how SCREENER's heading came to be hardcoded to "Small & Mid Cap Companies"
+ * regardless of the cap band actually selected: a stale label masquerading as live state. The
+ * history is kept because it is the reason for the shape of this file: a cap band's filter AND
+ * its title are defined together in one table, so they cannot drift apart again. That still
+ * matters now that OVERVIEW is the only caller.
  *
  * Market cap (`mc`) arrives in billions of dollars (AAPL ~= 4709.6).
  */

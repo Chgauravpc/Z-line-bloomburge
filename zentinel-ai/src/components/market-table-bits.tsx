@@ -3,10 +3,13 @@ import { Star, Search, ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
 import type { SortDir } from "@/lib/market-filters";
 
 /**
- * Pieces shared between the OVERVIEW table (universe-table.tsx) and SCREENER (routes/screener.tsx)
- * -- both render the same 1,513-name universe and had drifted into two different looks for the
- * same fields (a bordered sector chip on one, plain text on the other) purely because each file
- * grew its own copy rather than a shared one. One definition per field now, used by both.
+ * Table pieces for the OVERVIEW table (universe-table.tsx).
+ *
+ * Extracted while the since-removed SCREENER tab still existed: both rendered the same universe
+ * and had drifted into two different looks for the same fields (a bordered sector chip on one,
+ * plain text on the other) purely because each file grew its own copy. One definition per field
+ * is still the right shape now that OVERVIEW absorbed SCREENER -- these are the pieces the
+ * merged table is assembled from.
  */
 
 export function SortableTh({
