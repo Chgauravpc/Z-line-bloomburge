@@ -410,6 +410,13 @@ async def lifespan(app: FastAPI):
     # database write (those go through server.db.get_db's commit/rollback, not this executor).
     asyncio.get_running_loop().set_default_executor(_DaemonThreadPoolExecutor())
 
+    # Logged, not raised: a wrong CORS/cookie pairing breaks BROWSER logins while every other
+    # route -- health checks, scripts, the terminal served same-origin -- keeps working, so
+    # refusing to boot would be a worse failure than the one being reported. The point is that
+    # the operator reads it here instead of debugging "the session does not stick" later.
+    for problem in config.validate_cors_config():
+        log.error("CORS configuration: %s", problem)
+
     init_db()
     await refresh_housekeeping()
     if config.FERC_ENABLED:
@@ -555,6 +562,25 @@ app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
 # request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+
+# Only mounted when a cross-origin frontend is actually configured. Registering CORSMiddleware
+# unconditionally would answer every OPTIONS and add Vary: Origin to every response for the
+# single-origin deployment that has no use for either -- so the supported shape stays exactly
+# as it was, with no CORS layer in the stack at all.
+#
+# `allow_credentials=True` with an explicit origin list, never "*": every call from this
+# frontend carries the session cookie, and the Fetch spec rejects a wildcard on a credentialed
+# request. config.validate_cors_config() refuses the combinations that cannot work.
+if config.cors_origins():
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=config.cors_origins(),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type"],
+    )
 # D7/RL7 layer 1. Registered last -- Starlette wraps user middleware in reverse
 # registration order, so the most recently added one is the outermost and sees a request
 # before any other middleware or route code does. That's what lets this reject an oversized

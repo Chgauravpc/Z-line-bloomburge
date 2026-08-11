@@ -40,6 +40,35 @@ async function handle<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Where the API lives, for the deployments where it is NOT the origin serving this page.
+ *
+ * Empty by default, and that default is the supported shape: `uvicorn server.main:app` serves
+ * the built client itself (server/spa.py), so every path stays relative, the session cookie is
+ * first-party, and there is no CORS anywhere. Setting this changes nothing about that
+ * deployment -- it is only read when a value is actually present.
+ *
+ * Baked in at BUILD time, not read at runtime. Vite substitutes `import.meta.env` literals
+ * during the build, so a static host cannot change this after the fact: the value has to be
+ * set wherever the build runs (on Vercel, a project environment variable, then redeploy).
+ *
+ * Three things have to line up for a cross-origin deployment to work, and the browser fails
+ * each one differently:
+ *  - The backend must send CORS headers naming this exact frontend origin, with credentials
+ *    allowed (ZLCG_CORS_ALLOWED_ORIGINS).
+ *  - Its session cookie must be `SameSite=None; Secure`, or the browser accepts the login
+ *    response and then silently declines to send the cookie back.
+ *  - Both ends must be HTTPS. A page served over TLS cannot call `http://`, and the request
+ *    is blocked as mixed content before it reaches the network -- which also rules out a bare
+ *    IP, since a certificate cannot be issued for one.
+ */
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
+
+/** Absolute when a base is configured, otherwise the path untouched (same-origin). */
+export function apiUrl(path: string): string {
+  return API_BASE ? `${API_BASE}${path}` : path;
+}
+
 function withParams(path: string, params?: Record<string, string | number | undefined>): string {
   if (!params) return path;
   const qs = new URLSearchParams();
@@ -54,11 +83,13 @@ export function apiGet<T>(
   path: string,
   params?: Record<string, string | number | undefined>,
 ): Promise<T> {
-  return fetch(withParams(path, params), { credentials: "include" }).then((r) => handle<T>(r));
+  return fetch(apiUrl(withParams(path, params)), { credentials: "include" }).then((r) =>
+    handle<T>(r),
+  );
 }
 
 export function apiPost<T>(path: string, body?: unknown): Promise<T> {
-  return fetch(path, {
+  return fetch(apiUrl(path), {
     method: "POST",
     credentials: "include",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
@@ -75,7 +106,7 @@ export function apiPost<T>(path: string, body?: unknown): Promise<T> {
  * of the call site needs to know.
  */
 export function apiPut<T>(path: string, body?: unknown): Promise<T> {
-  return fetch(path, {
+  return fetch(apiUrl(path), {
     method: "PUT",
     credentials: "include",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
@@ -88,7 +119,7 @@ export function apiPut<T>(path: string, body?: unknown): Promise<T> {
  * it only ever added or replaced a resource, never removed one outright.
  */
 export function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
-  return fetch(path, {
+  return fetch(apiUrl(path), {
     method: "DELETE",
     credentials: "include",
     headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
@@ -98,6 +129,10 @@ export function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
 
 export function wsUrl(path: string): string {
   if (typeof window === "undefined") return path;
+  // Derived from the SAME base as every fetch, so a cross-origin deployment cannot end up
+  // with its REST calls reaching the backend while the quote stream still dials the CDN --
+  // which would show a working grid that never ticks, with nothing on screen to explain it.
+  if (API_BASE) return `${API_BASE.replace(/^http/, "ws")}${path}`;
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${window.location.host}${path}`;
 }

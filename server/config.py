@@ -2011,6 +2011,63 @@ STREAM_MAX_CLIENTS = _env_int("ZLCG_STREAM_MAX_CLIENTS", 64)
 # then the comparison is against the proxy's idea of the host and not the browser's.
 WS_ALLOWED_ORIGINS = _env_str("ZLCG_WS_ALLOWED_ORIGINS", "")
 
+# Frontend origins allowed to call this API from a DIFFERENT origin (a Vercel-hosted client,
+# say). Empty by default, and that default is the supported deployment: uvicorn serves the
+# built client itself, so nothing is cross-origin and no CORS headers are sent at all.
+#
+# Comma-separated exact origins ("https://app.example.com"), never "*". That is not caution --
+# the Fetch spec forbids `Access-Control-Allow-Origin: *` together with credentialed requests,
+# and every call this frontend makes sends the session cookie. A wildcard here would make
+# every authenticated request fail in a way the network tab explains only if you know to look.
+CORS_ALLOWED_ORIGINS = _env_str("ZLCG_CORS_ALLOWED_ORIGINS", "")
+
+
+def cors_origins() -> list[str]:
+    return [o.strip().rstrip("/") for o in CORS_ALLOWED_ORIGINS.split(",") if o.strip()]
+
+
+def session_cookie_samesite() -> str:
+    """`none` once a cross-origin frontend is configured, `lax` otherwise.
+
+    A cross-site XHR does not carry a `SameSite=Lax` cookie. The login response would set it,
+    the browser would store it, and every subsequent request would arrive anonymous -- a
+    failure that looks like "the session does not stick" rather than like a cookie policy.
+
+    `None` is only meaningful with `Secure`, which is why `validate_cors_config()` refuses the
+    combination that silently cannot work.
+    """
+    return "none" if cors_origins() else "lax"
+
+
+def validate_cors_config() -> list[str]:
+    """Configuration that cannot possibly work, reported at startup instead of at first login.
+
+    Both of these produce a browser-side failure with no server-side error at all: the request
+    simply never arrives, or arrives without its cookie. Checked here so the operator learns
+    from a log line rather than from a user who cannot sign in.
+    """
+    problems: list[str] = []
+    origins = cors_origins()
+    if not origins:
+        return problems
+    if not SESSION_COOKIE_SECURE:
+        problems.append(
+            "ZLCG_CORS_ALLOWED_ORIGINS is set but ZLCG_SESSION_COOKIE_SECURE is off -- a "
+            "cross-origin session cookie must be SameSite=None, which browsers only accept "
+            "with Secure, so every login would appear to succeed and then be ignored")
+    for origin in origins:
+        if origin == "*":
+            problems.append(
+                "ZLCG_CORS_ALLOWED_ORIGINS must list exact origins, never '*' -- the Fetch "
+                "spec forbids a wildcard on credentialed requests, and every call this "
+                "frontend makes sends the session cookie")
+        elif not origin.startswith("https://") and not origin.startswith("http://localhost"):
+            problems.append(
+                f"CORS origin {origin!r} is not https -- a browser blocks a TLS page from "
+                "calling a plaintext API as mixed content, so this can only work for local "
+                "development")
+    return problems
+
 # D9 (2.12): named so `admin_cli.py rotate-secret <name>` and audit.stale_secrets agree on
 # the same vocabulary. Deliberately NOT every env var this app reads -- only actual bearer
 # credentials. SEC_USER_AGENT is a public descriptive string, not a secret, and doesn't belong

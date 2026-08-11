@@ -45,7 +45,10 @@ class MeResponse(BaseModel):
 def _set_session_cookie(response: Response, token: str):
     response.set_cookie(
         SESSION_COOKIE, token,
-        httponly=True, samesite="lax", secure=config.SESSION_COOKIE_SECURE,
+        # `lax` normally; `none` once a cross-origin frontend is configured, because a Lax
+        # cookie is simply not sent on a cross-site XHR -- see config.session_cookie_samesite.
+        httponly=True, samesite=config.session_cookie_samesite(),
+        secure=config.SESSION_COOKIE_SECURE,
         max_age=SESSION_TTL_DAYS * 24 * 3600,
     )
 
