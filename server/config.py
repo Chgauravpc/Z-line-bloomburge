@@ -2045,6 +2045,11 @@ WIRE_REFRESH_SEC = 5 * 60
 NEWS_MAX_ITEMS = 200
 ALERT_THRESHOLD_PCT = 3.0
 
+# Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md section 12). Default False so
+# the first deploy is a non-event: off, workflow_for() returns an empty workflow for everyone and
+# the terminal is byte-identical to today, the same discipline the CSP work used.
+WORKFLOW_RAIL_ENABLED = _env_bool("ZLCG_WORKFLOW_RAIL_ENABLED", False)
+
 WIRE_FEEDS = [
     ('Yahoo Finance', 'https://finance.yahoo.com/news/rssindex'),
     ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories'),

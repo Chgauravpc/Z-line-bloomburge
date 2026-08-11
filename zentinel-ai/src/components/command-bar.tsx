@@ -8,7 +8,7 @@ import { Sparkles, Search, CornerDownLeft, Terminal } from "lucide-react";
 const PLACEHOLDERS = [
   "AAPL",
   "WATCH NVDA",
-  "FEED | HEAT | ECON | EARN | WORLD | NEWS | MSG | RISK",
+  "HEAT | ECON | EARN | WORLD | NEWS | MSG | RISK",
   "Compare forward P/E and cash burn for top 5 European aerospace mid-caps",
   "Why did TSLA move today?",
 ];
@@ -17,7 +17,6 @@ const VERB_ROUTES: Record<string, string> = {
   UNI: "/",
   UNIVERSE: "/",
   OVERVIEW: "/",
-  FEED: "/feed",
   HEAT: "/heatmap",
   HEATMAP: "/heatmap",
   ECON: "/econ",
@@ -29,7 +28,6 @@ const VERB_ROUTES: Record<string, string> = {
   MESSAGES: "/messages",
   RISK: "/portfolio",
   PORTFOLIO: "/portfolio",
-  SCREENER: "/screener",
 };
 
 type Command = { kind: "route"; to: string } | { kind: "watch"; symbol: string } | null;
@@ -197,7 +195,7 @@ export function CommandBar() {
               Press <span className="mono text-foreground">Enter</span> to run — try
               <span className="mono text-foreground">
                 {" "}
-                FEED · HEAT · ECON · EARN · WORLD · NEWS · MSG · RISK · WATCH &lt;SYM&gt;
+                HEAT · ECON · EARN · WORLD · NEWS · MSG · RISK · WATCH &lt;SYM&gt;
               </span>
             </div>
           )}

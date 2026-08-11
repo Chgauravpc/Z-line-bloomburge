@@ -458,7 +458,7 @@ In their place:
 
 - `hooks/tracked-query.ts` exports `tracked()`, which wraps a repository call, pings
   `backend-status.ts`'s `setOnline()`/`setOffline()`, and **re-throws** rather than
-  swallowing the error. Every read hook — `use-universe.ts`, `use-feed.ts`, `use-world.ts`,
+  swallowing the error. Every read hook — `use-universe.ts`, `use-world.ts`,
   `use-econ.ts`, `use-news.ts`, `use-sec.ts`, `use-history.ts` — wraps its `queryFn` in it.
   The copilot mutations (`use-copilot.ts`, `use-model-copilot.ts`) call their repositories
   directly and are not wrapped in `tracked()` — a failed LLM turn is not a backend-offline
@@ -472,7 +472,7 @@ In their place:
   derived from the thrown error, plus a `Retry` button when `onRetry` is passed), and
   `PanelEmpty` (a real "nothing here" state, not a placeholder built to look occupied).
   Eleven files consume them: `universe-table.tsx`, `chart-panel.tsx`, `sec-panel.tsx`,
-  `news-feed.tsx`, and the `feed`/`world`/`econ`/`news`/`earnings`/`heatmap` routes.
+  `news-feed.tsx`, and the `world`/`econ`/`news`/`earnings`/`heatmap` routes.
 - The status pill (`components/top-nav-controls.tsx` `StatusPill`) reads `useBackendOnline()`
   from `lib/backend-status.ts` and renders `LIVE` or `OFFLINE` — the same store `tracked()`
   updates, so any read hook's failure is what flips it, not a fetch a component runs itself.
@@ -523,12 +523,19 @@ shape (subscribe/persist/list), all empty until the user acts:
   `Blotter` tab). Nothing is routed anywhere — the button reads "Log demo ticket" and the
   header says "Demo ticket · not routed" — it replaced a hardcoded blotter of invented fills.
 
-The screener (`routes/screener.tsx`) is the fourth surface Category-A work touched, though it
-holds no local store: it filters/sorts the same 1,513-row universe the Universe tab shows
-(search, sector, market-cap band, day move, P/E), re-pricing every row from
-`useQuoteStream()` the same way the portfolio does. It replaced eight hardcoded rows with an
-invented "AI signals" column (`1d3be8d`); there is no signals column now because there is no
-sentiment/flow pipeline behind one.
+The screener was the fourth surface Category-A work touched: it filtered/sorted the same
+1,513-row universe the Universe tab shows (search, sector, market-cap band, day move, P/E),
+re-pricing every row from `useQuoteStream()` the same way the portfolio does. It replaced
+eight hardcoded rows with an invented "AI signals" column (`1d3be8d`); there was no signals
+column even then, because there is no sentiment/flow pipeline behind one.
+
+It no longer exists as a separate route. Once its filter vocabulary and the Universe tab's had
+converged completely (both offering cap band/day move/P-E/sector over the same data), the
+separate tab read as a redundant copy rather than a distinct surface, so `routes/screener.tsx`
+was removed and its filters merged into `universe-table.tsx` -- see `lib/market-filters.ts`
+and `components/market-table-bits.tsx` for the shared pieces both tabs now draw from (Universe
+being the only one left). `server/profile.py`'s `screener_defaults` became `universe_defaults`
+for the same reason.
 
 ### Sector taxonomy and the sector filter
 
@@ -537,32 +544,38 @@ sectors, tagged in `server/config.py`. The values were sourced from the S&P 500/
 constituent tables (with yfinance as the fallback for the handful of non-index names), not
 hand-assigned — see the generation note in that file's history.
 
-Six tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
+Four tabs filter by sector through the shared `components/sector-filter.tsx` control, whose
 option list is always derived from the live rows (`sectorsOf()` → `new Set(rows.map(r => r.s))`),
 never a hardcoded constant, so it reflects exactly what the backend tags and cannot drift
 out of sync with `config.py`:
 
-- **Universe** (`universe-table.tsx`), **Screener**, **Earnings**, **Heatmap** filter their
-  rows/tiles directly on `r.s`.
-- **Feed** (`routes/feed.tsx`) and **News** (`routes/news.tsx`) are not universe grids —
-  their rows are ticks and headlines — so they map to a sector *through* the universe:
-  Feed looks up each `sym`'s sector; News keeps a headline when any ticker it is tagged with
-  is in the chosen sector (wire headlines with no ticker drop out of a specific-sector view,
-  which is intended). The News price-move alerts filter directly on `AlertItem.s`, which the
-  backend already fills from the universe (`routers/news.py`).
+- **Earnings** and **Heatmap** filter their tiles directly on `r.s` through `SectorFilter`.
+  **Universe** (`universe-table.tsx`) filters on the same field but through its own
+  `LabeledSelect` (`market-table-bits.tsx`) instead, paired with the Cap/Move/P-E filters it
+  absorbed from the former Screener tab -- a richer control for a page that needs more than
+  one filter, not a second implementation of the same one.
+- **News** (`routes/news.tsx`) is not a universe grid — its rows are headlines, not
+  tickers — so it maps to a sector *through* the universe: it keeps a headline when any
+  ticker it is tagged with is in the chosen sector (wire headlines with no ticker drop out
+  of a specific-sector view, which is intended). The News price-move alerts filter directly
+  on `AlertItem.s`, which the backend already fills from the universe (`routers/news.py`).
 
 The Portfolio tab consumes the same field for its sector-concentration panel (no filter — a
 book is small enough to read whole).
 
 ### What is still sample data
 
-`components/depth-ladder.tsx` (used on the company page, `routes/company.$symbol.tsx`) is
-the one surface that still fabricates numbers, and it is the model the rest of this section
-followed: a seeded PRNG (`mulberry32`, keyed off the symbol and price) generates bid/ask
-levels around the live price. The panel is titled **"Simulated Depth (L2)"** with the copy
-"Synthetic order book — real L2 data requires a paid market-data feed, not available here"
-directly in the UI. Real L2 is out of scope without a paid feed; this is the honest way to
-show a depth-ladder-shaped panel without one.
+Nothing, as of this writing. Two surfaces used to fabricate numbers and were removed rather
+than kept behind a label: `server/routers/feed.py`'s `_synthetic_bid_ask(price)` (the Live
+Feed tab's bid/ask spread, a formula around the live price, not a real quote) and
+`components/depth-ladder.tsx` (the company page's "Simulated Depth (L2)" panel, a seeded PRNG
+generating an order book around the live price). Both were honestly labeled while they
+existed — the depth ladder said "Synthetic order book — real L2 data requires a paid
+market-data feed" directly in the UI — but honest labeling of a fake number is still a
+narrower guarantee than not showing one, and neither panel's real content (as opposed to its
+fabricated part) was distinguishable from what Overview and the company page already show
+from real data. Real L2 and real NBBO remain out of scope without a paid market-data feed;
+if that is ever bought, wire it here rather than reintroducing a synthetic version of it.
 
 ## 9. Security posture
 
@@ -660,12 +673,60 @@ to be made for real, reading AUTH4 first as its own text says.
 **A separate finding from the same check, unrelated to AUTH7 but worth recording here since it
 surfaced while checking:** the real production database is missing several tables two already-
 merged migrations created — `invite_codes` and `auth_events` (migration 3, the auth-hardening
-plan) and `watchlist_items`/`positions`/`demo_orders` (migration 8, D6). Production's schema is
-behind what the deployed code expects; registration and D6's features would fail against it as
-of this writing. Not fixed here — `server.db.init_db()` run against production is the fix, and
-AUTH1 already means this database is being replaced by a self-hosted Hostinger Postgres, so
-whether it is worth migrating in place versus simply standing up the replacement correctly from
-the start is a deployment-sequencing call, not a code change.
+plan) and `watchlist_items`/`positions`/`demo_orders` (migration 8, D6). **AUTH5's migration 9
+now adds a third gap.** Production's schema is behind what the deployed code expects;
+registration and D6's features would fail against it as of this writing. Not fixed here —
+`server.db.init_db()` run against production is the fix, and AUTH1 already means this database
+is being replaced by a self-hosted Hostinger Postgres, so whether it is worth migrating in place
+versus simply standing up the replacement correctly from the start is a deployment-sequencing
+call, not a code change.
+
+### Row-level security: `app.user_id`, never `auth.uid()` (AUTH6)
+
+**The rule, in one line:** every RLS policy on the application database scopes on
+`current_setting('app.user_id', true)`, and never on `auth.uid()`, `auth.jwt()` or
+`request.jwt.claims`. Those are Supabase-project functions; per AUTH1 the application database
+is a self-hosted Postgres that is not a Supabase project, so they do not exist there and no
+extension supplies them. The single spelling lives in `server/db.py` as `RLS_USER_ID_SETTING`.
+
+**The canonical predicate, and why exactly this shape:**
+
+```sql
+USING (user_id = current_setting('app.user_id', true)::uuid)
+```
+
+The `true` second argument makes an unset setting return `NULL` rather than raising. `user_id =
+NULL` evaluates to `NULL`, not true, so a connection that never set the claim matches **zero**
+rows. It fails closed. `tests/test_rls_policy_shape.py` proves that against a real Postgres
+rather than leaving it as a claim about SQL semantics — including the positive control (a
+scoped connection sees exactly its own rows, so the fail-closed test cannot be passing merely
+because the policy returns nothing to anybody) and an empty-string claim, which is what a bug
+formatting a missing user produces.
+
+**Why AUTH6 is a mechanical ban rather than a review convention.** The failure mode is a chain,
+and every link looks like progress: a copied Supabase policy errors on an unknown function →
+someone stubs the function so the migration applies → the stub returns `NULL` → a `NULL`
+comparison matches no rows, so the app appears broken → the fix for *that* is `USING (true)` →
+which enables RLS and enforces nothing, while reading as protection in `pg_policies` and in
+review. The test scans every migration for all of it, so the chain cannot start.
+
+**Measured, and the reason none of this is switched on yet: the role the application connects
+as has `rolbypassrls = true`.** A role with BYPASSRLS ignores every policy on every table, even
+with `FORCE ROW LEVEL SECURITY` set. So policies added to the current managed instance today
+would be decorative in exactly the sense DB6 warns about. Enabling RLS on real tables is DB5's
+job, and DB5 depends on DB1 (Postgres self-hosted on the VPS, which does not exist yet) and on
+PG8's three separate roles — the application role being a non-superuser, non-BYPASSRLS one is a
+prerequisite for DB5 meaning anything, not a tidiness measure after it.
+`tests/test_rls_policy_shape.py` pins the decorative case as a fact, so it is recorded rather
+than rediscovered.
+
+**The trap waiting for whoever writes DB5's policies: the shape must be PER TABLE, not one
+blanket owner-only rule.** `messages` is participant-scoped (`sender_id` OR `recipient_id`, not
+one owner column). And `users`, `identity_keys` and `one_time_keys` need deliberate
+**cross-user READ** policies, because `routers/keys.py` has to read the *target's* row to
+establish an Olm session — a blanket "you may only see your own rows" policy makes `GET
+/api/keys/claim/{username}` return nothing, and no new E2EE conversation can ever start. That
+is a product outage with a security-shaped cause, which is the hardest kind to diagnose.
 
 All verified 2026-07-19, except the SQL gateway rows (2026-07-20), the XSS row (updated
 2026-07-24), and the auth-hardening rows above (added 2026-07-31, docs/plans/AUTH-HARDENING-PLAN.md).

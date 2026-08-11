@@ -1,8 +1,14 @@
 /**
- * One sector dropdown, shared by every tab that filters the equity universe (Universe,
- * Screener, Earnings, Heatmap). Options are always derived from the live universe rows by
- * the caller, so the list is whatever GICS-11 sectors the backend actually tags -- there is
- * no hardcoded sector list to drift out of sync with `server/config.py`.
+ * One sector dropdown, shared by the tabs that filter the equity universe without needing the
+ * fuller Cap/Move/P-E filter set (News, Earnings, Heatmap). Options are always derived
+ * from the live universe rows by the caller, so the list is whatever GICS-11 sectors the
+ * backend actually tags -- there is no hardcoded sector list to drift out of sync with
+ * `server/config.py`.
+ *
+ * Universe (the former Overview/Screener merge) uses its own `LabeledSelect`
+ * (`market-table-bits.tsx`) instead, captioned and paired with the Cap/Move/P-E filters this
+ * component does not have -- not an oversight, just a different, richer control for a page that
+ * needs more than one filter.
  */
 export function SectorFilter({
   value,
