@@ -33,6 +33,14 @@ services:
       FERC_API_KEY: ${FERC_API_KEY:-}
       EIA_API_KEY: ${EIA_API_KEY:-}
       ZLCG_SEC_USER_AGENT: ${ZLCG_SEC_USER_AGENT:-}
+      # U4 password recovery. Compose forwards ONLY the names listed here -- a variable sitting
+      # in .env without a line of its own never reaches the container, which is exactly how
+      # EMBEDDINGS_API_KEY went missing. Without RESEND_API_KEY the reset endpoint still
+      # answers 200 (it must, or it becomes a membership oracle) and simply mails nothing, so
+      # the omission is invisible from the outside -- see docs/RUNBOOK.md.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      ZLCG_MAIL_FROM: ${ZLCG_MAIL_FROM:-}
+      EMBEDDINGS_API_KEY: ${EMBEDDINGS_API_KEY:-}
     volumes:
       - zlcg-data:/data
     healthcheck:
