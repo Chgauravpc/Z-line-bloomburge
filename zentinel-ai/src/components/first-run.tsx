@@ -41,10 +41,13 @@ export function FirstRun() {
           title="The grid fills in over a few minutes"
           body="The first sweep covers 1,549 tickers. Panels show loading, error or empty states — never a placeholder number standing in for real data."
         />
+        {/* Named the MODEL tab until that tab was retired. The pages are still there, but the
+            first thing a new account reads must not point at a tab that is not on screen -- the
+            AI AGENTS tab is now the door to both, so it is the one to name. */}
         <Item
           icon={<Sparkles className="h-3.5 w-3.5" />}
-          title="Two different AI surfaces"
-          body="The AI console answers questions about what is on screen. The MODEL tab builds Excel workbooks where every derived cell is a live formula."
+          title="Three different AI surfaces"
+          body="The AI console (⌘/Ctrl-J) answers questions about what is on screen. The AI AGENTS tab opens the other two: a modeling agent that returns Excel workbooks of live formulas, and an analyst agent that scores one ticker."
         />
         <Item
           icon={<Keyboard className="h-3.5 w-3.5" />}
