@@ -244,12 +244,29 @@ def set_active(username: str, body: ActiveBody, user=Depends(require_admin)):
             (1 if body.isActive else 0, target["id"]),
         )
         if not body.isActive:
-            # Mirrors admin_cli.deactivate exactly: flip is_active AND sign the account out
-            # everywhere, in the same transaction. auth.user_for_token's `is_active = 1` join
-            # already makes suspension immediate on the next request, but leaving the old
-            # session rows sitting there is a second, differently-behaved suspend path -- the
-            # drift hazard, not a redundancy -- and they would otherwise accumulate (AC7).
-            db.execute("DELETE FROM sessions WHERE user_id = %s", (target["id"],))
+            # Flip is_active AND sign the account out everywhere, in the same transaction.
+            # `auth.user_and_claims_for_access_token`'s `is_active = 1` filter already makes
+            # suspension immediate for HTTP on the very next request; this is what reaches an
+            # already-OPEN WebSocket, which was accepted before the suspension and re-checks
+            # nothing until its token expires.
+            #
+            # AUTH12 changed the mechanism, not the intent. It used to be
+            # `DELETE FROM sessions`; a verified JWT has no row to delete, so revocation is now
+            # `tokens_valid_after` (see auth.revoke_tokens_for_user and migration 10). The
+            # provider's refresh tokens are NOT revoked from here on purpose: that call needs
+            # the target's own access token, which an admin does not have, and it would only
+            # stop new tokens being minted -- which `is_active` already refuses at login.
+            # The same expression auth.revoke_tokens_for_user uses -- start of the NEXT
+            # second, so a token minted during this one is refused too. Written inline rather
+            # than calling that helper because it opens its own connection, and this thread is
+            # holding an open transaction with the advisory lock (the same hazard the
+            # audit.record comment below documents).
+            db.execute(
+                "UPDATE users SET tokens_valid_after = "
+                "    date_trunc('second', now()) + interval '1 second' "
+                "WHERE id = %s",
+                (target["id"],),
+            )
 
     # "deactivated" is already in audit.EVENTS (admin_cli.py's own deactivate emits "admin_cli"
     # with a detail string instead, so this route is its first real emitter). "reactivated" is

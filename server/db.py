@@ -463,6 +463,40 @@ CREATE INDEX idx_identity_key_history_user ON identity_key_history(user_id, rota
 CREATE INDEX idx_demo_orders_user ON demo_orders(user_id, created_at);
 """
 
+_SUPABASE_IDENTITY = """
+-- Migration 10 (AUTH12): the identity provider owns the credential now.
+--
+-- Two changes, and the second one is the interesting one.
+--
+-- `password_hash` stops being NOT NULL. Supabase Auth holds the password after the cutover
+-- (docs/ARCHITECTURE.md Section 9), and `routers/auth.py` no longer writes a hash for a new
+-- account. The column is kept rather than dropped for one reason: AUTH7's snapshot proved
+-- production has zero accounts, but a deployment that ISN'T empty needs its old hashes to
+-- still be there for AUTH7's import path to read. Nothing in the request path reads this
+-- column any more -- if that stops being true, something has grown a second credential.
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+
+-- The one column that keeps "sign out everywhere" honest under a stateless token.
+--
+-- Before AUTH12 revocation was a DELETE: the session row went, and the very next request was
+-- refused. A verified JWT has no row to delete -- it stays cryptographically valid until its
+-- own `exp`, up to an hour away. Revoking Supabase's refresh tokens (`supabase_client.sign_out`
+-- with scope=global) stops NEW access tokens being issued and does nothing about the ones
+-- already out there, so shipping only that would have silently downgraded a control that
+-- currently works instantly.
+--
+-- So: `auth.user_for_access_token` refuses any token whose `iat` predates this timestamp. The
+-- lookup it rides on was already happening (username, app_role and is_active have to be read
+-- from the local projection anyway), which is what makes this free at runtime.
+--
+-- STORED TRUNCATED TO THE SECOND, deliberately. A JWT's `iat` is whole seconds; `now()` has
+-- microseconds. Comparing an `iat` of 12:00:00 against a `tokens_valid_after` of 12:00:00.4
+-- would refuse a token minted in the same second as the revocation -- which is exactly the
+-- token `change_password` mints for the caller who just proved they hold the new password, so
+-- changing your password would sign you out along with everyone else.
+ALTER TABLE users ADD COLUMN tokens_valid_after TIMESTAMPTZ;
+"""
+
 MIGRATIONS = [
     _BASELINE,
     _PROFILES,
@@ -473,6 +507,7 @@ MIGRATIONS = [
     _PORTFOLIO,
     _MESSAGE_LENGTH_BOUND,
     _UUID_USER_KEYS,
+    _SUPABASE_IDENTITY,
 ]
 
 

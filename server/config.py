@@ -1922,11 +1922,12 @@ SESSION_TOUCH_INTERVAL_SEC = 300
 # product is an account-creation surface with no owner.
 REGISTRATION_MODE = _env_str("ZLCG_REGISTRATION_MODE", "invite")
 
-# --- Supabase Auth (AUTH1/AUTH2) --------------------------------------------------------
-# AUTH1: Supabase Auth is now the identity provider (docs/ARCHITECTURE.md Section 9). Not
-# wired into auth.get_current_user yet -- server/supabase_auth.py is a standalone, offline-
-# testable verifier (AUTH11). The cutover itself waits on AUTH12 (how the token reaches the
-# server on a request/WebSocket) and a frontend sign-in flow, neither of which exist yet.
+# --- Supabase Auth (AUTH1/AUTH2/AUTH12) -------------------------------------------------
+# AUTH1: Supabase Auth is the identity provider (docs/ARCHITECTURE.md Section 9). AUTH12 wired
+# server/supabase_auth.py's verifier into auth.get_current_user, so these values are now read
+# on every authenticated request rather than by tests alone. A deployment with SUPABASE_URL
+# unset cannot authenticate anyone -- which is the honest failure, not a fallback: there is
+# deliberately no second credential path (see the Authorization note below).
 SUPABASE_URL = _env_str("SUPABASE_URL", "").rstrip("/")
 # Supabase's issuer is its project URL plus this fixed path. Overridable only because a
 # self-hosted Supabase stack (rare, but real) can put its GoTrue instance somewhere else.
@@ -1941,6 +1942,51 @@ SUPABASE_JWT_ALGORITHMS = [
     a.strip() for a in _env_str("SUPABASE_JWT_ALGORITHMS", "ES256").split(",") if a.strip()]
 SUPABASE_JWKS_CACHE_TTL_SEC = _env_int("SUPABASE_JWKS_CACHE_TTL_SEC", 3600)
 SUPABASE_JWT_CLOCK_SKEW_SEC = _env_int("SUPABASE_JWT_CLOCK_SKEW_SEC", 60)
+
+# --- Supabase Auth, the AUTH12 half: what the server needs to TALK to GoTrue ------------
+# Two keys of the same severity with different blast radii (AUTH14). The anon key is the
+# public one -- it authorises the password grant and the refresh grant and nothing else. The
+# service-role key bypasses every check in the project and is needed for exactly one call,
+# creating a user (`supabase_client.admin_create_user`). Neither ever reaches the browser,
+# because AUTH12 keeps sign-in server-side: there is no Supabase client in the SPA bundle at
+# all, which is what makes AUTH3's "only signInWithPassword may ever be enabled" a structural
+# property rather than a documented intention.
+SUPABASE_ANON_KEY = _env_str("SUPABASE_ANON_KEY", "")
+SUPABASE_SERVICE_ROLE_KEY = _env_str("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_HTTP_TIMEOUT_SEC = _env_int("SUPABASE_HTTP_TIMEOUT_SEC", 10)
+
+# GoTrue's password grant takes an EMAIL. This deployment's identity is a username -- 3-24
+# characters, no email column anywhere in `users` (see docs/ARCHITECTURE.md Section 9's
+# identifier table) -- so the cutover needs a deterministic username -> email mapping, and
+# this is it: `<username>@<domain>`.
+#
+# The default is a `.invalid` domain on purpose, and it is a stronger choice than a domain the
+# deployment owns. RFC 2606 reserves `.invalid` as permanently non-resolvable, so a mistake
+# that would otherwise mail a real person -- a provider-side reset template, a confirmation,
+# an operator pasting the address into a support tool -- cannot deliver anywhere. Nothing here
+# needs deliverability: accounts are created through the admin API with the address
+# pre-confirmed (there is no mailbox to confirm from, and AC5's invite codes are what actually
+# gates registration), and AUTH4 requires the password-reset flow to be app-owned rather than
+# emailed, because only the browser can re-wrap the Olm pickle key.
+#
+# This address is an internal identifier, never a contact address and never shown in the UI.
+# The day real email arrives it arrives as a new, verified column -- not by reinterpreting
+# this one.
+IDENTITY_EMAIL_DOMAIN = _env_str("ZLCG_IDENTITY_EMAIL_DOMAIN", "users.zlcg.invalid")
+
+# The two cookies AUTH12 introduces, named here so no route invents a spelling of its own.
+# `zlcg_at` is the Supabase access token and travels on every request AND on both WebSocket
+# handshakes -- a browser WebSocket cannot send an Authorization header, which is the whole
+# reason this is a cookie. `zlcg_rt` is the refresh token, path-scoped to the one route that
+# uses it so it is not attached to the several hundred other requests a terminal session
+# makes. Both HttpOnly: browser JS never sees either value.
+ACCESS_COOKIE = "zlcg_at"
+REFRESH_COOKIE = "zlcg_rt"
+REFRESH_COOKIE_PATH = "/api/auth/refresh"
+# How long the refresh cookie is kept. Supabase's own refresh tokens do not expire on a
+# schedule the app can read, so this is the app's own ceiling on "stay signed in", matching
+# the 30 days the session cookie it replaces already used.
+REFRESH_COOKIE_MAX_AGE_SEC = _env_int("ZLCG_REFRESH_COOKIE_MAX_AGE_SEC", 30 * 24 * 3600)
 
 # --- Authorization ---------------------------------------------------------------------
 # Deliberately absent: there is no env var that disables authentication. A kill switch for

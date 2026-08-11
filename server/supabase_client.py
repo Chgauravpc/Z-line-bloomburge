@@ -1,0 +1,251 @@
+"""AUTH12: the only module in this repository that talks TO Supabase.
+
+`supabase_auth.py` is the other half of the pair and does the opposite job: it verifies a token
+somebody already has. This module is what obtains one -- the GoTrue calls behind
+`POST /api/auth/login`, `/register`, `/refresh`, `/logout` and the password change.
+
+**Why sign-in is server-side rather than a Supabase client in the browser.** AUTH3 and AUTH4
+concluded that only `signInWithPassword` may ever be enabled, because the Olm pickle key is
+PBKDF2 over the user's password: a magic-link or OAuth sign-in produces a session with no
+password in the browser, and the account's entire message history becomes undecryptable.
+Keeping GoTrue behind this module means there is no client library in the SPA bundle for
+anyone to call `signInWithOAuth` from. That turns a documented rule into a structural one --
+the same reasoning `supabase_auth.verify_supabase_jwt` uses for `alg=none`, which is refused by
+being unrepresentable rather than by a check that could be removed.
+
+**The seam, and why it is not optional.** Every request here goes through the module-level
+`_transport`. `tests/conftest.py` replaces it with an in-process fake GoTrue that mints tokens
+against a locally generated key pair. Without that seam, the 21 test files that authenticate by
+POSTing `/api/auth/register` would each need a live Supabase project and a secret -- destroying
+the offline guarantee AUTH11 exists to protect and CI7 asserts. This is the single decision
+that keeps AUTH12's cutover from being a 21-file change.
+"""
+
+import logging
+from dataclasses import dataclass
+from typing import Callable
+
+import requests
+
+from server import config
+
+log = logging.getLogger("zlcg.supabase")
+
+
+class SupabaseAuthError(Exception):
+    """A credential GoTrue refused, or a request it rejected.
+
+    `status` is GoTrue's HTTP status. Callers map it: a 400/401/403 is the user's problem (a
+    wrong password, a duplicate account) and becomes a 4xx; anything else is ours.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+class SupabaseUnavailable(Exception):
+    """GoTrue could not be reached at all -- DNS, TLS, timeout, a paused project (AUTH15).
+
+    Deliberately a DIFFERENT exception from `SupabaseAuthError`, because AUTH13 requires the
+    two to look different to the user: a refused password is "wrong password" and a provider
+    outage is an explicit "sign-in unavailable" state. Collapsing them is how an outage comes
+    to read as *everyone's password stopped working*.
+    """
+
+
+@dataclass(frozen=True)
+class TokenSet:
+    """What a successful password or refresh grant returns.
+
+    `user_id` is GoTrue's `sub` -- a UUID, and since AUTH5 it is also `users.id` on this side
+    of the boundary (docs/ARCHITECTURE.md Section 9). There is no foreign key between the two
+    databases and there cannot be one; this field is the whole join, carried by hand.
+    """
+
+    access_token: str
+    refresh_token: str
+    expires_in: int
+    user_id: str
+
+
+def email_for_username(username: str) -> str:
+    """The username -> email mapping GoTrue's password grant forces on us.
+
+    See `config.IDENTITY_EMAIL_DOMAIN` for why the default domain is deliberately
+    non-deliverable. Lowercased because GoTrue treats emails case-insensitively and
+    `users.username` does not -- two accounts differing only in case would collide at the
+    provider while looking distinct here, so the collision has to be visible at registration
+    (a 409 from GoTrue) rather than discovered at the first login.
+    """
+    return f"{username.lower()}@{config.IDENTITY_EMAIL_DOMAIN}"
+
+
+def _default_transport(method: str, path: str, *, json: dict | None = None,
+                       params: dict | None = None, headers: dict | None = None) -> dict:
+    if not config.SUPABASE_URL:
+        raise SupabaseUnavailable("SUPABASE_URL is not configured")
+    url = f"{config.SUPABASE_URL}/auth/v1{path}"
+    try:
+        resp = requests.request(
+            method, url, json=json, params=params, headers=headers,
+            timeout=config.SUPABASE_HTTP_TIMEOUT_SEC,
+        )
+    except requests.RequestException as exc:
+        # No status: nothing answered. AUTH13's outage state keys off exactly this branch.
+        raise SupabaseUnavailable(f"could not reach Supabase Auth: {exc}") from exc
+
+    if resp.status_code >= 500:
+        # A 5xx from the provider is an outage from where we stand, not a bad credential.
+        raise SupabaseUnavailable(f"Supabase Auth returned {resp.status_code}")
+
+    try:
+        body = resp.json() if resp.content else {}
+    except ValueError:
+        body = {}
+
+    if resp.status_code >= 400:
+        # GoTrue puts the human-readable reason in one of these three, depending on the
+        # endpoint and version. Never log or re-raise the request body: it holds the password.
+        detail = (body.get("error_description") or body.get("msg")
+                  or body.get("message") or f"HTTP {resp.status_code}")
+        raise SupabaseAuthError(str(detail), status=resp.status_code)
+
+    return body if isinstance(body, dict) else {}
+
+
+# Replaced wholesale by tests. Production never touches this name.
+_transport: Callable[..., dict] = _default_transport
+
+
+def set_transport(transport: Callable[..., dict]) -> None:
+    """Install a different transport -- the fake GoTrue in `tests/conftest.py`, and nothing
+    else. Not a production seam: there is no supported deployment that swaps this out."""
+    global _transport
+    _transport = transport
+
+
+def _anon_headers() -> dict:
+    return {"apikey": config.SUPABASE_ANON_KEY, "Content-Type": "application/json"}
+
+
+def _service_headers() -> dict:
+    """The service-role key, used by exactly one call. Sent as both `apikey` and a bearer
+    because GoTrue's admin endpoints check the Authorization header, while the API gateway in
+    front of a hosted project checks `apikey`."""
+    return {
+        "apikey": config.SUPABASE_SERVICE_ROLE_KEY,
+        "Authorization": f"Bearer {config.SUPABASE_SERVICE_ROLE_KEY}",
+        "Content-Type": "application/json",
+    }
+
+
+def _token_set_from(body: dict) -> TokenSet:
+    access = body.get("access_token")
+    refresh = body.get("refresh_token")
+    user = body.get("user") or {}
+    user_id = user.get("id")
+    if not access or not refresh or not user_id:
+        # A 200 that is missing any of the three is not something to paper over with a default:
+        # it means GoTrue's contract changed, and guessing would mint a session keyed on
+        # nothing. Same rule as the modeling engine's -- a missing value is recoverable, a
+        # plausible wrong one is not.
+        raise SupabaseAuthError("Supabase Auth returned a token response missing required fields")
+    return TokenSet(
+        access_token=str(access),
+        refresh_token=str(refresh),
+        expires_in=int(body.get("expires_in") or 3600),
+        user_id=str(user_id),
+    )
+
+
+def sign_in_with_password(email: str, password: str) -> TokenSet:
+    """The password grant. The ONLY sign-in method this deployment uses -- see the module
+    docstring and AUTH3."""
+    body = _transport(
+        "POST", "/token", params={"grant_type": "password"},
+        json={"email": email, "password": password}, headers=_anon_headers(),
+    )
+    return _token_set_from(body)
+
+
+def refresh(refresh_token: str) -> TokenSet:
+    """Exchange a refresh token for a new access token. Supabase rotates the refresh token on
+    every use, so the caller MUST write back the new one -- see `routers/auth.refresh_session`.
+
+    A note for whoever debugs a burst of 400s here: GoTrue reuse-detects a refresh token, with
+    a short grace interval (`SECURITY_REFRESH_TOKEN_REUSE_INTERVAL`, 10 seconds on a hosted
+    project at the time of writing -- **verify it against the project's own settings before
+    relying on the number**). Two browser tabs refreshing at once land inside that interval and
+    both get the same new token; further apart, one of them is refused and gets signed out.
+    """
+    body = _transport(
+        "POST", "/token", params={"grant_type": "refresh_token"},
+        json={"refresh_token": refresh_token}, headers=_anon_headers(),
+    )
+    return _token_set_from(body)
+
+
+def sign_out(access_token: str, *, scope: str = "global") -> None:
+    """Revoke refresh tokens. `scope="global"` revokes every one for the account.
+
+    **What this does NOT do, and it matters:** an access token already issued stays
+    cryptographically valid until its own `exp`. Revocation here is revocation of the ability
+    to get a NEW one. Immediate refusal of existing tokens is `users.tokens_valid_after` --
+    see `auth.user_for_access_token`.
+
+    Never raises: sign-out is the one operation that must not fail because the provider is
+    unreachable. The cookies are cleared regardless, so the browser is signed out either way,
+    and refusing to clear them because a remote call failed would leave the user looking at a
+    logged-in shell they asked to leave.
+    """
+    try:
+        _transport(
+            "POST", "/logout", params={"scope": scope},
+            headers={**_anon_headers(), "Authorization": f"Bearer {access_token}"},
+        )
+    except (SupabaseAuthError, SupabaseUnavailable):
+        log.warning("Supabase sign-out (scope=%s) failed; cookies cleared anyway", scope)
+
+
+def admin_create_user(email: str, password: str) -> str:
+    """Create the identity and return its `sub`. The one call needing the service-role key.
+
+    `email_confirm=True` because there is no mailbox behind
+    `config.IDENTITY_EMAIL_DOMAIN` to confirm from, and confirmation is not what gates
+    registration here -- AC5's invite codes are, checked before this is ever called.
+    """
+    body = _transport(
+        "POST", "/admin/users",
+        json={"email": email, "password": password, "email_confirm": True},
+        headers=_service_headers(),
+    )
+    user_id = body.get("id")
+    if not user_id:
+        raise SupabaseAuthError("Supabase Auth created a user but returned no id")
+    return str(user_id)
+
+
+def update_password(access_token: str, new_password: str) -> None:
+    """Change the credential, authorised by the caller's own access token.
+
+    The CURRENT password is verified separately, by `sign_in_with_password`, before this is
+    called -- see `routers/auth.change_password`. Relying on the access token alone would make
+    a stolen session sufficient to take an account over permanently, and would also skip the
+    one thing AUTH4 requires: both passwords in hand at the same moment, in the browser, so the
+    Olm pickle key can be re-wrapped.
+    """
+    _transport(
+        "PUT", "/user", json={"password": new_password},
+        headers={**_anon_headers(), "Authorization": f"Bearer {access_token}"},
+    )
+
+
+def delete_user(user_id: str) -> None:
+    """Delete the identity. Service-role, and the second phase of AUTH9's erasure.
+
+    Application data goes first, then this -- see `routers/account.py`. Raises, unlike
+    `sign_out`: an erasure that reports success while the identity survives is the failure
+    AUTH9 exists to prevent, so the caller has to see it.
+    """
+    _transport("DELETE", f"/admin/users/{user_id}", headers=_service_headers())

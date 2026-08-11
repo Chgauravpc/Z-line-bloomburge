@@ -1,3 +1,33 @@
+"""Sign-in, sign-out, and the two cookies AUTH12 introduced.
+
+**The transport decision, stated once here because every route below is a consequence of it.**
+A browser WebSocket cannot send an `Authorization` header, and the ticking grid is the product,
+so the access token has to travel in something a WebSocket handshake carries: a cookie. It is
+`HttpOnly`, so browser JS never reads it, and the server owns the refresh -- which means the
+password grant runs here rather than in a Supabase client in the SPA. See
+`server/supabase_client.py`'s docstring for why keeping that library out of the bundle is the
+point rather than a side effect (AUTH3: only `signInWithPassword` may ever be enabled, because
+the Olm pickle key is PBKDF2 over the password).
+
+**The CSRF consequence, which the register requires be written down.** A cookie is an ambient
+credential, so:
+
+- WebSocket upgrades are protected by AC11's `Origin` check, enforced before `accept()` on both
+  sockets. `SameSite=Lax` does not stop a top-level-initiated cross-site upgrade; that check is
+  the only thing that does.
+- Unsafe HTTP methods are protected by `SameSite=Lax` *and* by `middleware`'s Origin check, so
+  the property is a server behaviour rather than a cookie attribute a future `SameSite=None`
+  (needed the day the SPA and the API are served from different origins) would silently remove.
+- The refresh cookie is path-scoped to `/api/auth/refresh`, so it is not attached to the several
+  hundred other requests a terminal session makes.
+
+**What did NOT change:** the per-IP and per-username rate limits and the lockout (A6), the
+audit records, the invite gate and the virgin-database admin rule (AC5), and the
+indistinguishable-401 property that keeps login from being a username oracle. Those are local
+behaviours GoTrue does not substitute for.
+"""
+
+import logging
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -6,19 +36,16 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from server.auth import (
-    SESSION_COOKIE,
-    SESSION_TTL_DAYS,
-    create_session,
-    delete_session,
-    delete_sessions_for_user,
     get_current_user,
-    hash_password,
-    user_for_token,
+    revoke_tokens_for_user,
+    user_for_access_token,
     valid_username,
-    verify_password,
+    wait_until,
 )
-from server import audit, config, ratelimit
+from server import audit, config, ratelimit, supabase_client
 from server.db import get_db
+
+log = logging.getLogger("zlcg.auth")
 
 router = APIRouter()
 
@@ -26,6 +53,16 @@ router = APIRouter()
 # exists. Any fixed constant works; picked once, must never change (a build mid-rollout with
 # the old value would no longer serialize against one running the new value).
 _BOOTSTRAP_ADMIN_LOCK_KEY = 872341
+
+# One message for every way a credential can be wrong, so login cannot be used to tell an
+# unknown username from a wrong password from a locked-out account (A6, and the property
+# docs/ARCHITECTURE.md's security table calls out by name).
+_BAD_CREDENTIALS = "invalid username or password"
+
+# AUTH13's outage posture, at the one boundary where it becomes an HTTP status. A 503 is what
+# the frontend keys its explicit "sign-in unavailable" state off; a 401 would render as "your
+# password is wrong", which is the confusion RUNBOOK section 4.10 exists to prevent.
+_UNAVAILABLE = "sign-in is temporarily unavailable -- the identity provider could not be reached"
 
 
 class Credentials(BaseModel):
@@ -38,12 +75,40 @@ class MeResponse(BaseModel):
     username: str
 
 
-def _set_session_cookie(response: Response, token: str):
+def _set_auth_cookies(response: Response, tokens: supabase_client.TokenSet) -> None:
+    """Both cookies, on every path that mints or rotates a token.
+
+    `max_age` on the access cookie is the token's own `expires_in`, so the browser drops it at
+    the same moment the server would stop accepting it -- a cookie that outlives its token just
+    turns a clean "signed out" into a 401 on the next click.
+    """
     response.set_cookie(
-        SESSION_COOKIE, token,
+        config.ACCESS_COOKIE, tokens.access_token,
         httponly=True, samesite="lax", secure=config.SESSION_COOKIE_SECURE,
-        max_age=SESSION_TTL_DAYS * 24 * 3600,
+        max_age=tokens.expires_in, path="/",
     )
+    response.set_cookie(
+        config.REFRESH_COOKIE, tokens.refresh_token,
+        # Strict, not Lax: this cookie is only ever sent by our own fetch to our own refresh
+        # route, so there is no cross-site navigation that legitimately needs it.
+        httponly=True, samesite="strict", secure=config.SESSION_COOKIE_SECURE,
+        max_age=config.REFRESH_COOKIE_MAX_AGE_SEC, path=config.REFRESH_COOKIE_PATH,
+    )
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(config.ACCESS_COOKIE, path="/")
+    # The path must match the one it was set with, or the browser keeps the cookie.
+    response.delete_cookie(config.REFRESH_COOKIE, path=config.REFRESH_COOKIE_PATH)
+
+
+def _sign_in(username: str, password: str) -> supabase_client.TokenSet:
+    """The password grant, with the two failure modes kept apart (AUTH13)."""
+    try:
+        return supabase_client.sign_in_with_password(
+            supabase_client.email_for_username(username), password)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
 
 
 @router.post("/api/auth/register", response_model=MeResponse)
@@ -54,11 +119,9 @@ def register(creds: Credentials, request: Request, response: Response):
         raise HTTPException(400, "password must be at least 8 characters")
     if len(creds.password.encode("utf-8")) > 72:
         raise HTTPException(400, "password must be at most 72 bytes")
-    # Migration note: bcrypt 5.0.0 (now pinned, requirements.txt) raises above 72 bytes where
-    # older 4.x truncated silently. An account registered under 4.x with a >72-byte password
-    # got hashed on the truncated prefix; verify_password's checkpw on 5.0.0 now raises on
-    # the full password too, so login() catches ValueError and returns 401 instead of the
-    # truncated match succeeding. That account can still log in with just the first 72 bytes.
+    # The 72-byte bound is no longer bcrypt's (Supabase holds the password now), but it stays:
+    # it is what the login form already advertises, and relaxing it would let an account be
+    # created that a future AUTH7 import into a bcrypt-hashing system could not carry over.
 
     ip = ratelimit.client_ip(request)
     limit, window = config.RL_REGISTER_PER_IP
@@ -69,20 +132,59 @@ def register(creds: Credentials, request: Request, response: Response):
                             headers={"Retry-After": str(decision.retry_after_sec)})
 
     now = datetime.now(timezone.utc).isoformat()
-    # Hashed BEFORE the transaction opens, deliberately: bcrypt is 100-300ms, and the
-    # virgin-database check below must hold the write lock for as short a window as
-    # possible.
-    password_hash = hash_password(creds.password)
+
+    # --- Phase 1: everything that can refuse, BEFORE the identity exists ------------------
+    # Ordering that matters. Creating the Supabase identity first and validating afterwards
+    # would leave an orphan identity behind on every refused registration -- an account that
+    # exists at the provider, has no local projection, and blocks its own username from ever
+    # being registered again (admin_create_user 422s on a duplicate email). So the cheap
+    # refusals happen here, against the local database, and the identity is created only once
+    # they have all passed.
+    with get_db() as db:
+        is_empty = db.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0
+        if not is_empty:
+            if config.REGISTRATION_MODE == "closed":
+                raise HTTPException(403, "registration is closed on this deployment")
+            if config.REGISTRATION_MODE == "invite":
+                if not creds.inviteCode:
+                    raise HTTPException(400, "an invite code is required to register")
+                usable = db.execute(
+                    """SELECT 1 FROM invite_codes
+                       WHERE code = %s AND used_count < max_uses
+                             AND (expires_at IS NULL OR expires_at > %s)""",
+                    (creds.inviteCode, now),
+                ).fetchone()
+                if usable is None:
+                    raise HTTPException(400, "that invite code is not valid")
+        taken = db.execute(
+            "SELECT 1 FROM users WHERE username = %s", (creds.username,)).fetchone()
+        if taken is not None:
+            raise HTTPException(409, "username already taken")
+
+    # --- Phase 2: create the identity ------------------------------------------------------
+    try:
+        user_id = supabase_client.admin_create_user(
+            supabase_client.email_for_username(creds.username), creds.password)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError as exc:
+        # A duplicate at the provider with no local row is the orphan case above, arrived at
+        # some other way (a half-finished registration, a manually created user). Say so
+        # plainly rather than reporting "username already taken", which would send someone
+        # looking for a local row that does not exist.
+        if exc.status in (400, 409, 422):
+            log.warning("Supabase refused to create an identity for %r", creds.username)
+            raise HTTPException(409, "that username cannot be registered on this deployment")
+        raise HTTPException(502, "the identity provider refused to create the account")
+
+    # --- Phase 3: consume the invite and project the identity, atomically ------------------
     bootstrap = False
     try:
         with get_db() as db:
-            # Postgres has no SQLite-style BEGIN IMMEDIATE (a locking MODE, not a lock by
-            # itself) and an empty `users` table has no rows for `SELECT ... FOR UPDATE` to
-            # lock. An advisory lock serializes exactly this critical section across
-            # concurrent transactions instead: without it, two concurrent registrations on an
-            # empty database could both read is_empty=True before either commits, and both
-            # become admin. `_xact` releases it automatically on this transaction's commit or
-            # rollback, so a crashed request can never leave it held.
+            # Postgres has no SQLite-style BEGIN IMMEDIATE and an empty `users` table has no
+            # rows for SELECT ... FOR UPDATE to lock. An advisory lock serializes exactly this
+            # critical section: without it, two concurrent registrations on an empty database
+            # could both read is_empty=True before either commits, and both become admin.
             db.execute("SELECT pg_advisory_xact_lock(%s)", (_BOOTSTRAP_ADMIN_LOCK_KEY,))
             is_empty = db.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"] == 0
 
@@ -97,6 +199,8 @@ def register(creds: Credentials, request: Request, response: Response):
             elif config.REGISTRATION_MODE == "invite":
                 if not creds.inviteCode:
                     raise HTTPException(400, "an invite code is required to register")
+                # Re-checked as an UPDATE, not trusted from phase 1: between the two, someone
+                # else may have taken the code's last use. This is the atomic consume.
                 cur = db.execute(
                     """UPDATE invite_codes SET used_count = used_count + 1
                        WHERE code = %s AND used_count < max_uses
@@ -109,14 +213,29 @@ def register(creds: Credentials, request: Request, response: Response):
             else:  # "open"
                 app_role = "user"
 
-            cur = db.execute(
-                "INSERT INTO users (username, password_hash, created_at, app_role) "
-                "VALUES (%s, %s, %s, %s) RETURNING id",
-                (creds.username, password_hash, now, app_role),
+            # `id` is the provider's `sub`, written explicitly -- the whole join across the
+            # identity boundary, carried by hand because there is no foreign key and cannot be
+            # one (AUTH5, docs/ARCHITECTURE.md Section 9). `password_hash` is NULL: Supabase
+            # holds the credential, and a hash kept here "just in case" would be a second copy
+            # of the one secret this cutover exists to stop storing.
+            db.execute(
+                "INSERT INTO users (id, username, password_hash, created_at, app_role) "
+                "VALUES (%s, %s, NULL, %s, %s)",
+                (user_id, creds.username, now, app_role),
             )
-            user_id = cur.fetchone()["id"]
-    except psycopg.errors.UniqueViolation:
-        raise HTTPException(409, "username already taken")
+    except (HTTPException, psycopg.errors.UniqueViolation) as exc:
+        # Compensate: the identity exists but the local projection does not, so delete it. A
+        # failure HERE is the orphan AUTH9's reconciliation job is for -- logged loudly rather
+        # than swallowed, because nothing else will notice it.
+        try:
+            supabase_client.delete_user(user_id)
+        except Exception:                                # noqa: BLE001 -- see the comment
+            log.error("ORPHANED Supabase identity %s for username %r: created, not projected, "
+                      "and could not be deleted. AUTH9 reconciliation needed.", user_id,
+                      creds.username)
+        if isinstance(exc, psycopg.errors.UniqueViolation):
+            raise HTTPException(409, "username already taken")
+        raise
 
     if bootstrap:
         audit.record("bootstrap_admin", user_id=user_id, username=creds.username, ip=ip)
@@ -126,18 +245,14 @@ def register(creds: Credentials, request: Request, response: Response):
             # Never the code itself -- server/db.py's migration comment and audit.py's
             # docstring both say auth_events.detail must never carry a credential-shaped
             # secret, and a still-valid, multi-use, unexpired invite code is exactly that.
-            # user_id/username already identify who registered; that is what this event is
-            # for. GET /api/admin/invites already exists to see which codes are active.
             audit.record("invite_used", user_id=user_id, username=creds.username, ip=ip)
 
-    token = create_session(user_id, ip=ip, user_agent=request.headers.get("user-agent"))
-    _set_session_cookie(response, token)
+    _set_auth_cookies(response, _sign_in(creds.username, creds.password))
     return MeResponse(username=creds.username)
 
 
 @router.post("/api/auth/login", response_model=MeResponse)
-def login(creds: Credentials, request: Request, response: Response,
-          zlcg_session: Optional[str] = Cookie(default=None)):
+def login(creds: Credentials, request: Request, response: Response):
     ip = ratelimit.client_ip(request)
     ip_limit, ip_window = config.RL_LOGIN_PER_IP
     ip_decision = ratelimit.take(f"login:ip:{ip}", limit=ip_limit, window_sec=ip_window)
@@ -149,11 +264,9 @@ def login(creds: Credentials, request: Request, response: Response,
     username_key = creds.username.lower()
     # peek()'s "count >= limit" and take()'s "count > limit" describe the same boundary --
     # once this pre-check refuses, the failure branch below is never reached again for this
-    # window, so blocked_until's "outlives the window" behaviour is dormant under the
-    # DEFAULT config (window_sec == RL_LOGIN_LOCKOUT_SEC, so it costs nothing here). The
-    # lockout itself is real regardless: the count persists in zlcg.db across a restart, and
-    # a wider window than the lockout would still need a wider RL_LOGIN_FAILS_PER_USERNAME
-    # window to matter.
+    # window. The lockout is app-side on purpose and stays that way after AUTH12: GoTrue's own
+    # limits are per-project and per-IP, and they do not give A6's per-USERNAME lockout or its
+    # 401-not-429 anti-enumeration property.
     fail_limit, fail_window = config.RL_LOGIN_FAILS_PER_USERNAME
     lockout = ratelimit.peek(f"login:user:{username_key}", limit=fail_limit, window_sec=fail_window)
     if not lockout.allowed:
@@ -161,42 +274,99 @@ def login(creds: Credentials, request: Request, response: Response,
         # indistinguishable for a wrong password vs. an unknown user) would break if a
         # lockout only ever showed up for accounts that exist.
         audit.record("login_locked", username=creds.username, ip=ip)
-        raise HTTPException(401, "invalid username or password")
+        raise HTTPException(401, _BAD_CREDENTIALS)
 
+    # The local projection is still consulted, for two things the provider cannot answer:
+    # whether this account is suspended (`is_active`, AC6) and what its username's canonical
+    # spelling is. A suspended account must not be able to obtain a token at all -- refusing it
+    # only on the next request would hand out a working credential to someone already banned.
     with get_db() as db:
         row = db.execute(
-            "SELECT id, username, password_hash, is_active FROM users WHERE username = %s",
+            "SELECT id, username, is_active FROM users WHERE username = %s",
             (creds.username,),
         ).fetchone()
 
-    if row is None or not row["is_active"] or not verify_password(creds.password, row["password_hash"]):
+    def _refusal() -> HTTPException:
+        """Counts the failure, records it, and RETURNS the exception for the caller to raise --
+        rather than raising it itself, so the control flow is visible at every call site (and so
+        the type checker knows `row` is not None past the first one)."""
         ratelimit.take(f"login:user:{username_key}", limit=fail_limit, window_sec=fail_window,
                        block_sec=config.RL_LOGIN_LOCKOUT_SEC)
         audit.record("login_fail", username=creds.username, ip=ip)
-        raise HTTPException(401, "invalid username or password")
+        return HTTPException(401, _BAD_CREDENTIALS)
+
+    if row is None or not row["is_active"]:
+        # Deliberately still calls nothing at the provider: an unknown local username must not
+        # be distinguishable by timing OR by whether a Supabase rate limit starts biting.
+        raise _refusal()
+
+    try:
+        tokens = supabase_client.sign_in_with_password(
+            supabase_client.email_for_username(creds.username), creds.password)
+    except supabase_client.SupabaseUnavailable:
+        # NOT a failed login: no counter is incremented and no lockout progresses, because the
+        # password was never actually judged. Locking someone out of their account because the
+        # provider was down is the AUTH13 failure in its most annoying form.
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError:
+        raise _refusal()
+
+    if str(tokens.user_id) != str(row["id"]):
+        # The provider authenticated somebody, but not the account this username projects. Two
+        # ways to get here, both worth refusing loudly rather than papering over: a local row
+        # whose id was minted before the cutover (AUTH5's own warning), or two usernames
+        # colliding on one synthetic email. Never mint a session on a mismatched identity.
+        log.error("identity mismatch for username %r: provider sub != local users.id",
+                  creds.username)
+        raise HTTPException(409, "this account needs to be re-linked to the identity provider")
 
     ratelimit.clear(f"login:user:{username_key}")
-
-    # Session rotation (A9): a re-login on the same device/browser must not leave a second
-    # live token behind for the same account.
-    existing = user_for_token(zlcg_session)
-    if zlcg_session is not None and existing is not None and existing["id"] == row["id"]:
-        delete_session(zlcg_session)
-
-    token = create_session(row["id"], ip=ip, user_agent=request.headers.get("user-agent"))
-    _set_session_cookie(response, token)
+    _set_auth_cookies(response, tokens)
     audit.record("login_ok", user_id=row["id"], username=row["username"], ip=ip)
     return MeResponse(username=row["username"])
 
 
+@router.post("/api/auth/refresh", status_code=204)
+def refresh_session(response: Response,
+                    zlcg_rt: Optional[str] = Cookie(default=None, alias=config.REFRESH_COOKIE)):
+    """Rotate the access token. The only route the refresh cookie is ever sent to.
+
+    Called by the frontend when a socket closes with 4402 (its token reached `exp`) or 4401, and
+    on nothing else -- there is no timer, because the browser cannot read an HttpOnly cookie's
+    expiry to set one against. That is the trade this transport makes, and it is why the sockets
+    carry a distinct close code rather than reconnect-looping into a 401.
+
+    Not rate-limited: the refresh cookie is itself the bound (an attacker without it gets a 401
+    on the first call), and a limit here would break the legitimate many-tabs case that
+    Supabase's own reuse-detection interval already covers.
+    """
+    if not zlcg_rt:
+        raise HTTPException(401, "not authenticated")
+    try:
+        tokens = supabase_client.refresh(zlcg_rt)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError:
+        # A refused refresh token is terminal: it was revoked, expired, or already rotated
+        # outside the reuse interval. Clear both cookies so the frontend renders the login
+        # screen rather than retrying a credential that will never work again.
+        _clear_auth_cookies(response)
+        raise HTTPException(401, "session expired -- sign in again")
+
+    _set_auth_cookies(response, tokens)
+    return None
+
+
 @router.post("/api/auth/logout")
-def logout(response: Response, zlcg_session: Optional[str] = Cookie(default=None)):
-    if zlcg_session:
-        user = user_for_token(zlcg_session)
-        delete_session(zlcg_session)
+def logout(response: Response,
+           access_token: Optional[str] = Cookie(default=None, alias=config.ACCESS_COOKIE)):
+    """Sign this browser out. Never fails -- see `supabase_client.sign_out`."""
+    if access_token:
+        user = user_for_access_token(access_token)
+        supabase_client.sign_out(access_token, scope="local")
         if user is not None:
             audit.record("logout", user_id=user["id"], username=user["username"])
-    response.delete_cookie(SESSION_COOKIE)
+    _clear_auth_cookies(response)
     return {"ok": True}
 
 
@@ -211,61 +381,68 @@ class PasswordChange(BaseModel):
 
 
 @router.post("/api/auth/password")
-def change_password(body: PasswordChange, zlcg_session: Optional[str] = Cookie(default=None),
+def change_password(body: PasswordChange, response: Response,
+                    access_token: Optional[str] = Cookie(default=None,
+                                                         alias=config.ACCESS_COOKIE),
                     user=Depends(get_current_user)):
+    """Change the credential at the provider, and keep exactly this caller signed in.
+
+    **The current password is re-verified by a real sign-in, not by the access token alone.**
+    GoTrue's `PUT /user` accepts a session as sufficient authority, which would make a stolen
+    cookie enough to take an account over permanently. It is also what AUTH4 needs: both
+    passwords in hand at the same moment.
+
+    Then the interesting part. Under the old session table, "sign out my other sessions but not
+    this one" was a `DELETE ... WHERE token != mine`. There is no per-session granularity in a
+    stateless token, so the equivalent is: revoke everything (`tokens_valid_after`, plus the
+    provider's refresh tokens), then immediately mint a fresh token for this caller with the new
+    password. Order matters -- revoke first, mint second -- or the new token is revoked the
+    moment it is issued.
+    """
     if len(body.newPassword) < 8:
         raise HTTPException(400, "password must be at least 8 characters")
     if len(body.newPassword.encode("utf-8")) > 72:
         raise HTTPException(400, "password must be at most 72 bytes")
+    if not access_token:
+        raise HTTPException(401, "not authenticated")
 
-    with get_db() as db:
-        row = db.execute(
-            "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
-        ).fetchone()
-        if not verify_password(body.currentPassword, row["password_hash"]):
-            raise HTTPException(401, "current password is incorrect")
-        db.execute(
-            "UPDATE users SET password_hash = %s WHERE id = %s",
-            (hash_password(body.newPassword), user["id"]),
-        )
+    email = supabase_client.email_for_username(user["username"])
+    try:
+        supabase_client.sign_in_with_password(email, body.currentPassword)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError:
+        raise HTTPException(401, "current password is incorrect")
 
-    # Every OTHER session for this account is signed out -- a changed password is the
-    # standard signal that a stolen session should stop working, except the one that just
-    # proved it holds the current password.
-    delete_sessions_for_user(user["id"], except_token=zlcg_session)
+    try:
+        supabase_client.update_password(access_token, body.newPassword)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(503, _UNAVAILABLE)
+    except supabase_client.SupabaseAuthError as exc:
+        # The provider's own password policy (length, breach lists) lives here. Pass its reason
+        # through rather than inventing one -- the user has to know what to type instead.
+        raise HTTPException(400, str(exc))
+
+    cutoff = revoke_tokens_for_user(user["id"])
+    supabase_client.sign_out(access_token, scope="global")
+    # Wait for the revocation boundary before asking for the replacement, or the token this
+    # caller is about to be handed is one the cutoff refuses. See auth.revoke_tokens_for_user.
+    wait_until(cutoff)
+    _set_auth_cookies(response, _sign_in(user["username"], body.newPassword))
     audit.record("password_change", user_id=user["id"], username=user["username"])
     return {"ok": True}
 
 
 @router.post("/api/auth/logout-all")
-def logout_all(response: Response, user=Depends(get_current_user)):
-    delete_sessions_for_user(user["id"])
-    response.delete_cookie(SESSION_COOKIE)
+def logout_all(response: Response,
+               access_token: Optional[str] = Cookie(default=None, alias=config.ACCESS_COOKIE),
+               user=Depends(get_current_user)):
+    """Sign out everywhere, including here. Both halves, because either alone is a half-measure:
+    `tokens_valid_after` refuses the access tokens already issued, and the provider-side global
+    sign-out stops new ones being minted from a refresh token."""
+    revoke_tokens_for_user(user["id"])
+    if access_token:
+        supabase_client.sign_out(access_token, scope="global")
+    _clear_auth_cookies(response)
     audit.record("logout_all", user_id=user["id"], username=user["username"])
     return {"ok": True}
-
-
-class SessionOut(BaseModel):
-    createdAt: str
-    lastSeenAt: str | None
-    ip: str | None
-    userAgent: str | None
-
-
-@router.get("/api/auth/sessions", response_model=list[SessionOut])
-def list_sessions(user=Depends(get_current_user)):
-    """The caller's own sessions. Never the token, not even a prefix -- a prefix would
-    narrow a brute force and buy the user nothing they can act on."""
-    with get_db() as db:
-        rows = db.execute(
-            """SELECT created_at, last_seen_at, ip, user_agent FROM sessions
-               WHERE user_id = %s ORDER BY created_at DESC""",
-            (user["id"],),
-        ).fetchall()
-    return [
-        SessionOut(
-            createdAt=r["created_at"], lastSeenAt=r["last_seen_at"], ip=r["ip"],
-            userAgent=(r["user_agent"] or "")[:120] or None,
-        )
-        for r in rows
-    ]

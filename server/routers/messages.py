@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import List
 
@@ -6,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from pydantic import BaseModel, Field
 
 from server import audit, config, pubsub, ratelimit
-from server.auth import SESSION_COOKIE, get_current_user, user_for_token
+from server.auth import get_current_user, user_and_claims_for_access_token
 from server.db import get_db
-from server.middleware import websocket_origin_allowed
+from server.middleware import access_token_ttl_sec, websocket_origin_allowed
+from server.ws_close import WS_FORBIDDEN_ORIGIN, WS_TOKEN_EXPIRED, WS_UNAUTHENTICATED
 
 log = logging.getLogger("zlcg.messages")
 
@@ -215,14 +218,19 @@ async def ws_messages(websocket: WebSocket):
     if not websocket_origin_allowed(
         websocket.headers.get("origin"), websocket.headers.get("host")
     ):
-        await websocket.close(code=4403)
+        await websocket.close(code=WS_FORBIDDEN_ORIGIN)
         return
 
-    token = websocket.cookies.get(SESSION_COOKIE)
-    user = user_for_token(token)
-    if user is None:
-        await websocket.close(code=4401)
+    # AUTH12: a verified Supabase access token out of the cookie, and its claims, because `exp`
+    # bounds how long this socket may stay open. It matters more here than on /ws/quotes: this
+    # is the socket that pushes message frames, so a token that has been revoked -- an account
+    # suspended by AC6, a password changed -- must stop reaching it, and the only bound a
+    # handshake-time check gives is the token's own lifetime.
+    resolved = user_and_claims_for_access_token(websocket.cookies.get(config.ACCESS_COOKIE))
+    if resolved is None:
+        await websocket.close(code=WS_UNAUTHENTICATED)
         return
+    user, claims = resolved
 
     await websocket.accept()
     CONNECTIONS[user["id"]] = websocket
@@ -238,9 +246,21 @@ async def ws_messages(websocket: WebSocket):
         await _deliver_if_still_connected(websocket, user["id"], payload)
 
     await pubsub.bus().subscribe(channel, _deliver)
+    deadline = time.monotonic() + access_token_ttl_sec(claims)
     try:
         while True:
-            frame = await websocket.receive_text()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                log.info("closing /ws/messages client -- access token reached exp")
+                await websocket.close(code=WS_TOKEN_EXPIRED)
+                break
+            try:
+                # Unlike /ws/quotes this socket has no heartbeat, so the timeout here exists
+                # only to wake the loop up at the deadline -- a client that sends nothing for an
+                # hour is normal on the messages socket and must not be treated as gone.
+                frame = await asyncio.wait_for(websocket.receive_text(), timeout=remaining)
+            except asyncio.TimeoutError:
+                continue
             # RL8: this socket is push-only from the server's side; nothing the client sends
             # is ever used. --ws-max-size at the uvicorn layer is the real bound -- this is
             # defense in depth only, in case a future ASGI server ever ignores that flag.

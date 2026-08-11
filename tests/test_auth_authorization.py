@@ -123,7 +123,14 @@ PROTECTED = [
     ("POST", "/api/auth/password", "/api/auth/password",
      {"json": {"currentPassword": "correct-horse-1", "newPassword": "correct-horse-2"}}),
     ("POST", "/api/auth/logout-all", "/api/auth/logout-all", {}),
-    ("GET", "/api/auth/sessions", "/api/auth/sessions", {}),
+    # AUTH12. GET /api/auth/sessions used to be here and is deleted -- nothing writes the
+    # `sessions` table now that Supabase owns the credential, so the route could only ever have
+    # returned an empty array (see tests/test_session_lifecycle.py, which pins the deletion).
+    # POST /api/auth/refresh replaces it in this table. It is not behind the router-level
+    # AUTHENTICATED dependency (the `auth` router never is -- login has to be reachable), so its
+    # 401-without-a-credential comes from its own missing-refresh-cookie check. That is exactly
+    # what makes it worth listing here rather than in PUBLIC: it must never be an open endpoint.
+    ("POST", "/api/auth/refresh", "/api/auth/refresh", {}),
         # D4 (2.7): export/delete-for-me-or-everyone/erasure, added after this table existed --
     # same append-at-the-bottom pattern as the admin/password/sessions block just above.
     ("GET", "/api/account/export", "/api/account/export", {}),

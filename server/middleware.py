@@ -9,6 +9,7 @@ and for the `FileResponse`s `spa.py` returns. A plain ASGI class can mutate the
 import base64
 import hashlib
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -95,6 +96,30 @@ def websocket_origin_allowed(origin: str | None, host: str | None) -> bool:
     if not origin_netloc or host is None:
         return False
     return origin_netloc.lower() == host.lower()
+
+
+def access_token_ttl_sec(claims: dict) -> float:
+    """How long a socket accepted on these claims may stay open (AUTH12).
+
+    A cookie is read once, at the handshake; the socket then outlives the token, which on a
+    default Supabase project expires in an hour. The three candidate answers were: never
+    re-check (a suspended account keeps streaming message frames for as long as its tab is
+    open); re-check periodically over the socket (needs the client to push a fresh token in a
+    frame, which means the token has to be readable by browser JS -- the exact thing an HttpOnly
+    cookie exists to prevent); or bound the socket by the token's own lifetime, which is this.
+
+    Matches AUTH13's decision to the letter -- "an already-signed-in session keeps working until
+    its access token actually expires" -- and needs no new frame type. The client sees close code
+    4402, calls POST /api/auth/refresh, and reconnects with a fresh cookie.
+
+    Returns 0.0 when `exp` is missing or already past, which the caller treats as "close now".
+    `exp` is guaranteed present by `supabase_auth`'s `require` list, so the fallback is for a
+    caller that did not come through it.
+    """
+    exp = claims.get("exp")
+    if exp is None:
+        return 0.0
+    return max(0.0, float(exp) - time.time())
 
 
 _STATIC_HEADERS = (

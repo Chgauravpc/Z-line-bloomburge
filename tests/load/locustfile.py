@@ -58,7 +58,7 @@ from locust import HttpUser, between, events, task
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from server import config  # noqa: E402
-from server.auth import SESSION_COOKIE  # noqa: E402
+from server.config import ACCESS_COOKIE  # noqa: E402
 
 _PASSWORD = os.environ.get("LOCUST_PASSWORD", "locust-load-test-pw1")
 _user_counter = itertools.count(1)
@@ -133,12 +133,12 @@ class QuoteStreamUser(_AuthedHttpUser):
         import websocket  # imported lazily so a plain `pip install -r requirements.txt`
                            # checkout (no locust) never needs it either
 
-        cookie_value = self.client.cookies.get(SESSION_COOKIE)
+        cookie_value = self.client.cookies.get(ACCESS_COOKIE)
         if not cookie_value:
             return  # on_start's register/login failed -- nothing to authenticate the socket with
 
         ws_url = self.host.replace("https://", "wss://").replace("http://", "ws://") + "/ws/quotes"
-        headers = [f"Cookie: {SESSION_COOKIE}={cookie_value}"]
+        headers = [f"Cookie: {ACCESS_COOKIE}={cookie_value}"]
 
         start = time.monotonic()
         try:

@@ -20,7 +20,8 @@ import os
 import psycopg
 import pytest
 
-from server import yf_client
+from server import config, supabase_auth, supabase_client, yf_client
+from tests.fake_gotrue import AUDIENCE, ISSUER, FakeGoTrue
 
 # TEST_DATABASE_URL first (an explicit opt-in for a dedicated test instance), then DATABASE_URL
 # (what CI's postgres service containers actually set -- tests.yml never sets TEST_DATABASE_URL
@@ -33,6 +34,39 @@ TEST_DATABASE_URL = (
     os.environ.get("TEST_DATABASE_URL")
     or os.environ.get("DATABASE_URL")
     or "postgresql://postgres:postgres@localhost:5433/zlcg_test")
+
+
+@pytest.fixture(autouse=True)
+def gotrue(monkeypatch):
+    """AUTH12: an in-process GoTrue for every test, and an offline JWKS for the verifier.
+
+    Autouse rather than opt-in, because after the cutover *any* test that authenticates goes
+    through the identity provider -- there are 21 files that register a user and none of them
+    should have to know that. A test that wants to drive the provider (an outage, a short-lived
+    token, a forged signature) takes this fixture by name; everything else just works.
+
+    `set_jwks_fetcher` is the seam AUTH12 step 1 added to `supabase_auth`. Note it must be a
+    fetcher, not a monkeypatched `_default_fetch_jwks`: that name is only reachable when a caller
+    passes `fetch_jwks=` explicitly, which no request path does.
+    """
+    fake = FakeGoTrue()
+
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://fake-project.supabase.co")
+    monkeypatch.setattr(config, "SUPABASE_JWT_ISSUER", ISSUER)
+    monkeypatch.setattr(config, "SUPABASE_JWT_AUD", AUDIENCE)
+    monkeypatch.setattr(config, "SUPABASE_JWT_ALGORITHMS", ["ES256"])
+    monkeypatch.setattr(config, "SUPABASE_ANON_KEY", "fake-anon-key")
+    monkeypatch.setattr(config, "SUPABASE_SERVICE_ROLE_KEY", "fake-service-role-key")
+
+    previous_transport = supabase_client._transport
+    previous_fetcher = supabase_auth._fetch_jwks
+    supabase_client.set_transport(fake.transport)
+    supabase_auth.set_jwks_fetcher(fake.jwks)
+    try:
+        yield fake
+    finally:
+        supabase_client.set_transport(previous_transport)
+        supabase_auth.set_jwks_fetcher(previous_fetcher)
 
 
 @pytest.fixture(autouse=True)
