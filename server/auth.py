@@ -101,6 +101,33 @@ def revoke_tokens_for_user(user_id: UUID) -> datetime:
     return row["tokens_valid_after"]
 
 
+def mark_signout_pending(user_id: UUID) -> None:
+    """Record that a global sign-out was intended and did not reach the provider (migration 11).
+
+    The other half of `revoke_tokens_for_user`, and the half a review found silently optional.
+    That column refuses the access tokens already issued; only the provider can kill a refresh
+    token, and `POST /api/auth/refresh` consulted nothing local -- so a failed
+    `supabase_client.sign_out` left a held refresh cookie able to re-mint access tokens whose
+    `iat` is NEWER than the cutoff, which `tokens_valid_after` cannot refuse by construction.
+    "Sign out everywhere" and "change my password" both reported success anyway.
+
+    Setting this makes the intent durable rather than best-effort: `routers.auth.refresh_session`
+    refuses every refresh for an account carrying it, and retries the sign-out with the access
+    token it just obtained -- which is the one moment a valid token for that account is in our
+    hands again. Cleared only by that retry succeeding, never by a login: clearing on login would
+    hand the attacker's refresh chain straight back.
+    """
+    with get_db() as db:
+        db.execute("UPDATE users SET pending_signout_at = now() WHERE id = %s", (user_id,))
+
+
+def clear_signout_pending(user_id: UUID) -> None:
+    """Only ever called after a global sign-out has actually succeeded. See above for why that
+    is the only safe trigger."""
+    with get_db() as db:
+        db.execute("UPDATE users SET pending_signout_at = NULL WHERE id = %s", (user_id,))
+
+
 def wait_until(cutoff: datetime) -> None:
     """Block until `cutoff` has passed. Bounded by one second, by construction.
 

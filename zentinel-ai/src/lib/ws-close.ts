@@ -39,11 +39,52 @@ export function actionForCloseCode(code: number): CloseAction {
     case WS_UNAUTHENTICATED:
       // Also a refresh: the access cookie may simply have been dropped by the browser at its
       // max-age while the refresh cookie is still good, which is indistinguishable from here.
-      // The refresh call failing is what turns this into a stop.
+      // A refresh that FAILS turns this into a stop -- and so does a refresh that succeeds and
+      // gets refused again anyway, which is what `RefreshGate` below is for.
       return "refresh";
     case WS_FORBIDDEN_ORIGIN:
       return "stop";
     default:
       return "retry";
+  }
+}
+
+/**
+ * One refresh attempt per failure episode, per socket.
+ *
+ * **The bug this closes, because "refresh then reconnect" is not self-limiting.** A refused
+ * handshake maps to `refresh` above; `POST /api/auth/refresh` consults the refresh cookie and
+ * succeeds; the socket reconnects and is refused *again*, for a reason a new access token cannot
+ * fix. A suspended account (AC6) is the reachable case: the server's handshake filters on
+ * `is_active`, which no amount of token rotation changes. Each fresh close then started a fresh
+ * attempt -- `refreshTokens()` clears its own single-flight in a `finally` -- so the pair looped
+ * with no backoff at all, one GoTrue call and one handshake per turn, on both sockets, for as long
+ * as the tab stayed open. That is the endless-reconnect symptom `actionForCloseCode` was written to
+ * end, arrived at from the other direction.
+ *
+ * `ws-close.test.ts` pins the sequence. Note the plan (AUTH12 section 5.4) already said "ONE
+ * `POST /api/auth/refresh` attempt"; nothing enforced the "one".
+ */
+export class RefreshGate {
+  private spent = false;
+
+  /**
+   * May this close be answered with a refresh? True at most once per episode.
+   *
+   * Consumes the attempt, so a caller must act on `false` by stopping rather than by retrying.
+   */
+  allow(): boolean {
+    if (this.spent) return false;
+    this.spent = true;
+    return true;
+  }
+
+  /**
+   * A socket actually opened, so whatever went wrong is over and the next failure is a new
+   * episode. Called from `onopen` -- not from a successful refresh, which is exactly the event
+   * that is NOT evidence the credential works.
+   */
+  reset(): void {
+    this.spent = false;
   }
 }

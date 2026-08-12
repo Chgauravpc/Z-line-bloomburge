@@ -1,5 +1,5 @@
 import { sessionAuth } from "../session-auth";
-import { actionForCloseCode } from "../ws-close";
+import { actionForCloseCode, RefreshGate } from "../ws-close";
 import { wsUrl } from "./api-client";
 
 export type LiveQuote = { price: number; chg: number; vol?: number };
@@ -43,6 +43,7 @@ class QuotesStream {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshGate = new RefreshGate();
 
   private clearHeartbeat() {
     if (this.heartbeatTimer) {
@@ -70,6 +71,10 @@ class QuotesStream {
         } catch {}
         return;
       }
+      // A socket that actually opened ends the failure episode, so the next refusal gets its own
+      // refresh attempt. Deliberately here and not on a successful refresh: a refresh succeeding
+      // is not evidence the server will accept us.
+      this.refreshGate.reset();
       this.clearHeartbeat();
       this.heartbeatTimer = setInterval(() => {
         try {
@@ -126,6 +131,17 @@ class QuotesStream {
         return;
       }
       if (action === "refresh") {
+        // Bounded to ONE attempt per episode. Without the gate, a refusal a new token cannot fix
+        // -- a suspended account, whose handshake is filtered on is_active -- loops here with no
+        // backoff: refresh succeeds, reconnect is refused, repeat. See RefreshGate.
+        if (!this.refreshGate.allow()) {
+          console.error(
+            `/ws/quotes was refused again (code ${ev.code}) immediately after a successful token ` +
+              `refresh -- not retrying. The server is declining this account, not this token.`,
+          );
+          sessionAuth.revalidate();
+          return;
+        }
         // 4402 is the routine hourly case: the token reached its own exp. Rotate the cookie and
         // reconnect at once rather than waiting out the backoff, so the grid does not visibly
         // stall on something the user did not do.

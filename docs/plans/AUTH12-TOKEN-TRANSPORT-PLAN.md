@@ -584,3 +584,72 @@ what AUTH4 says. That is the most a merge should do. Whoever owns AUTH4 has thre
 accept the loss and warn on the reset screen before the code is sent; gate emailed reset to
 accounts with no message history; or withdraw the emailed flow in favour of the app-owned one AUTH4
 specified — and picking one is a product decision, not a conflict resolution.
+
+---
+
+## 12. What a review of the built code found
+
+Four things, on a suite that was green. Two were confirmed by running them rather than by reading,
+which is the only reason they are here: each one is a case every existing test walked past.
+
+**12.1 · `logout-all` and `change_password` did not revoke, whenever the provider's `/logout`
+failed.** §5.6 reasoned that `tokens_valid_after` plus a global sign-out covered revocation, and it
+does — but only if both halves happen. `supabase_client.sign_out` was written never to raise
+(correct for `POST /api/auth/logout`, where the cookies are cleared either way), both routes
+returned `{"ok": true}` regardless, and **§5.2's refresh route consulted no local state at all**.
+So a held `zlcg_rt` answered `POST /api/auth/refresh` with 204 and `/api/auth/me` with 200 two
+seconds later. `tokens_valid_after` cannot catch this even in principle: the re-minted token's
+`iat` is *newer* than the cutoff. Worse for `change_password`, which is what a user reaches for
+after a suspected compromise — the thief cannot sign in with the old password, but the refresh
+grant never asks for a password at all.
+
+Fixed with `users.pending_signout_at` (migration 11) and a `strict=` flag on `sign_out`: the
+*intent* to revoke is now durable, the refresh route refuses an account carrying it and retries the
+sign-out with the token it just obtained, and the flag clears only when that succeeds — never on a
+login, which would hand the chain back. `logout-all` answers 502 instead of 200 when the remote leg
+fails. **The lesson: a "never raises" helper is a decision about one caller, and it silently
+becomes a decision about every later one.**
+
+**12.2 · A suspended account put both sockets into a hot reconnect loop — the exact symptom §5.4
+was written to end, reached from the other direction.** The handshake refuses with 4401;
+`actionForCloseCode` maps 4401 to `refresh`; the refresh *succeeds*, because it checked no local
+state; the reconnect is refused again. `refreshTokens()` clears its own single-flight in a
+`finally`, and both `onclose` handlers call `connect()` immediately on that path, so there was no
+backoff anywhere in the cycle: one GoTrue call and one handshake per turn, on two sockets, for as
+long as the tab stayed open. §5.4's table did say "**One** `POST /api/auth/refresh` attempt" —
+nothing enforced the "one", and `ws-close.ts` had written the wrong premise into a comment
+("the refresh call failing is what turns this into a stop"), which is what made it look finished.
+
+Fixed at both ends, deliberately: `RefreshGate` bounds it to one attempt per failure episode,
+re-armed by a socket *opening* rather than by a refresh succeeding; and the refresh route now
+refuses a suspended account outright, so an old bundle cannot loop either.
+
+**12.3 · A missing `SUPABASE_ANON_KEY` presented as "invalid username or password", and locked
+accounts out.** `_default_transport` guarded only `SUPABASE_URL` for emptiness and mapped only
+`>= 500` to `SupabaseUnavailable`. An empty `apikey` comes back 401 from the API gateway →
+`SupabaseAuthError` → `login`'s `_refusal()`, which is the indistinguishable 401 **plus an
+increment of the per-username lockout counter**. One unset variable therefore told every user their
+password was wrong and then progressively locked their usernames — inside the code path that goes
+to the most trouble anywhere in this repository to keep an outage from reading as a bad credential.
+The RUNBOOK checklist line ("nobody can log in without all three") was true and did not price
+this. Nothing caught it because `fake_gotrue` ignores the apikey header, which is a reasonable
+fake and an unreasonable amount of trust to place in a checklist.
+
+**12.4 · Migration 10's own comment described the cutoff as truncated DOWN**, i.e. as the
+vulnerability rather than the design, while §10.1 above, `auth.revoke_tokens_for_user` and
+`ARCHITECTURE.md` §9 all correctly said *next* second. It was the sole outlier, and it is the
+artefact a reader hits while looking at the column itself — so the next person to "fix" the
+`+ interval '1 second'` as an off-by-one would have reopened the same-second window `wait_until`
+exists to close. Now corrected, and pinned by a test that reads the migration text and both
+writers' source, so it cannot drift back. This is §10.7's lesson a second time: a comment
+asserting something untrue is what the next reviewer trusts instead of checking.
+
+**Also corrected, minor:** `routers/auth.py` claimed its advisory lock was "the only
+`pg_advisory_xact_lock` use in this codebase" when `routers/admin.py` has two (AC6) — the keys
+share one namespace and must stay distinct, which is exactly what a reader would go there to
+verify.
+
+**What the review did NOT find, worth recording so it is not re-audited:** no way to get a token
+into a log line or an audit row, no query-string path into either socket, no bypass of the Origin
+check, and no case where the `iat`/`wait_until` reasoning of §10.1 is wrong. The transport decision
+and the GoTrue seam both held up under it.

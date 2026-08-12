@@ -141,13 +141,28 @@ class SessionAuthStore {
   }
 
   /**
+   * Re-ask the server who we are, from a `ready` state that `hydrate()` would otherwise skip.
+   *
+   * Needed because a socket can discover that we are no longer accepted while every HTTP call the
+   * shell has made so far still looks fine. A suspended account (AC6) is the case: the handshake is
+   * refused, a token rotation does not help, and without this the shell would sit on a signed-in
+   * terminal whose sockets are dead -- an interface asserting a state that is not true, which is
+   * the `withFallback` failure rule 3.3 exists to forbid. `/api/auth/me` is the authority, so this
+   * goes and asks it and lets the ordinary paths settle to the login screen or to `unavailable`.
+   */
+  revalidate(): void {
+    this.probe = null;
+    this.emit({ status: "checking", username: this.state.username });
+    this.hydrate();
+  }
+
+  /**
    * The "try again" button on the outage screen. Drops back to `checking` and re-probes, so a
    * provider that has come back recovers without a page reload -- and so the button does
    * something visible even when it fails, rather than appearing inert.
    */
   retryAfterOutage(): void {
-    this.emit({ status: "checking", username: this.state.username });
-    this.hydrate();
+    this.revalidate();
   }
 
   async login(creds: Credentials): Promise<void> {
