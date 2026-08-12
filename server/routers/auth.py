@@ -374,17 +374,25 @@ def reset_password(body: ResetPasswordRequest, request: Request):
                 "ORDER BY created_at DESC LIMIT 1",
                 (user["id"],),
             ).fetchone()
-        usable = (
-            pending is not None
-            and pending["expires_at"] > now.isoformat()
-            and pending["attempts"] < config.PASSWORD_RESET_MAX_ATTEMPTS
-        )
-        if usable:
-            db.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = %s",
-                       (pending["id"],))
+        # Nested rather than one `pending is not None and ...` expression purely so the
+        # None-ness is narrowed for every use below; mypy cannot follow narrowing through a
+        # bool, and `Any | None` indexed four times in this function was three real type
+        # errors. The conditions and the order they are evaluated in are unchanged.
+        usable = False
+        if pending is not None:
+            usable = (
+                pending["expires_at"] > now.isoformat()
+                and pending["attempts"] < config.PASSWORD_RESET_MAX_ATTEMPTS
+            )
+            if usable:
+                db.execute("UPDATE password_resets SET attempts = attempts + 1 WHERE id = %s",
+                           (pending["id"],))
 
     if not usable:
         raise invalid
+    # `usable` already established this; the assert is what tells the checker. If the guard
+    # above is ever loosened, this fails loudly rather than 500ing on a live route.
+    assert pending is not None
 
     # Phase 2: the comparison, outside any transaction. bcrypt is 100-300ms of CPU and there
     # is no reason to hold a connection open across it.
