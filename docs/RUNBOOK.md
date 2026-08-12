@@ -937,6 +937,77 @@ deliberately, not something to flip because the code now supports it.
 | Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
 | Confirm the rotation record below is current | AUTH14. Two top-severity secrets now exist (the Supabase service-role key, `DATABASE_URL`); a compromise of either is a full identity-store or full-application-data breach respectively. |
 
+### The AUTH12 cutover, against the real deployment (measured 2026-08-12)
+
+The credential moves from this app's bcrypt hashes to Supabase Auth. The two things that make
+that dangerous are invisible from the code: how many accounts exist, and whether the schema is
+where the incoming build expects. Both were measured directly against production on 2026-08-12,
+so this section records the numbers rather than the method — **re-measure before acting, since
+one registration changes the answer.**
+
+```bash
+# on the VPS. Uses the container's own POSTGRES_USER/POSTGRES_DB, so nothing is guessed.
+docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM users;"'
+docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COALESCE(MAX(version),0) FROM schema_migrations;"'
+```
+
+`schema_migrations` is the real table — `init_db()` reads exactly that expression to decide what to
+apply (`server/db.py`), so it is the same number the app itself computes. There is no
+`schema_version` table, despite the name being the obvious guess.
+
+| Measured 2026-08-12 | Value | What it means for the cutover |
+|---|---|---|
+| `SELECT COUNT(*) FROM users` | **1** | AUTH7's "production is empty" snapshot is no longer literally true, but one account does not justify an import path. See the re-registration step below. |
+| `MAX(version) FROM schema_migrations` | **10** | Current with `main`. **Supersedes ARCHITECTURE.md §9's note that production was missing migrations 3, 8 and 9** — it has since caught up, so `invite_codes` and `auth_events` do exist and the AUTH12 deploy applies only migration 11. |
+| Postgres data volume | `srv_zlcg-pgdata` | A *named* volume, so it survives the container being recreated. An anonymous one (64-hex name) would not, and is the trap to check for after any redeploy that recreates the DB container. |
+
+**Take the backup first, and prove it restorable rather than merely written.** The app image
+(`python:3.13-slim` plus `curl`) has no `pg_dump`; the Postgres container has both tools and
+matching versions by definition:
+
+```bash
+docker exec srv-db-1 sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > ~/zlcg-prod-$(date +%F).dump
+docker exec -i srv-db-1 pg_restore --list < ~/zlcg-prod-$(date +%F).dump | head -20   # must print a TOC
+```
+
+A `--list` that prints a table of contents is the check; file size alone proves nothing. Done
+2026-08-12: 92 TOC entries, dumped from 16.14 by pg_dump 16.14.
+
+**The one existing account cannot log in after the cutover, and that is expected.** Its password is
+a bcrypt hash in `users.password_hash`; Supabase has never heard of it, and nothing in this
+repository imports one — `admin_create_user` sends GoTrue a *plaintext* password, and writing a hash
+into `auth.users` directly is forbidden by AUTH1. Three options, and for a single account the first
+is the right one:
+
+1. **Re-register it.** Check what it owns first, because this is what you lose:
+   ```bash
+   docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+   SELECT u.username, u.app_role,
+          (SELECT COUNT(*) FROM messages m WHERE m.sender_id=u.id OR m.recipient_id=u.id) AS msgs,
+          (SELECT COUNT(*) FROM identity_keys k WHERE k.user_id=u.id) AS e2ee_keys
+   FROM users u;"'
+   ```
+   With no messages and no keys, `DELETE FROM users;` after the cutover empties the table, and the
+   next registration through the UI hits the virgin-database rule and becomes admin again — same
+   username if you want it. The backup above is the undo.
+2. **Lazy migration**, if there are ever enough accounts to matter: keep the bcrypt column, and on
+   the next successful login verify against it and create the Supabase identity with the password
+   the user just typed. The only option that preserves both passwords *and* Olm history, because the
+   browser holds the plaintext at that moment and `rewrapPickleKey` can run. Not built.
+3. **Force recovery for everyone.** Works, and by AUTH4 destroys every account's encrypted message
+   history, since nobody holds the old password to re-wrap the pickle key with. Avoid.
+
+**Deploying is not `git pull`.** Production runs a prebuilt image (`jesseingles/zline-api:latest`
+on `srv-zlcg-1`), so the cutover is: build, push, pull, recreate. The `:latest` tag says nothing
+about which commit is live — `curl /api/healthz` and read `gitSha`, which is baked in from the
+`GIT_SHA` build arg.
+
+**Still outstanding before this can go ahead**, and neither is a code change: a provisioned Supabase
+project with all three keys reachable *inside the container* (see the compose/env note in the
+checklist above — a variable set on the host but not forwarded is silently absent, and the symptom
+is a 503 on every login while `/api/healthz` still reports `ok`), and one real browser login against
+that project, which §3.8 of the AUTH12 plan has always required and which has never been done.
+
 ### Secrets & rotation record (AUTH14)
 
 Two secrets carry the same severity, for different reasons, and each needs a named owner —
