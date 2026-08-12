@@ -656,13 +656,27 @@ usable after re-wrap, verified by a second peer actually decrypting a post-rewra
 wrong-old-password refusal that mutates nothing on disk, and a legacy plaintext row passed
 through untouched.
 
-**Not yet wired into anything, because there is nothing to wire it into yet.** No frontend
-code calls into Supabase for sign-in at all — AUTH12 (WebSocket/cookie token transport) and an
-actual Supabase-backed sign-in UI need to exist first. `rewrapPickleKey` is built and proven
-standalone now, the same way AUTH2's JWT verifier was, so that flow is "call this" rather than
-"invent this alongside everything else it needs." The actual reset-flow UI — the page that
-collects the old and new password together and calls `rewrapPickleKey` before handing off to
-Supabase's own `updateUser` — is separate follow-up work once that UI exists to build.
+**Updated 2026-08-12, after AUTH12 landed.** The paragraph here used to say "no frontend code
+calls into Supabase for sign-in at all"; that is no longer true, and the two password paths
+now differ in a way worth stating precisely, because only one of them can preserve the store:
+
+- **`POST /api/auth/password` (change password) — re-wrap is possible and REQUIRED.** The route
+  deliberately re-verifies the current password with a real sign-in rather than trusting the
+  access token, and its own docstring names AUTH4 as a reason: that is what puts *both*
+  passwords in hand at the same moment. **`rewrapPickleKey` has no callers yet and there is no
+  change-password UI** — so the requirement is unbuilt rather than built wrong. Whoever builds
+  that page must call `rewrapPickleKey(old, new)` **before** posting, and treat a failure there
+  as a reason not to post at all. Skipping it silently destroys every local message, and
+  nothing in the current code will stop them.
+- **`POST /api/auth/reset-password` (emailed recovery, U4) — re-wrap is impossible, so it is
+  disclosed.** No old password exists on that path by construction, so the key cannot be
+  re-derived. The route returns `encryptedMessagesLost: true` unconditionally and
+  `auth-repository.ts` documents it as an expected outcome rather than a failure. That is the
+  honest version of AUTH4's rule: where the store cannot be saved, say so out loud rather than
+  let the user discover an empty thread later.
+
+The primitive itself is unchanged and still proven standalone (`messenger.test.ts`), the same
+way AUTH2's verifier was — so the change-password page is "call this", not "invent this".
 
 **AUTH7 — decided in writing: there are no existing accounts to import, as of 2026-08-10.**
 AUTH7's own text poses this as a real choice — import existing bcrypt hashes into Supabase

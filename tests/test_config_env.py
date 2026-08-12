@@ -261,3 +261,34 @@ def test_every_env_var_the_server_reads_is_documented_in_env_example():
         f".env.example is missing: {sorted(missing)} -- add a `NAME=` line (or a commented-out "
         "one with a one-line explanation) or this test will not catch the next one either"
     )
+
+
+# --- AUTH8: the same check, in the other direction ----------------------------------------
+#
+# The test above catches a setting the server reads and nobody documented. This one catches the
+# opposite, which is the failure AUTH8 actually found: a setting that is DOCUMENTED and read by
+# nothing, because the code that read it was deleted and the paperwork outlived it.
+#
+# Concretely, `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` survived AUTH12's session cutover in `.env.example`
+# and in two RUNBOOK sections. Setting it did nothing at all -- Supabase owns session lifetime
+# now -- so an operator raising it got silence, and anyone debugging a 401 was pointed at a
+# mechanism that no longer existed. A stale knob is not merely untidy: it is a second, wrong
+# answer to "how does this system behave", which is what AUTH8 exists to delete.
+
+# Read by the shell, never by Python, so the detector above cannot see them and never will:
+# `ZLCG_FORWARDED_ALLOW_IPS` is uvicorn's `--forwarded-allow-ips` in the Dockerfile CMD, and
+# `PORT` is that CMD's `--port`. Documented on purpose; exempt on purpose. Same narrow,
+# exact-name shape as `_PROSE_ONLY_EXEMPTION` above.
+_SHELL_ONLY_EXEMPTION = {"ZLCG_FORWARDED_ALLOW_IPS", "PORT"}
+
+
+def test_every_documented_env_var_is_actually_read_by_the_server():
+    documented = _env_names_documented_in_the_template() - _SHELL_ONLY_EXEMPTION
+    read = _env_names_read_by_the_server() | _PROSE_ONLY_EXEMPTION
+    stale = documented - read
+    assert not stale, (
+        f".env.example documents settings nothing reads: {sorted(stale)} -- either the code that "
+        "read them was deleted (remove the entry, and any docs describing the behaviour) or the "
+        "name drifted (fix the spelling). A knob that silently does nothing is worse than a "
+        "missing one: it tells an operator the system behaves a way it does not."
+    )
