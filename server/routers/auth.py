@@ -272,7 +272,7 @@ def register(creds: Credentials, request: Request, response: Response):
             supabase_client.delete_user(str(user_id))
         except Exception:                                # noqa: BLE001 -- see the comment
             log.error("ORPHANED Supabase identity %s for username %r: created, not projected, "
-                      "and could not be deleted. AUTH9 reconciliation needed.", user_id,
+                      "and could not be deleted. Run server/reconcile.py (AUTH9).", user_id,
                       creds.username)
         if isinstance(exc, psycopg.errors.UniqueViolation):
             raise HTTPException(409, "username already taken")

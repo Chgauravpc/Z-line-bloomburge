@@ -92,8 +92,10 @@ def delete_account(body: AccountDeleteRequest, response: Response, user=Depends(
     application rows addressed to an identity that no longer exists. Deleting the identity is not
     optional tidiness -- leaving it behind would permanently block the username from being
     registered again, because `admin_create_user` refuses a duplicate email. The reconciliation
-    JOB that finds orphans in both directions is still AUTH9's work and does not exist yet; this
-    route reports the failure loudly instead.
+    JOB that finds orphans in both directions is `server/reconcile.py` (AUTH9) -- it deletes an
+    identity whose application data is already gone, which is exactly the state a failure here
+    leaves behind. This route still reports the failure loudly rather than relying on it: the
+    job runs on an operator's schedule, and the user in front of you deserves to know now.
     """
     email = supabase_client.email_for_username(user["username"])
     try:
