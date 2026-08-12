@@ -95,7 +95,6 @@ does nothing until uvicorn actually restarts. All default to today's behaviour.
 | `ZLCG_LLM_DAILY_REQUEST_BUDGET_PER_USER` | `12` | Per signed-in user (or per IP). See section 9 for the paid-tier numbers. |
 | `ZLCG_LLM_MODEL` / `ZLCG_LLM_MODEL_FALLBACK` / `ZLCG_LLM_MAX_TOKENS` | today's values | The free-to-paid cutover, section 9. |
 | `ZLCG_RL_LOGIN_PER_IP` / `ZLCG_RL_LOGIN_FAILS_PER_USERNAME` / `ZLCG_RL_LOGIN_LOCKOUT_SEC` / `ZLCG_RL_REGISTER_PER_IP` | `.env.example` | Rate limits; the defaults are sane for a small deployment. |
-| `ZLCG_SESSION_IDLE_TIMEOUT_DAYS` | `7` | A session untouched this long is deleted and the caller re-authenticates. |
 | `ZLCG_AUTH_EVENT_RETENTION_DAYS` | `90` | How long `auth_events` rows live before the housekeeping loop prunes them. |
 | `ZLCG_SEC_USER_AGENT` | *empty* | Mandatory descriptive UA for SEC EDGAR requests — SEC 403s a request without a real, monitored contact. **No address ships as a default**: unset disables the SEC overlay rather than sending someone else's contact, the same way the API-key clients treat a missing key. Format SEC asks for: `Sample Company Name AdminContact@sample.com`. A bare `SEC_USER_AGENT` (no `ZLCG_` prefix) is a different, unread name. |
 | `ZLCG_WORKFLOW_RAIL_ENABLED` | `false` | Sequential-workflow rail (docs/plans/SEQUENTIAL-WORKFLOWS-PLAN.md). Off: `GET /api/profile`'s `workflow` key is empty for everyone. Flip only after walking the plan's section 13.1 browser protocol in a real browser — there is no frontend test suite to catch a regression in the rail otherwise. |
@@ -545,7 +544,7 @@ here because it will otherwise be reported as one.
 | `401 invalid username or password` that does not clear even with the RIGHT password | Per-username lockout (`ZLCG_RL_LOGIN_FAILS_PER_USERNAME`, default 5/15min) — deliberately returns 401, not 429, so a lockout cannot be used to tell which usernames exist. Persists across a restart; it is a row in `zlcg.db`, not a process dict. | Wait out `ZLCG_RL_LOGIN_LOCKOUT_SEC` (default 15 min), or clear it directly: it is the `usage_counters` row with `bucket = 'login:user:<lowercased username>'`. |
 | `403 registration is closed on this deployment` | `ZLCG_REGISTRATION_MODE=closed`. Working as configured. | Mint an invite and set the mode to `invite`, or use `server/admin_cli.py` to create the account directly. |
 | `400 an invite code is required to register` | `ZLCG_REGISTRATION_MODE=invite` (the default) and no code was supplied. | `python -m server.admin_cli mint-invite`, give the code to the person registering. |
-| `401 not authenticated` after being logged in for what felt like a normal amount of time | The idle timeout (`ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7 days of NO requests, not 7 days since login). The session row is deleted, not merely refused — log in again. | Not a bug. Raise the timeout if 7 days is too aggressive for how this deployment is used. |
+| `401 not authenticated` after being logged in for what felt like a normal amount of time | **No longer an app-side idle timeout** — AUTH12 handed session lifetime to Supabase and AUTH8 removed the setting that used to describe this (`ZLCG_SESSION_IDLE_TIMEOUT_DAYS`; if you find it in an old `.env`, it does nothing). Now it is one of: the access token expired and the refresh failed, the account was suspended, or `tokens_valid_after`/`pending_signout_at` refused the token after a "sign out everywhere" or password change. | Check `GET /api/admin/audit` for a suspension or a sign-out event on that account, then have the user sign in again. Session lifetime is a Supabase project setting, not an env var here. |
 | `429` on `/api/keys/publish`, `/api/keys/claim/{username}` or `/api/messages/send` | Per-user rate limits (A6). | Wait for the window (`Retry-After` header). `keys/publish` can also 400 for a per-call or cumulative-unclaimed-keys cap (D8) — that is a different, non-transient refusal. |
 | `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
 | An empty grid under `npm run dev`, with a console error naming code `4403` | AC11's Origin check refusing the WebSocket upgrade. Since AUTH12 both `quotes-stream.ts` and `messages-stream.ts` act on the close code: `4403` stops the retry loop and logs the cause, rather than looping silently on a fixed timer the way it did when this row was first written. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
@@ -956,6 +955,77 @@ deliberately, not something to flip because the code now supports it.
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |
 | Check `/api/admin/audit` (as an admin) | The new place to look when something is wrong with access: failed logins, lockouts, rate-limit refusals, invite use, role changes, key claims. Alongside `/api/stream/health` as a health-check surface. |
 | Confirm the rotation record below is current | AUTH14. Two top-severity secrets now exist (the Supabase service-role key, `DATABASE_URL`); a compromise of either is a full identity-store or full-application-data breach respectively. |
+
+### The AUTH12 cutover, against the real deployment (measured 2026-08-12)
+
+The credential moves from this app's bcrypt hashes to Supabase Auth. The two things that make
+that dangerous are invisible from the code: how many accounts exist, and whether the schema is
+where the incoming build expects. Both were measured directly against production on 2026-08-12,
+so this section records the numbers rather than the method — **re-measure before acting, since
+one registration changes the answer.**
+
+```bash
+# on the VPS. Uses the container's own POSTGRES_USER/POSTGRES_DB, so nothing is guessed.
+docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COUNT(*) FROM users;"'
+docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT COALESCE(MAX(version),0) FROM schema_migrations;"'
+```
+
+`schema_migrations` is the real table — `init_db()` reads exactly that expression to decide what to
+apply (`server/db.py`), so it is the same number the app itself computes. There is no
+`schema_version` table, despite the name being the obvious guess.
+
+| Measured 2026-08-12 | Value | What it means for the cutover |
+|---|---|---|
+| `SELECT COUNT(*) FROM users` | **1** | AUTH7's "production is empty" snapshot is no longer literally true, but one account does not justify an import path. See the re-registration step below. |
+| `MAX(version) FROM schema_migrations` | **10** | Current with `main`. **Supersedes ARCHITECTURE.md §9's note that production was missing migrations 3, 8 and 9** — it has since caught up, so `invite_codes` and `auth_events` do exist and the AUTH12 deploy applies only migration 11. |
+| Postgres data volume | `srv_zlcg-pgdata` | A *named* volume, so it survives the container being recreated. An anonymous one (64-hex name) would not, and is the trap to check for after any redeploy that recreates the DB container. |
+
+**Take the backup first, and prove it restorable rather than merely written.** The app image
+(`python:3.13-slim` plus `curl`) has no `pg_dump`; the Postgres container has both tools and
+matching versions by definition:
+
+```bash
+docker exec srv-db-1 sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > ~/zlcg-prod-$(date +%F).dump
+docker exec -i srv-db-1 pg_restore --list < ~/zlcg-prod-$(date +%F).dump | head -20   # must print a TOC
+```
+
+A `--list` that prints a table of contents is the check; file size alone proves nothing. Done
+2026-08-12: 92 TOC entries, dumped from 16.14 by pg_dump 16.14.
+
+**The one existing account cannot log in after the cutover, and that is expected.** Its password is
+a bcrypt hash in `users.password_hash`; Supabase has never heard of it, and nothing in this
+repository imports one — `admin_create_user` sends GoTrue a *plaintext* password, and writing a hash
+into `auth.users` directly is forbidden by AUTH1. Three options, and for a single account the first
+is the right one:
+
+1. **Re-register it.** Check what it owns first, because this is what you lose:
+   ```bash
+   docker exec srv-db-1 sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+   SELECT u.username, u.app_role,
+          (SELECT COUNT(*) FROM messages m WHERE m.sender_id=u.id OR m.recipient_id=u.id) AS msgs,
+          (SELECT COUNT(*) FROM identity_keys k WHERE k.user_id=u.id) AS e2ee_keys
+   FROM users u;"'
+   ```
+   With no messages and no keys, `DELETE FROM users;` after the cutover empties the table, and the
+   next registration through the UI hits the virgin-database rule and becomes admin again — same
+   username if you want it. The backup above is the undo.
+2. **Lazy migration**, if there are ever enough accounts to matter: keep the bcrypt column, and on
+   the next successful login verify against it and create the Supabase identity with the password
+   the user just typed. The only option that preserves both passwords *and* Olm history, because the
+   browser holds the plaintext at that moment and `rewrapPickleKey` can run. Not built.
+3. **Force recovery for everyone.** Works, and by AUTH4 destroys every account's encrypted message
+   history, since nobody holds the old password to re-wrap the pickle key with. Avoid.
+
+**Deploying is not `git pull`.** Production runs a prebuilt image (`jesseingles/zline-api:latest`
+on `srv-zlcg-1`), so the cutover is: build, push, pull, recreate. The `:latest` tag says nothing
+about which commit is live — `curl /api/healthz` and read `gitSha`, which is baked in from the
+`GIT_SHA` build arg.
+
+**Still outstanding before this can go ahead**, and neither is a code change: a provisioned Supabase
+project with all three keys reachable *inside the container* (see the compose/env note in the
+checklist above — a variable set on the host but not forwarded is silently absent, and the symptom
+is a 503 on every login while `/api/healthz` still reports `ok`), and one real browser login against
+that project, which §3.8 of the AUTH12 plan has always required and which has never been done.
 
 ### Secrets & rotation record (AUTH14)
 
