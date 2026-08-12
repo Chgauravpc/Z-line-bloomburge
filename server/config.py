@@ -1917,12 +1917,21 @@ SPA_SHELL_NAME = "_shell.html"
 # never come back. **Set it True for any deployment behind TLS** -- see RUNBOOK §9.
 SESSION_COOKIE_SECURE = _env_bool("ZLCG_SESSION_COOKIE_SECURE", False)
 
-# --- Sessions (A9) ---------------------------------------------------------------------
-# SESSION_TTL_DAYS stays in auth.py where it already lives (30).
-SESSION_IDLE_TIMEOUT_DAYS = _env_int("ZLCG_SESSION_IDLE_TIMEOUT_DAYS", 7)
-# A write per request would be a write per grid poll. 300s means a live session is touched
-# at most twelve times an hour, which is far below the idle timeout's resolution.
-SESSION_TOUCH_INTERVAL_SEC = 300
+# --- Sessions (A9, retired by AUTH12; removed by AUTH8) ---------------------------------
+# `SESSION_IDLE_TIMEOUT_DAYS`, `SESSION_TOUCH_INTERVAL_SEC` and `SESSION_TTL_DAYS` used to live
+# here and in auth.py. AUTH12 deleted the code that read them -- Supabase owns session lifetime
+# now -- and AUTH8 removed the settings themselves.
+#
+# **Deleting them is the point, not tidiness.** The code was gone, but `ZLCG_SESSION_IDLE_TIMEOUT_DAYS`
+# was still documented in `.env.example` and RUNBOOK still explained a 401 in terms of it, so the
+# app went on advertising an idle timeout it no longer enforced: an operator raising the value got
+# silence, and anyone debugging a 401 was sent after a mechanism that no longer exists. That is
+# exactly AUTH8's "two different answers to 'is this session valid'" -- surviving as configuration
+# after the second implementation was deleted. Session lifetime is a Supabase project setting now;
+# see docs/ARCHITECTURE.md Section 9.
+#
+# `tests/test_config_env.py::test_every_documented_env_var_is_actually_read_by_the_server` is what
+# stops a knob outliving its code this way again.
 
 # --- Registration (A5) -----------------------------------------------------------------
 # 'invite' | 'closed' | 'open'. Defaults to invite: an open endpoint on a pre-launch
