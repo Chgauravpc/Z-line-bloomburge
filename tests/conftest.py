@@ -113,3 +113,37 @@ def zlcg_db(monkeypatch):
     reset_zlcg_schema()
     monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
     return TEST_DATABASE_URL
+
+
+def force_cookie(client, name: str, value: str, path: str = "/") -> None:
+    """Replace a cookie on a TestClient instead of adding a second one with the same name.
+
+    **Not a tidiness helper -- a correctness one.** `client.cookies.set(name, value)` with no
+    domain does NOT overwrite the cookie the server's `Set-Cookie` already put in the jar: httpx
+    keys cookies on (domain, path, name), and the two differ in domain, so both survive and BOTH
+    are sent on the next request. Which one the server reads out of the `Cookie` header is not
+    deterministic -- that is why four auth tests passed on Python 3.13 and failed on 3.10 from the
+    same commit.
+
+    The direction that matters is the quiet one: `httpx.Cookies.get()` resolves the pair to the
+    SERVER's value, so a test that crafts an expired or foreign-signed token can end up
+    authenticating with the perfectly valid cookie `register()` set, and pass for exactly the
+    wrong reason. A socket-refusal test that cannot fail proves nothing.
+
+    **Delete-then-set, rather than setting a matching domain.** The obvious fix -- pass
+    `domain="testserver"`, TestClient's host -- is wrong, and measurably so: cookiejar stores a
+    dotless host as `testserver.local`, so that produces a THIRD cookie rather than a replacement.
+    `delete(name)` removes it whatever domain it was stored under, which is the only form that
+    does not depend on guessing that detail correctly.
+    """
+    client.cookies.delete(name)
+    client.cookies.set(name, value, path=path)
+    # Asserted, not assumed. The whole failure this exists to stop is invisible from the call
+    # site -- an extra cookie of the same name changes nothing a test can see until the server
+    # picks the other one. This postcondition catches a wrong "replacement" immediately, which
+    # is precisely what the `domain="testserver"` attempt above needed and did not have.
+    matching = [c for c in client.cookies.jar if c.name == name]
+    assert len(matching) == 1, (
+        f"{len(matching)} cookies named {name!r} after force_cookie: "
+        f"{[(c.domain, c.path) for c in matching]}")
+    assert matching[0].value == value

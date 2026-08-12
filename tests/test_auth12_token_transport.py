@@ -28,6 +28,7 @@ from server.ws_close import (
     WS_TOKEN_EXPIRED,
     WS_UNAUTHENTICATED,
 )
+from tests.conftest import force_cookie
 
 CREDS = {"username": "socket_probe", "password": "correct-horse-1"}
 
@@ -97,7 +98,7 @@ def test_a_spent_refresh_token_is_401_and_clears_both_cookies(client):
     stale = client.cookies.get(config.REFRESH_COOKIE)
     assert client.post("/api/auth/refresh").status_code == 204     # rotates, spending `stale`
 
-    client.cookies.set(config.REFRESH_COOKIE, stale)
+    force_cookie(client, config.REFRESH_COOKIE, stale, path=config.REFRESH_COOKIE_PATH)
     res = client.post("/api/auth/refresh")
     assert res.status_code == 401
     set_cookies = " ".join(res.headers.get_list("set-cookie"))
@@ -264,7 +265,8 @@ def test_a_socket_whose_token_already_expired_is_refused_at_the_handshake(app, g
     # An hour past expiry, not ten seconds: SUPABASE_JWT_CLOCK_SKEW_SEC is 60 by default, so a
     # token that expired moments ago is still accepted ON PURPOSE (clock drift between this box
     # and Supabase's). Testing at -10s would have been testing the leeway, not the expiry.
-    client.cookies.set(config.ACCESS_COOKIE, gotrue.mint_access_token(user_id, ttl_sec=-3600))
+    force_cookie(client, config.ACCESS_COOKIE,
+                 gotrue.mint_access_token(user_id, ttl_sec=-3600))
 
     with pytest.raises(WebSocketDisconnect) as caught:
         with client.websocket_connect("/ws/quotes"):
@@ -283,7 +285,7 @@ def test_a_foreign_signed_token_is_refused_on_both_sockets(app, gotrue, path):
     client = TestClient(app)
     client.post("/api/auth/register", json=CREDS)
     user_id = gotrue.id_for(supabase_client.email_for_username(CREDS["username"]))
-    client.cookies.set(config.ACCESS_COOKIE, gotrue.foreign_access_token(user_id))
+    force_cookie(client, config.ACCESS_COOKIE, gotrue.foreign_access_token(user_id))
 
     with pytest.raises(WebSocketDisconnect) as caught:
         with client.websocket_connect(path):
