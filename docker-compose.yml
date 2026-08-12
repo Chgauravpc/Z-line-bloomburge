@@ -48,40 +48,6 @@ services:
       # deployment from the outside. See docs/RUNBOOK.md.
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       ZLCG_MAIL_FROM: ${ZLCG_MAIL_FROM:-}
-      # AUTH12. THE FIRST THREE ARE REQUIRED: sign-in is a server-side call to GoTrue now, so a
-      # container without them cannot authenticate anybody -- every login answers 503 while
-      # /api/healthz still reports "ok", because liveness deliberately touches no upstream. That
-      # is the exact "looks like a healthy deployment" failure the comment above describes, and
-      # it is worse here than for semantic search: the terminal is unusable, not degraded.
-      #
-      # Until this block existed these were unreachable from a compose deploy -- set in the
-      # operator's shell, silently absent inside the container. `docs/RUNBOOK.md`'s TLS-deploy
-      # checklist already listed them as required; this is the half that makes setting them work.
-      SUPABASE_URL: ${SUPABASE_URL:-}
-      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:-}
-      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
-      # The rest are optional in the sense that each has a working default in server/config.py --
-      # an empty value here falls through to it (`_env_str`/`_env_int`/`_env_bool` all treat ""
-      # as unset). They are forwarded because a production deployment genuinely needs to choose
-      # them, and could not:
-      #   SESSION_COOKIE_SECURE -- defaults FALSE. Both AUTH12 cookies carry bearer credentials;
-      #     behind TLS this should be `true`, or the browser will also send them over plain HTTP.
-      #   TRUST_PROXY_IP -- defaults FALSE, which is right when nothing is in front. Behind a
-      #     reverse proxy it means every per-IP rate limit keys on the PROXY's address, so all
-      #     callers share one bucket. Only set it true for a proxy you control (A6).
-      #   REGISTRATION_MODE -- defaults `invite`; the operator has to be able to close it.
-      #   HSTS_ENABLED / CSP_MODE -- A7's headers, off and report-only by default on purpose.
-      #   IDENTITY_EMAIL_DOMAIN -- AUTH12's username->email mapping; the `.invalid` default is
-      #     deliberate, but a deployment may need its own.
-      #   WS_ALLOWED_ORIGINS -- only needed when the browser's origin differs from `Host`
-      #     (AC11). Note it also governs cross-origin HTTP writes since AUTH12.
-      ZLCG_SESSION_COOKIE_SECURE: ${ZLCG_SESSION_COOKIE_SECURE:-}
-      ZLCG_TRUST_PROXY_IP: ${ZLCG_TRUST_PROXY_IP:-}
-      ZLCG_REGISTRATION_MODE: ${ZLCG_REGISTRATION_MODE:-}
-      ZLCG_HSTS_ENABLED: ${ZLCG_HSTS_ENABLED:-}
-      ZLCG_CSP_MODE: ${ZLCG_CSP_MODE:-}
-      ZLCG_IDENTITY_EMAIL_DOMAIN: ${ZLCG_IDENTITY_EMAIL_DOMAIN:-}
-      ZLCG_WS_ALLOWED_ORIGINS: ${ZLCG_WS_ALLOWED_ORIGINS:-}
     volumes:
       - zlcg-data:/data
     healthcheck:
