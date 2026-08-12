@@ -46,9 +46,9 @@ function SignInUnavailable() {
           Sign-in unavailable
         </div>
         <p className="text-sm text-muted-foreground">
-          The identity provider could not be reached, so sign-in and session renewal are
-          temporarily unavailable. Market data and the rest of the terminal are unaffected for
-          anyone already signed in.
+          The identity provider could not be reached, so sign-in and session renewal are temporarily
+          unavailable. Market data and the rest of the terminal are unaffected for anyone already
+          signed in.
         </p>
         <p className="text-xs text-muted-foreground">
           This is an outage, not a problem with your password. Nothing has been signed out.

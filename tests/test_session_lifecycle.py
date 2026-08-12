@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from server import config, db
 from server.routers import auth as auth_router
+from tests.conftest import force_cookie
 
 CREDS = {"username": "session_probe", "password": "correct-horse-1"}
 
@@ -134,7 +135,7 @@ def test_a_token_minted_before_the_cutoff_is_refused_even_though_it_is_unexpired
     # Minted a full minute BEFORE the cutoff, so there is no clock-resolution ambiguity.
     import time as _time
     stale = gotrue.mint_access_token(str(user_id), issued_at=int(_time.time()) - 60)
-    registered.cookies.set(config.ACCESS_COOKIE, stale)
+    force_cookie(registered, config.ACCESS_COOKIE, stale)
     assert registered.get("/api/auth/me").status_code == 401
 
 
@@ -151,7 +152,7 @@ def test_a_token_minted_after_the_cutoff_still_works(registered, gotrue):
     wait_until(cutoff)
 
     fresh = gotrue.mint_access_token(str(user_id))
-    registered.cookies.set(config.ACCESS_COOKIE, fresh)
+    force_cookie(registered, config.ACCESS_COOKIE, fresh)
     assert registered.get("/api/auth/me").status_code == 200
 
 
