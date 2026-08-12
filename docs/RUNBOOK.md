@@ -548,7 +548,9 @@ here because it will otherwise be reported as one.
 | `401 not authenticated` after being logged in for what felt like a normal amount of time | The idle timeout (`ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7 days of NO requests, not 7 days since login). The session row is deleted, not merely refused — log in again. | Not a bug. Raise the timeout if 7 days is too aggressive for how this deployment is used. |
 | `429` on `/api/keys/publish`, `/api/keys/claim/{username}` or `/api/messages/send` | Per-user rate limits (A6). | Wait for the window (`Retry-After` header). `keys/publish` can also 400 for a per-call or cumulative-unclaimed-keys cap (D8) — that is a different, non-transient refusal. |
 | `403 admin access required` on any `/api/admin/*` route | Signed in, but `users.app_role != 'admin'`. | `python -m server.admin_cli grant-admin <username>`, or have an existing admin `PUT /api/admin/users/<username>/role`. |
-| An empty grid under `npm run dev`, with the socket reconnecting forever and **no console error naming a cause** | AC11's Origin check refusing the WebSocket upgrade (`4403`) — but `quotes-stream.ts` and `messages-stream.ts` both ignore the close code in `onclose` and just retry on a fixed timer, so this does not look like an origin problem. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
+| An empty grid under `npm run dev`, with a console error naming code `4403` | AC11's Origin check refusing the WebSocket upgrade. Since AUTH12 both `quotes-stream.ts` and `messages-stream.ts` act on the close code: `4403` stops the retry loop and logs the cause, rather than looping silently on a fixed timer the way it did when this row was first written. | Set `ZLCG_WS_ALLOWED_ORIGINS=http://localhost:8080` (see the dev-setup note above) — it is required for the split dev server, not optional. |
+| An empty grid plus a console error saying a socket **"was refused again … immediately after a successful token refresh"** | The account is suspended (`users.is_active = 0`). The token is fine and rotating it changes nothing, because both handshakes filter on `is_active` — so the client stops after one refresh attempt (`RefreshGate`) and re-checks `/api/auth/me`, which lands on the login screen. Before that gate existed this looped with no backoff, one GoTrue call per turn. | Intended, if the suspension was. To reinstate: `PUT /api/admin/users/<username>/active` with `{"isActive": true}` as an admin — that is the only door, since `admin_cli.py` has `deactivate` and no matching `activate`. |
+| `POST /api/auth/logout-all` returns **502** with `"revocation … deferred"` | The local half succeeded (every existing access token is refused from now on) but Supabase could not be reached to kill the refresh tokens. Recorded in `users.pending_signout_at`, so it is deferred rather than lost: the next `POST /api/auth/refresh` for that account is refused **and** retries the revocation, which clears the flag once it lands. | Nothing, if you can wait — it completes automatically as soon as the provider is reachable, and no surviving refresh token can be used in the meantime. Retry the call if you want it confirmed. Check `§4.9` if the provider is paused. |
 
 ### 4.9 Supabase project paused — everything looks healthy and no one can log in (AUTH15)
 
@@ -591,18 +593,33 @@ rather than an improvised one:**
   something is wrong and is telling me*, which is the entire point of writing this down before
   it happens instead of after. This applies equally to a brand-new sign-in attempted during
   the outage — refused with the same explicit state, not a generic error.
-- **This is a decision to build against, not something already built.** No frontend code
-  implements the explicit state yet, and no code path yet calls Supabase for anything live —
-  see `server/supabase_auth.py`'s own docstring (AUTH2) for why the verifier is not wired into
-  a request path yet. Recorded here first so whoever builds the frontend sign-in flow is
-  building toward a decided answer, not inventing one under time pressure during AUTH12's work.
+- **Built by AUTH12, 2026-08-11.** This section was written as a decision to build against; the
+  build has landed. `SessionState` in `zentinel-ai/src/lib/session-auth.ts` carries a third
+  status, `unavailable`, and `LoginGate` renders an explicit "sign-in unavailable" screen for it
+  — checked *before* the signed-out branch, because an outage can hit someone already signed in
+  (a refresh that failed) as easily as someone signing in fresh, and both need the explicit
+  state rather than a login form that cannot succeed. A "try again" button re-probes, so a
+  provider that comes back recovers without a page reload.
 
-**Verification, once there is something to verify:** block the Supabase host at the firewall
-on a scratch deploy. A signed-in session should keep working until its token's natural expiry;
-a new sign-in attempt should show the explicit state; and this should page someone — which
-depends on OBS6 (uptime monitoring) actually being wired up, itself still an open vendor
-decision (§3 above). Until both the frontend sign-in flow and OBS6 exist, this verification
-step cannot be run for real; recorded here so it is not forgotten once they do.
+**How the two failure modes are told apart, since everything above depends on it:**
+`server/supabase_client.py` raises `SupabaseUnavailable` (DNS, TLS, timeout, 5xx, a paused
+free-tier project) separately from `SupabaseAuthError` (a credential GoTrue judged and refused).
+The routers map the first to **503** and the second to **401**, and the frontend keys the explicit
+state off the 503. Collapsing them is how an outage comes to read as *everyone's password stopped
+working*. One consequence worth knowing: an outage does **not** advance the per-username lockout
+counter, because the password was never actually judged — pinned by
+`test_an_outage_does_not_count_as_a_failed_login_attempt`.
+
+**Verification — now runnable, and still not run for real.** Block the Supabase host at the
+firewall on a scratch deploy. Expect: a signed-in session keeps working until its token's natural
+expiry (nothing in the request path calls the provider — the JWT verifier works off a cached
+JWKS); a new sign-in attempt shows the explicit state; both sockets close with 4402 at expiry and
+then fail to refresh, leaving the same explicit state rather than an endless reconnect loop. The
+paging half still depends on OBS6 (uptime monitoring), which remains an open vendor decision (§3
+above). The application behaviour is covered offline by
+`tests/test_auth12_token_transport.py::test_an_already_signed_in_caller_keeps_working_during_an_outage`;
+what the firewall test adds is proof that a real network partition presents the same way as the
+fake's `unavailable` flag.
 
 ---
 
@@ -923,14 +940,17 @@ deliberately, not something to flip because the code now supports it.
 
 | Do this | Why |
 |---|---|
-| Set `ZLCG_SESSION_COOKIE_SECURE=true` | The session cookie is `HttpOnly` and `SameSite=Lax` but **not** `Secure` by default, so a plain-HTTP request to the same host would carry it. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Read at import (section 1) — needs a restart, not just an edited `.env`. Pinned by `tests/test_auth_session.py`. |
+| Set `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` | **Nobody can log in without all three** (AUTH12). Sign-in is a server-side call to GoTrue, so the anon key authorises the password and refresh grants and the service-role key is needed to create an account. There is deliberately no fallback credential path: a deployment missing these has a terminal nobody can enter, rather than one quietly accepting something weaker. |
+| Confirm the service-role key is **not** in the built bundle | `grep -r "$SUPABASE_SERVICE_ROLE_KEY" zentinel-ai/dist` must find nothing (AUTH14). It should be structurally impossible — AUTH12 keeps sign-in server-side precisely so no Supabase client exists in the SPA — but a key in a JS bundle is a full identity-store compromise no server-side control can catch after the fact, so check rather than trust. |
+| Set `ZLCG_SESSION_COOKIE_SECURE=true` | Marks **both** auth cookies `Secure` (`zlcg_at` and `zlcg_rt`, AUTH12), so a plain-HTTP request to the same host cannot carry either. Off by default only because dev is on `http://127.0.0.1`, where a Secure cookie never comes back. Read at import (section 1) — needs a restart, not just an edited `.env`. Pinned by `tests/test_auth_session.py`, which asserts it per-cookie so the two cannot drift apart. |
+| Set `ZLCG_WS_ALLOWED_ORIGINS` if the browser's origin differs from `Host` | AC11's Origin check is what makes a cookie-authenticated WebSocket safe against cross-site hijacking, and AUTH12 depends on it — `SameSite=Lax` does not stop a top-level-initiated cross-site upgrade. Get it wrong and both sockets refuse with 4403; since AUTH12 the frontend surfaces that in the console and stops retrying rather than looping silently, but it still means no grid. |
 | Set `ZLCG_HSTS_ENABLED=true` | Own flag, not tied to the cookie setting — an HSTS header from a dev box would pin every other project on that host to HTTPS. |
 | Enforce the CSP **only after checking it in a browser** | `ZLCG_CSP_MODE` defaults to `report`. The policy (`server/middleware.py`) was derived by reading the built shell, not by loading it — flip to `enforce` only after opening the terminal with the report-only header active, checking the MSG tab (Olm needs `'wasm-unsafe-eval'`) and a chart panel (Recharts needs `style-src 'unsafe-inline'`), and seeing a clean console. Record here once done: **not yet verified in a browser as of this writing.** |
 | Set `ZLCG_TRUST_PROXY_IP=true` **only** if the reverse proxy in front sets `X-Forwarded-For` itself | An unconditionally trusted XFF defeats every per-IP rate limit (login, register) with one request header. Off by default for exactly that reason. |
 | Decide `ZLCG_REGISTRATION_MODE` | `invite` (default) needs `admin_cli.py mint-invite` per person; `closed` once everyone is in; `open` only for a deployment that genuinely wants self-serve signup (see the Supabase-adoption trigger table below). |
 | Confirm Supabase backups/PITR are actually configured for this project | §5.1 — accounts, sessions and E2EE key material live there now. Backups are a dashboard setting, not automatic just because the project exists. |
 | **Upgrade the Supabase project to the Pro plan** | AUTH15. A free-tier project pauses after roughly a week of inactivity. Under the pre-AUTH1 architecture that only cost a rebuildable cache; now that Supabase Auth is the sole identity provider, a paused project means **nobody can log in, including the admin** — see §4.9 for the symptom. Free tier is fine during the build, where a pause is survivable and just means restarting it from the dashboard; it is not fine once this is the only door into the terminal. Do this before the first real user, not after the first support ticket. |
-| **Disable every Supabase sign-in method except email+password** | AUTH3/AUTH4. Magic Link, every OAuth provider, phone/SMS OTP, and SAML SSO must be OFF in the Supabase project's Auth settings — each one either never puts the plaintext password in the browser at all or replaces it through a channel this app's code never sees, and the Olm pickle key (and everything it decrypts, permanently) is derived from that password. See ARCHITECTURE.md §9's AUTH3/AUTH4 entries. Not yet confirmed done as of this writing. |
+| **Disable every Supabase sign-in method except email+password** | AUTH3/AUTH4. Magic Link, every OAuth provider, phone/SMS OTP, and SAML SSO must be OFF in the Supabase project's Auth settings — each one either never puts the plaintext password in the browser at all or replaces it through a channel this app's code never sees, and the Olm pickle key (and everything it decrypts, permanently) is derived from that password. See ARCHITECTURE.md §9's AUTH3/AUTH4 entries. Not yet confirmed done as of this writing. **AUTH12 narrowed the exposure without removing this step**: sign-in now runs server-side and there is no Supabase client in the SPA bundle, so nothing in this application can *initiate* one of those flows. What the dashboard setting still guards is a flow started outside the app — a provider-hosted page, a reset email, a link someone is sent. Leave them off. |
 | Bootstrap the first admin | The very first registration on an empty database becomes one automatically. On an EXISTING database, `python -m server.admin_cli grant-admin <username>` instead. |
 | Confirm `/` returns HTML, not `{"service":"zlcg-api"}` | The latter means `npm run build` did not run; `dist/client` is gitignored and never arrives from `git pull`. |
 | Check `/api/stream/health` and watch a WS frame arrive | Proves the proxy forwarded the upgrade. A broken upgrade is invisible in the HTML. |

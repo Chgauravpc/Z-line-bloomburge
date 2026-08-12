@@ -3,8 +3,8 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
-from server import audit
-from server.auth import SESSION_COOKIE, get_current_user, verify_password
+from server import audit, config, supabase_client
+from server.auth import get_current_user
 from server.db import get_db
 
 log = logging.getLogger("zlcg.account")
@@ -84,14 +84,28 @@ def delete_account(body: AccountDeleteRequest, response: Response, user=Depends(
     keep their rows -- user_id/created_by are nulled instead of deleting the row outright,
     which is exactly what those columns being nullable was for (server/db.py's
     _AUTH_HARDENING comment on auth_events).
-    """
-    with get_db() as db:
-        row = db.execute(
-            "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
-        ).fetchone()
-        if not verify_password(body.password, row["password_hash"]):
-            raise HTTPException(401, "password is incorrect")
 
+    **AUTH12 made this cross two databases, so the order is now load-bearing.** The password is
+    verified by the identity provider (this app no longer holds one), application data is deleted
+    first, and the identity is deleted last. That order is AUTH9's: a crash between the phases
+    leaves an identity with no application data, which is recoverable and detectable, rather than
+    application rows addressed to an identity that no longer exists. Deleting the identity is not
+    optional tidiness -- leaving it behind would permanently block the username from being
+    registered again, because `admin_create_user` refuses a duplicate email. The reconciliation
+    JOB that finds orphans in both directions is still AUTH9's work and does not exist yet; this
+    route reports the failure loudly instead.
+    """
+    email = supabase_client.email_for_username(user["username"])
+    try:
+        supabase_client.sign_in_with_password(email, body.password)
+    except supabase_client.SupabaseUnavailable:
+        raise HTTPException(
+            503, "account deletion is temporarily unavailable -- the identity provider could "
+                 "not be reached")
+    except supabase_client.SupabaseAuthError:
+        raise HTTPException(401, "password is incorrect")
+
+    with get_db() as db:
         db.execute("UPDATE auth_events SET user_id = NULL WHERE user_id = %s", (user["id"],))
         db.execute("UPDATE invite_codes SET created_by = NULL WHERE created_by = %s", (user["id"],))
         db.execute(
@@ -105,6 +119,21 @@ def delete_account(body: AccountDeleteRequest, response: Response, user=Depends(
         db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
         db.execute("DELETE FROM users WHERE id = %s", (user["id"],))
 
-    response.delete_cookie(SESSION_COOKIE)
+    # Phase two, across the boundary. Raises on failure rather than reporting success: an
+    # erasure that leaves the identity alive is the exact failure AUTH9 exists to prevent, and
+    # the application data is already gone by here, so silence would be the worst outcome.
+    try:
+        supabase_client.delete_user(str(user["id"]))
+    except (supabase_client.SupabaseAuthError, supabase_client.SupabaseUnavailable):
+        log.error("ORPHANED Supabase identity %s (%r): application data deleted, identity not. "
+                  "AUTH9 reconciliation needed.", user["id"], user["username"])
+        audit.record("account_deleted", username=user["username"],
+                     detail="application data deleted; identity deletion FAILED")
+        raise HTTPException(
+            502, "your data was deleted but the identity provider could not be reached to "
+                 "remove the login -- this has been logged for an administrator")
+
+    response.delete_cookie(config.ACCESS_COOKIE, path="/")
+    response.delete_cookie(config.REFRESH_COOKIE, path=config.REFRESH_COOKIE_PATH)
     audit.record("account_deleted", username=user["username"])
     return {"ok": True}

@@ -8,7 +8,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server import config, db
-from server.auth import SESSION_COOKIE
 from server.routers import account as account_router
 from server.routers import auth as auth_router
 from server.routers import messages as messages_router
@@ -56,11 +55,15 @@ def test_export_lists_the_callers_sessions_but_never_a_token(app):
 
     res = client.get("/api/account/export")
     body = res.json()
-    assert len(body["sessions"]) == 1
+    # AUTH12: nothing writes `sessions` any more (Supabase owns the credential), so the export's
+    # own session list is empty rather than one-per-login. Kept in the payload rather than
+    # dropped: a deployment that predates the cutover still has rows there, and an export that
+    # silently omitted them would be an incomplete answer to a GDPR request.
+    assert body["sessions"] == []
 
-    # Same rule /api/auth/sessions already enforces (test_auth_session.py) -- a token is a
-    # live credential, not a historical record, so it must never round-trip through export.
-    assert cookies[SESSION_COOKIE] not in res.text
+    # The rule that has not changed -- a token is a live credential, not a historical record, so
+    # it must never round-trip through export.
+    assert cookies[config.ACCESS_COOKIE] not in res.text
 
 
 def test_export_includes_messages_from_both_sides_of_a_conversation(app):

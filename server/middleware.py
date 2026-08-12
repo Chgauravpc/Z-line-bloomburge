@@ -9,10 +9,12 @@ and for the `FileResponse`s `spa.py` returns. A plain ASGI class can mutate the
 import base64
 import hashlib
 import re
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
+from starlette.responses import JSONResponse
 
 from server import config
 
@@ -97,6 +99,30 @@ def websocket_origin_allowed(origin: str | None, host: str | None) -> bool:
     return origin_netloc.lower() == host.lower()
 
 
+def access_token_ttl_sec(claims: dict) -> float:
+    """How long a socket accepted on these claims may stay open (AUTH12).
+
+    A cookie is read once, at the handshake; the socket then outlives the token, which on a
+    default Supabase project expires in an hour. The three candidate answers were: never
+    re-check (a suspended account keeps streaming message frames for as long as its tab is
+    open); re-check periodically over the socket (needs the client to push a fresh token in a
+    frame, which means the token has to be readable by browser JS -- the exact thing an HttpOnly
+    cookie exists to prevent); or bound the socket by the token's own lifetime, which is this.
+
+    Matches AUTH13's decision to the letter -- "an already-signed-in session keeps working until
+    its access token actually expires" -- and needs no new frame type. The client sees close code
+    4402, calls POST /api/auth/refresh, and reconnects with a fresh cookie.
+
+    Returns 0.0 when `exp` is missing or already past, which the caller treats as "close now".
+    `exp` is guaranteed present by `supabase_auth`'s `require` list, so the fallback is for a
+    caller that did not come through it.
+    """
+    exp = claims.get("exp")
+    if exp is None:
+        return 0.0
+    return max(0.0, float(exp) - time.time())
+
+
 _STATIC_HEADERS = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
@@ -105,6 +131,55 @@ _STATIC_HEADERS = (
     ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cross-Origin-Resource-Policy", "same-origin"),
 )
+
+
+_UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+class CrossOriginWriteGuard:
+    """AUTH12: refuse a state-changing request whose `Origin` is not ours.
+
+    The HTTP half of what AC11 already does for WebSocket upgrades, and it exists because AUTH12
+    made the credential ambient again: an `HttpOnly` cookie is attached by the browser to any
+    request that reaches this origin, including one a third-party page caused.
+
+    **`SameSite=Lax` already covers this today, so why add anything?** Because it is a cookie
+    attribute, and the day the SPA and the API are served from different origins — which is the
+    normal end state for this deployment — the fix will be `SameSite=None`, and that silently
+    removes the only protection. This makes the property belong to the server, where removing it
+    has to be deliberate. Two mechanisms guarding one thing is usually the drift hazard rule §3.7
+    warns about; here they fail in opposite directions (Lax is bypassed by a config change, this
+    is bypassed by nothing) and the second costs one comparison.
+
+    **A missing `Origin` is allowed**, for exactly the reasons `websocket_origin_allowed`
+    documents: every browser sends one on a cross-origin write, so a request without one is not a
+    browser and cannot be the confused deputy this stops. Refusing it would break non-browser
+    clients, `curl`, and every existing test — starlette's `TestClient` sends no Origin.
+
+    Safe methods are untouched: a cross-origin GET reads nothing an attacker can see (the
+    same-origin policy stops them reading the response), and gating them would break the SPA's own
+    prerendered fetches.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in _UNSAFE_METHODS:
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers", [])}
+        if not websocket_origin_allowed(headers.get("origin"), headers.get("host")):
+            response = JSONResponse(
+                status_code=403,
+                content={"detail": "cross-origin request refused"},
+            )
+            await response(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:

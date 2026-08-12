@@ -69,7 +69,7 @@ prices progressively and bound memory, not for locking.
 | `config.py` | 1371 | All tunables and the 1,513-ticker universe (S&P Composite 1500 + headline 100). No secrets. |
 | `cache.py` | 34 | The dict, plus `updated_at` timestamps used for staleness headers |
 | `db.py` | 321 | `zlcg.db` connection helper (Postgres/Supabase — see its module docstring) |
-| `auth.py` | 156 | bcrypt hashing, session cookie issue/verify |
+| `auth.py` | ~150 | Verifies the Supabase access token from a cookie and resolves the local `users` projection (AUTH12). No password handling — there is no bcrypt call left in this application |
 | `models.py` | 107 | Pydantic response models |
 
 ### Data clients (one per upstream)
@@ -592,8 +592,8 @@ if that is ever bought, wire it here rather than reintroducing a synthetic versi
 
 | Concern | Handling |
 |---|---|
-| Passwords | bcrypt, `auth.py` |
-| Sessions | Opaque token in an HttpOnly cookie, row in `sessions`; destroyed on logout. Idle sessions (no request in `ZLCG_SESSION_IDLE_TIMEOUT_DAYS`, default 7) are deleted rather than merely refused; a live session is touched at most every `SESSION_TOUCH_INTERVAL_SEC` (300s) so a grid poll is not a write on every request |
+| Passwords | **Supabase Auth holds them** (AUTH1/AUTH12). This application never stores, hashes or compares one; sign-in is a server-side call to GoTrue (`server/supabase_client.py`), which is also what keeps the provider's API keys out of the browser. `users.password_hash` still exists as a nullable column for AUTH7's import path to read, and nothing writes it |
+| Sessions | A Supabase access token in an `HttpOnly` cookie (`zlcg_at`, `Path=/` so it reaches both WebSocket handshakes) plus a path-scoped `SameSite=Strict` refresh cookie (`zlcg_rt`). Verified locally on every request — signature, pinned algorithm, issuer, audience, `exp` — against a cached JWKS. Expiry is the provider's (one hour by default); immediate revocation, which a stateless token cannot do on its own, is `users.tokens_valid_after` (§9's AUTH12 entry). The `sessions` table is no longer part of the credential path |
 | Username enumeration | Login returns 401 for both bad password and unknown user, **and** for a locked-out username (A6) — a 429 that only ever appeared for real accounts would hand the property back |
 | Message content | E2EE via Olm; the server stores ciphertext only and cannot read it |
 | One-time keys | Consumed exactly once, then claims return `null`. Publishing is capped per call and cumulatively per account (D8); claiming is rate-limited and audited — exhausting a victim's keys cannot be prevented (claiming one is the protocol) but is now slowed and visible |
@@ -849,6 +849,94 @@ it's the join.
 | Password, credential verification, session/JWT issuance and refresh | Supabase Auth (`auth.users`, `auth.sessions`) | The VPS never stores a password or verifies one. It verifies a JWT's signature (AUTH2). |
 | `sub` claim (a UUID) — the durable identity | Supabase Auth | **Is `users.id` on the VPS since AUTH5** (migration 9), and the key every application table references. Plain `uuid` columns with no foreign key to Supabase, because there cannot be one. |
 | Everything a user has done, sent, saved, or been assigned in this product | VPS Postgres | Supabase never sees it. There is nothing in the Supabase project a VPS query could join to it even by accident. |
+| **The email address GoTrue signs in with** (AUTH12) | Derived, owned by neither | `<username>@ZLCG_IDENTITY_EMAIL_DOMAIN`, computed by `supabase_client.email_for_username`. GoTrue's password grant requires an email; this deployment's identity is a username and `users` has no email column. It is an internal identifier, **never a contact address and never shown in the UI** — the default domain is a `.invalid` one (RFC 2606, permanently non-resolvable) so a mistake cannot mail a real person. |
+
+### AUTH12 — how the token reaches the server, decided 2026-08-11
+
+**The server proxies sign-in to GoTrue and sets two `HttpOnly` cookies.** `zlcg_at` carries the
+access token at `Path=/`, so it travels on every request *and* on both WebSocket handshakes;
+`zlcg_rt` carries the refresh token, `SameSite=Strict` and path-scoped to `/api/auth/refresh`.
+A browser WebSocket cannot send an `Authorization` header, and the ticking grid is the product,
+so the credential has to live in something a handshake carries.
+
+**Why that, rather than a Supabase client in the browser with a short-TTL ticket in the socket
+subprotocol.** The deciding argument is AUTH3, not convenience. Only `signInWithPassword` may
+ever be enabled here, because the Olm pickle key is PBKDF2 over the user's password and an
+OAuth or magic-link session makes every stored message permanently undecryptable. With
+`@supabase/supabase-js` in the bundle, breaking that is a one-line frontend change that looks
+like a feature. With sign-in behind `server/supabase_client.py` there is no client library to
+call — a structural guarantee rather than a documented one, the same shape of argument
+`verify_supabase_jwt` uses for `alg=none`. It also keeps both API keys server-side (AUTH14) and
+left `stream.py` and `messages.py` reading a cookie exactly as they already did.
+
+**The CSRF consequence, since the credential is now ambient.** Three controls carry it: AC11's
+`Origin` check before `accept()` on both sockets (`SameSite=Lax` does not stop a
+top-level-initiated cross-site upgrade — this is the only thing that does); `SameSite=Lax` plus
+the server-side Origin check on unsafe HTTP methods, so the protection survives a future
+`SameSite=None`; and the refresh cookie's path scope, so it is absent from every request except
+the one route that needs it.
+
+**A socket's authority is bounded by its token's `exp`.** The cookie is read once, at the
+handshake, and the socket then outlives the token. Rather than never re-checking (a suspended
+account would keep receiving message frames for as long as its tab is open) or pushing a fresh
+token over the socket (which would require the token to be readable by browser JS, defeating
+`HttpOnly`), the handshake schedules a close at `exp` with code **4402**, distinct from 4401 so
+the client refreshes and reconnects silently instead of showing a login screen. That is AUTH13's
+decision — "keeps working until its access token actually expires" — expressed in code.
+
+**Revocation is `users.tokens_valid_after` (migration 11).** A verified JWT has no row to delete,
+and Supabase's global sign-out only stops *new* tokens being minted, so on its own it would have
+silently downgraded a control that works instantly today (AC6's suspend, AC7's sign-out-
+everywhere). The cutoff is stored as the **start of the next second**: `iat` has one-second
+resolution, so an exactly-now cutoff would leave every token minted during that same second
+valid — including one an attacker obtained moments before the victim pressed the button.
+`change_password` therefore waits for that boundary before minting the caller's replacement, or
+it would hand back a token its own revocation refuses.
+
+**That column is only half of revocation, and a review found the other half silently optional.**
+It refuses the access tokens already issued; only the provider can kill a *refresh* token, and
+`supabase_client.sign_out` deliberately never raised. So when that remote call failed,
+`logout-all` and `change_password` still reported success while a held refresh cookie re-minted a
+working access token — whose `iat` is newer than the cutoff, and therefore not refusable by it
+even in principle. Measured, not theorised: `/api/auth/me` answered 200 two seconds after "sign
+out everywhere", and the same after a password change, which is the canonical remedy for a stolen
+session.
+
+The intent to revoke is now durable (`users.pending_signout_at`, migration 11). Those two callers
+pass `strict=True`, and a failure is recorded rather than logged and forgotten:
+`POST /api/auth/refresh` refuses every refresh for an account carrying the flag **and** retries
+the global sign-out with the access token it has just obtained — the one moment a valid token for
+that account is back in our hands. Succeeding there kills every refresh chain for the account, so
+the flag comes off only then, never on a successful login (clearing it on login would hand the
+attacker's chain straight back). The result converges: as soon as the provider is reachable, the
+revocation lands, and the legitimate owner pays at most one extra sign-in. `logout-all` returns
+**502** rather than `{"ok": true}` when the remote leg fails, because the one thing it promises is
+the part that did not happen.
+
+**`POST /api/auth/refresh` therefore reads the local projection, and must keep doing so.** Before
+that review it consulted no local state at all, which was two bugs rather than one: the second was
+that a *suspended* account refreshed forever, and since the handshake filters on `is_active`, both
+sockets' `4401 → refresh → reconnect` became an unbounded loop with no backoff — one GoTrue call
+and one handshake per turn, for as long as the tab stayed open. The client half of that fix is
+`RefreshGate` in `zentinel-ai/src/lib/ws-close.ts`: one refresh attempt per failure episode,
+re-armed by a socket actually opening and *not* by a refresh succeeding, because only the first is
+evidence that the server accepts this account.
+
+**What this settled of AUTH8, per feature.** AC5's invite gate **wins and stays** (GoTrue has no
+concept of an invite code). AC7's session table **loses**: `create_session`, `delete_session`,
+`delete_sessions_for_user`, `user_for_token` and `GET /api/auth/sessions` are deleted, because a
+route that could only ever return `[]` is rule §3.3's `withFallback` failure in a new costume.
+AC8's password change **stays app-owned**, because AUTH4 needs both passwords in the browser at
+one moment to re-wrap the pickle key. Rate limiting and the per-username lockout stay app-side:
+GoTrue's limits are per-project and give neither A6's per-username lockout nor its
+401-not-429 anti-enumeration property.
+
+**Registration spans both databases, so its order is load-bearing.** Refuse cheaply against the
+local database first, then create the identity, then consume the invite and insert the projection
+atomically — with a compensating delete if that last phase fails. Creating the identity first
+would leave an orphan behind on every refused registration, and because `admin_create_user`
+refuses a duplicate email, that orphan would permanently block its own username. Account deletion
+runs the same boundary in AUTH9's order: application data first, identity last.
 
 **AUTH5 — the local `users` row survives, as a projection.** AUTH5 poses this as a decision;
 the answer is forced. `routers/messages.py` joins `users` to turn sender/recipient ids into

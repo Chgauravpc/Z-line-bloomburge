@@ -1,149 +1,239 @@
-import hashlib
+"""Who is calling, and whether they may.
+
+**AUTH12 changed the answer to the first question.** This module used to own the credential:
+`create_session` minted a 32-byte opaque token, stored its SHA-256 in `sessions`, and
+`user_for_token` looked it up on every request. Supabase Auth owns the credential now (AUTH1,
+docs/ARCHITECTURE.md Section 9), so what remains here is verification plus the local
+projection -- see `user_and_claims_for_access_token`, which is the single place a request's
+identity is established.
+
+What went, and why it is a deletion rather than a deprecation: `create_session`,
+`delete_session`, `delete_sessions_for_user`, `user_for_token` and the token hash they shared.
+Keeping them would have left a second, differently-behaved answer to "is this session valid"
+sitting next to the real one -- AUTH8's stated failure, and the app would have believed its own.
+`sweep_expired_sessions` survives on purpose: the `sessions` TABLE still exists (migration 6's
+rule is append-only, and AUTH7's import path may still need what is in it on a deployment that
+isn't empty), so the janitor that prunes rows nothing writes any more still has a job.
+
+`hash_password` and `verify_password` went with them. **There is no bcrypt PASSWORD path left in
+this application**, and that is the point rather than a side effect: a password-hashing helper
+sitting here unused is the seed of the second credential path AUTH8 warns about, and the next
+person needing "just a quick local password check" would find it. `admin_cli.py reset-password` --
+the last caller -- now sets the password at the provider, where it actually lives, instead of
+writing a `users.password_hash` no code path reads.
+
+**Narrowed from "no bcrypt anywhere" when U4 merged**, and the narrowing is deliberate rather than
+a concession. U4's emailed recovery hashes its six-digit code at rest, which is a real requirement
+(a `password_resets` table read out of a backup must not hand over live codes) and is not a
+credential this application verifies logins against. So bcrypt stays, for that one job, behind
+`hash_reset_code` / `verify_reset_code` -- named for what they do so that nobody can reach for them
+as a password check, which is the actual property AUTH8 wanted. `bcrypt` therefore also stays in
+`requirements.txt`.
+"""
+
 import re
-import secrets
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
 import bcrypt
 from fastapi import Cookie, Depends, HTTPException
 
-from server import audit, config
+from server import config, supabase_auth
 from server.db import get_db
 
-SESSION_COOKIE = "zlcg_session"
-SESSION_TTL_DAYS = 30
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,24}$")
-
-
-def _hash_token(token: str) -> str:
-    """One-way digest of a session token, for storage in `sessions.token` (tracker D1).
-
-    Storing the raw bearer token would mean a leaked database dump handed over a working,
-    unexpired login for every account -- the single highest-value secret in the table. Hashing
-    it the same way passwords already are (one-way, looked up by matching the hash of what the
-    caller presents) means a stolen `sessions` table yields nothing usable: SHA-256 of a
-    32-byte `secrets.token_urlsafe` value is not invertible and not worth brute-forcing. Plain
-    SHA-256 (not bcrypt) is correct here, unlike passwords: the input already has 256 bits of
-    entropy from `secrets.token_urlsafe`, so there is no low-entropy guessing to slow down --
-    only a lookup key to compute. This still matters on Postgres/Supabase, which encrypts the
-    database at rest by default -- that protects the disk, not a database dump or a leaked
-    connection string, which is exactly the scenario this hash defends against.
-    """
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def valid_username(username: str) -> bool:
     return bool(USERNAME_RE.match(username))
 
 
-def hash_password(password: str) -> bytes:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt())
+def hash_reset_code(code: str) -> bytes:
+    """Hash U4's one-time recovery code for storage. NOT a password hash -- see the module
+    docstring for why the distinction is in the name.
+
+    bcrypt's cost is a feature for a six-digit secret rather than the liability it would be for a
+    high-entropy one, but it is not what makes six digits safe: `password_resets.attempts` and its
+    cap are. A million guesses beats any six-digit code however it is stored.
+    """
+    return bcrypt.hashpw(code.encode("utf-8"), bcrypt.gensalt())
 
 
-def verify_password(password: str, password_hash: bytes) -> bool:
+def verify_reset_code(code: str, code_hash: bytes | memoryview) -> bool:
+    """Constant-time-ish comparison via bcrypt. `memoryview` because psycopg hands BYTEA back as
+    one, and `bcrypt.checkpw` will not take it."""
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash)
+        return bcrypt.checkpw(code.encode("utf-8"), bytes(code_hash))
     except ValueError:
+        # A malformed stored hash -- refuse rather than raise into a 500 on a route whose entire
+        # design is to answer identically whatever happens.
         return False
 
 
-def create_session(user_id: UUID, *, ip: Optional[str] = None,
-                    user_agent: Optional[str] = None) -> str:
-    # The raw token is what the caller gets (it becomes the cookie value); only its hash is
-    # ever written to disk. Nothing downstream of this function should see the raw value again.
-    token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
-    expires = now + timedelta(days=SESSION_TTL_DAYS)
+def revoke_tokens_for_user(user_id: UUID) -> datetime:
+    """Refuse every access token this account already holds, from the next request onward.
+    Returns the cutoff it set.
+
+    The replacement for `delete_sessions_for_user`, and the reason migration 11 exists. A
+    verified JWT has no row to delete: revoking Supabase's refresh tokens
+    (`supabase_client.sign_out(scope="global")`) stops new access tokens being minted and does
+    nothing about the ones already in a browser, which stay valid until their own `exp`. Both
+    halves are needed, and this is the half that is immediate.
+
+    **The cutoff is the start of the NEXT second, and that is not an off-by-one.** A JWT's `iat`
+    is whole seconds. A cutoff of exactly `date_trunc('second', now())` under an `iat < cutoff`
+    comparison leaves every token minted during that same second still valid -- including one an
+    attacker obtained a few hundred milliseconds before the victim pressed "sign out
+    everywhere", which is exactly the case this exists for. Rounding up closes it: every token
+    issued in the current second or earlier is refused. The cost is that a caller who wants to
+    stay signed in has to wait for the boundary before minting its replacement -- see
+    `wait_until`, used by `change_password` and by nothing else.
+    """
     with get_db() as db:
-        db.execute(
-            """INSERT INTO sessions (token, user_id, created_at, expires_at, ip, user_agent,
-                                      last_seen_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
-            (_hash_token(token), user_id, now.isoformat(), expires.isoformat(),
-             ip, user_agent, now.isoformat()),
-        )
-    return token
+        row = db.execute(
+            "UPDATE users SET tokens_valid_after = "
+            "    date_trunc('second', now()) + interval '1 second' "
+            "WHERE id = %s RETURNING tokens_valid_after",
+            (user_id,),
+        ).fetchone()
+    return row["tokens_valid_after"]
 
 
-def delete_session(token: str) -> None:
+def mark_signout_pending(user_id: UUID) -> None:
+    """Record that a global sign-out was intended and did not reach the provider (migration 11).
+
+    The other half of `revoke_tokens_for_user`, and the half a review found silently optional.
+    That column refuses the access tokens already issued; only the provider can kill a refresh
+    token, and `POST /api/auth/refresh` consulted nothing local -- so a failed
+    `supabase_client.sign_out` left a held refresh cookie able to re-mint access tokens whose
+    `iat` is NEWER than the cutoff, which `tokens_valid_after` cannot refuse by construction.
+    "Sign out everywhere" and "change my password" both reported success anyway.
+
+    Setting this makes the intent durable rather than best-effort: `routers.auth.refresh_session`
+    refuses every refresh for an account carrying it, and retries the sign-out with the access
+    token it just obtained -- which is the one moment a valid token for that account is in our
+    hands again. Cleared only by that retry succeeding, never by a login: clearing on login would
+    hand the attacker's refresh chain straight back.
+    """
     with get_db() as db:
-        db.execute("DELETE FROM sessions WHERE token = %s", (_hash_token(token),))
+        db.execute("UPDATE users SET pending_signout_at = now() WHERE id = %s", (user_id,))
 
 
-def delete_sessions_for_user(user_id: UUID, *, except_token: Optional[str] = None) -> int:
-    """Sign out everywhere. A9's missing DELETE ... WHERE user_id = ?."""
+def clear_signout_pending(user_id: UUID) -> None:
+    """Only ever called after a global sign-out has actually succeeded. See above for why that
+    is the only safe trigger."""
     with get_db() as db:
-        if except_token:
-            # except_token arrives raw (a caller's own cookie value, e.g. from
-            # routers/auth.py's change_password) -- hash it before comparing, same as every
-            # other lookup against this column.
-            cur = db.execute(
-                "DELETE FROM sessions WHERE user_id = %s AND token != %s",
-                (user_id, _hash_token(except_token)))
-        else:
-            cur = db.execute("DELETE FROM sessions WHERE user_id = %s", (user_id,))
-        return cur.rowcount
+        db.execute("UPDATE users SET pending_signout_at = NULL WHERE id = %s", (user_id,))
+
+
+def wait_until(cutoff: datetime) -> None:
+    """Block until `cutoff` has passed. Bounded by one second, by construction.
+
+    The other half of `revoke_tokens_for_user`'s rounding up. `iat` comes from the provider, so
+    the only lever on it is *when* the token is asked for. Sub-second, on an operation that
+    already makes three network calls, and this runs in FastAPI's threadpool for a `def` route
+    rather than on the event loop.
+    """
+    remaining = (cutoff - datetime.now(timezone.utc)).total_seconds()
+    if remaining > 0:
+        time.sleep(min(remaining, 1.0))
 
 
 def sweep_expired_sessions() -> int:
-    """DELETE FROM sessions WHERE expires_at <= now. Called by the housekeeping loop."""
+    """DELETE FROM sessions WHERE expires_at <= now. Called by the housekeeping loop.
+
+    Nothing writes `sessions` since AUTH12 -- this prunes what a pre-cutover deployment left
+    behind, and is a no-op on a database that never had any."""
     with get_db() as db:
         cur = db.execute(
             "DELETE FROM sessions WHERE expires_at <= %s", (datetime.now(timezone.utc).isoformat(),))
         return cur.rowcount
 
 
-def user_for_token(token: Optional[str]):
+def user_and_claims_for_access_token(token: Optional[str]) -> Optional[tuple[dict, dict]]:
+    """Verify a Supabase access token and resolve the caller. Returns `(user, claims)` or None.
+
+    **This is the one place a request's identity is established** (AUTH12's cutover). It
+    replaced `user_for_token`, which looked a hashed opaque token up in `sessions`. There is no
+    second path and there must not be: two answers to "is this session valid" is the exact bug
+    AUTH8 names, and the app would believe its own.
+
+    Two steps, and the second is not a leftover:
+
+    1. `supabase_auth.verify_supabase_jwt` -- signature, pinned algorithm, issuer, audience,
+       `exp`/`nbf`. Supabase owns the credential and the expiry.
+    2. A read of the LOCAL `users` projection, which is where `username`, `app_role` and
+       `is_active` live and where they can only live (docs/ARCHITECTURE.md Section 9: there is
+       no foreign key across the identity boundary, and reaching into the Supabase project for
+       a username would be the cross-database join that boundary exists to prevent). It is
+       also what keeps AC6's suspension immediate -- a suspended account is refused on its very
+       next request rather than when its token happens to expire -- and what enforces
+       `tokens_valid_after`.
+
+    A token that verifies but matches no local row resolves to None rather than to a
+    half-known caller. That is the reachable case AUTH5 warned about: an identity created
+    against a project whose `sub` was never projected here.
+    """
     if not token:
         return None
-    now = datetime.now(timezone.utc)
-    now_iso = now.isoformat()
-    expired = False
-    with get_db() as db:
-        row = db.execute(
-            """SELECT users.id, users.username, users.app_role, sessions.last_seen_at
-               FROM sessions
-               JOIN users ON users.id = sessions.user_id
-               WHERE sessions.token = %s AND sessions.expires_at > %s AND users.is_active = 1""",
-            (_hash_token(token), now_iso),
-        ).fetchone()
-        if row is None:
-            return None
-
-        # Both statements below match the same hashed column the SELECT above just did --
-        # comparing against the raw `token` here would simply match no row (the column holds
-        # hashes, not raw tokens), silently turning the idle-expiry sweep and the touch update
-        # into no-ops rather than raising anything.
-        last_seen = row["last_seen_at"]
-        if last_seen:
-            idle_for = now - datetime.fromisoformat(last_seen)
-            if idle_for > timedelta(days=config.SESSION_IDLE_TIMEOUT_DAYS):
-                db.execute("DELETE FROM sessions WHERE token = %s", (_hash_token(token),))
-                expired = True
-            elif idle_for > timedelta(seconds=config.SESSION_TOUCH_INTERVAL_SEC):
-                db.execute(
-                    "UPDATE sessions SET last_seen_at = %s WHERE token = %s",
-                    (now_iso, _hash_token(token)))
-
-    # audit.record opens its OWN connection and commits it. Called only after the block above
-    # has exited (and committed) -- calling it from inside a still-open get_db() transaction
-    # on the same thread would have this connection's write wait on busy_timeout for a lock
-    # this same thread is holding, via the outer transaction it cannot commit until this call
-    # returns.
-    if expired:
-        audit.record("session_idle_expired", user_id=row["id"], username=row["username"])
+    try:
+        claims = supabase_auth.verify_supabase_jwt(token)
+    except supabase_auth.SupabaseJWTError:
+        # Never logged with the token in it, and never distinguished for the caller: expired,
+        # forged and unparseable all look identical from outside (AUTH12's "the token appears
+        # in no log line", plus the anti-enumeration property login already has).
         return None
 
-    return row
+    sub = claims.get("sub")
+    try:
+        user_id = UUID(str(sub))
+    except (TypeError, ValueError):
+        return None
+
+    with get_db() as db:
+        row = db.execute(
+            """SELECT id, username, app_role, tokens_valid_after FROM users
+               WHERE id = %s AND is_active = 1""",
+            (user_id,),
+        ).fetchone()
+    if row is None:
+        return None
+
+    valid_after = row["tokens_valid_after"]
+    if valid_after is not None:
+        iat = claims.get("iat")
+        if iat is None:
+            return None
+        issued = datetime.fromtimestamp(int(iat), timezone.utc)
+        if issued < valid_after:
+            # Signed out everywhere, password changed, or suspended-then-reinstated. The token
+            # is still cryptographically valid; it is just no longer ours to accept.
+            return None
+
+    # A plain dict, not the row: `tokens_valid_after` is an implementation detail of revocation
+    # and every caller downstream of here expects exactly these three keys.
+    user = {"id": row["id"], "username": row["username"], "app_role": row["app_role"]}
+    return user, claims
 
 
-def get_current_user_optional(zlcg_session: Optional[str] = Cookie(default=None)):
-    return user_for_token(zlcg_session)
+def user_for_access_token(token: Optional[str]) -> Optional[dict]:
+    """`user_and_claims_for_access_token` without the claims. What both WebSocket handshakes
+    used to call as `user_for_token`; they now want the claims too (for `exp`), so they use the
+    pair directly and this is for everything else."""
+    resolved = user_and_claims_for_access_token(token)
+    return None if resolved is None else resolved[0]
 
 
-def get_current_user(zlcg_session: Optional[str] = Cookie(default=None)):
-    user = user_for_token(zlcg_session)
+def get_current_user_optional(
+        access_token: Optional[str] = Cookie(default=None, alias=config.ACCESS_COOKIE)):
+    return user_for_access_token(access_token)
+
+
+def get_current_user(
+        access_token: Optional[str] = Cookie(default=None, alias=config.ACCESS_COOKIE)):
+    user = user_for_access_token(access_token)
     if user is None:
         raise HTTPException(401, "not authenticated")
     return user

@@ -23,13 +23,28 @@ export const authRepository = {
   login: (creds: Credentials) => apiPost<MeResponse>("/api/auth/login", creds),
   logout: () => apiPost<{ ok: boolean }>("/api/auth/logout"),
   me: () => apiGet<MeResponse>("/api/auth/me"),
+  /**
+   * AUTH12. Rotates the access-token cookie from the refresh cookie, server-side.
+   *
+   * There is no token here to inspect and no expiry to read -- both cookies are HttpOnly, which
+   * is the point -- so this is never called on a timer. It is called when something has already
+   * told us the access token is done: a socket closing with 4402/4401, or a 401 from an ordinary
+   * request. Returns nothing; the new cookies are the effect.
+   */
+  refresh: () => apiPost<void>("/api/auth/refresh"),
 
   // U4. `forgotPassword` resolves the same way for a known and an unknown address -- the
   // server refuses to distinguish them, so the UI must not imply it can either.
   forgotPassword: (email: string) =>
     apiPost<{ ok: boolean; detail: string }>("/api/auth/forgot-password", { email }),
+  /**
+   * `encryptedMessagesLost` is always true and is not a failure -- see the server route. A reset
+   * by emailed code means the browser never held the old password, so the Olm pickle key cannot be
+   * re-wrapped and this account's message history is gone on every device (AUTH4). The screen that
+   * calls this must say so.
+   */
   resetPassword: (body: { email: string; code: string; newPassword: string }) =>
-    apiPost<{ ok: boolean }>("/api/auth/reset-password", body),
+    apiPost<{ ok: boolean; encryptedMessagesLost?: boolean }>("/api/auth/reset-password", body),
   setEmail: (body: { email: string; currentPassword: string }) =>
     apiPut<{ ok: boolean }>("/api/auth/email", body),
 };

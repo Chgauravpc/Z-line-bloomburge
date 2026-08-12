@@ -463,6 +463,76 @@ CREATE INDEX idx_identity_key_history_user ON identity_key_history(user_id, rota
 CREATE INDEX idx_demo_orders_user ON demo_orders(user_id, created_at);
 """
 
+_SUPABASE_IDENTITY = """
+-- Migration 11 (AUTH12): the identity provider owns the credential now.
+--
+-- Numbered 11, not 10, and that is not cosmetic: U4's `_ACCOUNT_EMAIL` reached `main` first and
+-- has therefore already run on a live database. Rule 3.6 is append-only, so a shipped migration
+-- keeps its index and this one goes after it. If you are reading a comment elsewhere in the AUTH12
+-- work that says "migration 10", it predates that merge.
+--
+-- Two changes, and the second one is the interesting one.
+--
+-- `password_hash` stops being NOT NULL. Supabase Auth holds the password after the cutover
+-- (docs/ARCHITECTURE.md Section 9), and `routers/auth.py` no longer writes a hash for a new
+-- account. The column is kept rather than dropped for one reason: AUTH7's snapshot proved
+-- production has zero accounts, but a deployment that ISN'T empty needs its old hashes to
+-- still be there for AUTH7's import path to read. Nothing in the request path reads this
+-- column any more -- if that stops being true, something has grown a second credential.
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
+
+-- The one column that keeps "sign out everywhere" honest under a stateless token.
+--
+-- Before AUTH12 revocation was a DELETE: the session row went, and the very next request was
+-- refused. A verified JWT has no row to delete -- it stays cryptographically valid until its
+-- own `exp`, up to an hour away. Revoking Supabase's refresh tokens (`supabase_client.sign_out`
+-- with scope=global) stops NEW access tokens being issued and does nothing about the ones
+-- already out there, so shipping only that would have silently downgraded a control that
+-- currently works instantly.
+--
+-- So: `auth.user_for_access_token` refuses any token whose `iat` predates this timestamp. The
+-- lookup it rides on was already happening (username, app_role and is_active have to be read
+-- from the local projection anyway), which is what makes this free at runtime.
+--
+-- STORED AS THE START OF THE NEXT SECOND, and getting this backwards is a real vulnerability
+-- rather than an off-by-one, so read `auth.revoke_tokens_for_user` before changing it.
+--
+-- A JWT's `iat` is whole seconds; `now()` has microseconds. Truncating DOWN -- a cutoff of
+-- `date_trunc('second', now())` under `iat < cutoff` -- leaves every token minted during that
+-- same second still valid, including one an attacker obtained a few hundred milliseconds before
+-- the victim pressed "sign out everywhere", which is the exact case this column exists for. So
+-- every writer of this column stores `date_trunc('second', now()) + interval '1 second'`.
+--
+-- The cost is that a caller who wants to stay signed in has to wait for that boundary before
+-- minting its replacement token, or it is handed one its own revocation refuses. That is
+-- `auth.wait_until`, used by `change_password` and by nothing else. See AUTH12 plan section 10.1
+-- and ARCHITECTURE.md section 9, which both say the same thing.
+ALTER TABLE users ADD COLUMN tokens_valid_after TIMESTAMPTZ;
+"""
+
+_SIGNOUT_PENDING = """
+-- Migration 12: make "sign out everywhere" survive the identity provider being unreachable.
+--
+-- `tokens_valid_after` (migration 11) is only HALF of revocation, and the review that found this
+-- proved the other half silently optional. The two halves are: refuse the access tokens already
+-- issued (local, immediate, that column) and stop new ones being minted from a refresh token
+-- (`supabase_client.sign_out(scope="global")`, remote). But `sign_out` deliberately never raises,
+-- `logout-all` returned `{"ok": true}` regardless, and `POST /api/auth/refresh` consulted no local
+-- state at all -- so when the provider call failed, a held refresh cookie re-minted a working
+-- access token whose `iat` is NEWER than the cutoff, which `tokens_valid_after` therefore cannot
+-- refuse. Measured, not theorised: `/api/auth/me` answered 200 two seconds after "sign out
+-- everywhere", and likewise after a password change, which is the canonical remediation for a
+-- stolen session.
+--
+-- So the intent to revoke is now durable. Set when a global sign-out fails; `refresh_session`
+-- refuses any refresh for an account carrying it AND retries the sign-out with the fresh access
+-- token it just obtained, clearing this only when that finally succeeds. The result converges: as
+-- soon as the provider is reachable, every refresh chain for the account dies, the attacker's
+-- included. The legitimate owner pays at most one extra sign-in, and it is not cleared by a
+-- successful login on purpose -- doing that would hand the attacker's chain back.
+ALTER TABLE users ADD COLUMN pending_signout_at TIMESTAMPTZ;
+"""
+
 # U4. Moves the schema from version 9 to 10: an optional email per account, and the
 # short-lived one-time codes that let someone who forgot their password prove they hold it.
 #
@@ -512,7 +582,11 @@ MIGRATIONS = [
     _PORTFOLIO,
     _MESSAGE_LENGTH_BOUND,
     _UUID_USER_KEYS,
+    # 10 before 11: _ACCOUNT_EMAIL (U4) landed on main first and has already run somewhere, so it
+    # keeps its index and AUTH12's goes after it. Append-only, never reorder (rule 3.6).
     _ACCOUNT_EMAIL,
+    _SUPABASE_IDENTITY,
+    _SIGNOUT_PENDING,
 ]
 
 
