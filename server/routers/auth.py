@@ -666,9 +666,10 @@ def reset_password(body: ResetPasswordRequest, request: Request):
                 "ORDER BY created_at DESC LIMIT 1",
                 (user["id"],),
             ).fetchone()
-        # Nested rather than a single `pending is not None and ...` expression purely so the
-        # None-ness is narrowed for everything below; the conditions and the order they are
-        # evaluated in are unchanged.
+        # Nested rather than one `pending is not None and ...` expression purely so the
+        # None-ness is narrowed for every use below; mypy cannot follow narrowing through a
+        # bool, and `Any | None` indexed four times in this function was three real type
+        # errors. The conditions and the order they are evaluated in are unchanged.
         usable = False
         if pending is not None:
             usable = (
@@ -681,9 +682,8 @@ def reset_password(body: ResetPasswordRequest, request: Request):
 
     if not usable:
         raise invalid
-    # `usable` already established this, but mypy cannot follow the narrowing through a bool, and
-    # an `Any | None` indexed three times below is a real thing to keep it honest about: if the
-    # guard above is ever loosened, this is what fails rather than a 500 on a live route.
+    # `usable` already established this; the assert is what tells the checker. If the guard
+    # above is ever loosened, this fails loudly rather than 500ing on a live route.
     assert pending is not None
 
     # Phase 2: the comparison, outside any transaction. bcrypt is 100-300ms of CPU and there

@@ -87,6 +87,7 @@ function LoginScreen() {
   const [capsOn, setCapsOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [throttled, setThrottled] = useState<number | null>(null);
+  const [inviteCode, setInviteCode] = useState("");
   const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
 
@@ -112,7 +113,11 @@ function LoginScreen() {
       // /company/NVDA link lands on the overview instead. Deliberate for now, and a one-line
       // change if it turns out to be the wrong trade.
       if (mode === "register") {
-        await sessionAuth.register({ username: name, password });
+        // Omitted rather than sent empty when blank, so the request looks the same as one from a
+        // deployment that never had an invite gate. The server treats "" and absent identically,
+        // so this is for the reader rather than the parser.
+        const code = inviteCode.trim();
+        await sessionAuth.register({ username: name, password, inviteCode: code || undefined });
         // Set before navigating so /profile renders the signup framing on its first paint
         // rather than flipping into it a frame later.
         justRegisteredStore.set(true);
@@ -244,6 +249,30 @@ function LoginScreen() {
                 </span>
               </div>
               <p className="text-[10.5px] text-muted-foreground">{passwordHint(password)}</p>
+            </div>
+          )}
+
+          {mode === "register" && (
+            <div className="space-y-1">
+              <input
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                placeholder="invite code"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-describedby="invite-help"
+                className="mono w-full rounded-md border border-hairline bg-background px-3 py-2 text-[13px] outline-none focus:border-primary"
+              />
+              {/* Deliberately not labelled "optional" or "required": the browser cannot tell which
+                  it is. Registration is invite-gated by default, and the ONE exception is the
+                  first account on a brand-new deployment. Saying that plainly is more useful than
+                  a label that would be wrong half the time -- and if it is wrong, the server's own
+                  400 ("an invite code is required to register") already renders below. */}
+              <p id="invite-help" className="text-[10.5px] text-muted-foreground">
+                Needed unless you are the first account on a new deployment. Ask an administrator.
+              </p>
             </div>
           )}
 
