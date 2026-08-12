@@ -141,6 +141,18 @@ class FakeGoTrue:
             self.users[email] = {"id": user_id, "password": body.get("password")}
             return {"id": user_id, "email": email}
 
+        if method == "GET" and path.startswith("/admin/users?"):
+            # Paginated exactly as GoTrue is, so supabase_client.admin_list_users' own
+            # page-walking is exercised rather than assumed -- a fake that returned everything
+            # in one response would leave the loop untested and a truncation bug invisible.
+            query = dict(
+                pair.split("=", 1) for pair in path.split("?", 1)[1].split("&") if "=" in pair)
+            page = int(query.get("page", "1"))
+            per_page = int(query.get("per_page", "50"))
+            ordered = [{"id": r["id"], "email": e} for e, r in sorted(self.users.items())]
+            start = (page - 1) * per_page
+            return {"users": ordered[start:start + per_page]}
+
         if method == "PUT" and path == "/user":
             user_id = self._user_for_bearer(headers)
             if user_id is None:

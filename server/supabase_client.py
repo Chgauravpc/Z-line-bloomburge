@@ -293,6 +293,35 @@ def admin_set_password(user_id: str, new_password: str) -> None:
     )
 
 
+def admin_list_users(*, page_size: int = 200, max_pages: int = 500) -> list[dict]:
+    """Every identity in the project, paginated. Service-role. Added for AUTH9's reconciliation.
+
+    **Completeness is the whole contract here, which is why this raises rather than returning
+    what it managed to get.** The caller compares this list against the local `users` table to
+    find orphans, and a silently truncated page turns every identity it failed to fetch into a
+    false "this local row has no identity" -- which, acted on, deletes a live user's data.
+    `reconcile_identities` refuses to act on a partial listing for exactly that reason; this
+    function's job is to make partial and complete distinguishable at all.
+
+    `max_pages` is a runaway guard, not a limit anyone should hit: at the default page size it
+    caps out at 100,000 identities. Reaching it raises rather than quietly stopping, on the same
+    reasoning -- an under-count that looks complete is the dangerous failure.
+    """
+    users: list[dict] = []
+    for page in range(1, max_pages + 1):
+        body = _transport(
+            "GET", f"/admin/users?page={page}&per_page={page_size}",
+            headers=_service_headers(),
+        )
+        batch = body.get("users", [])
+        users.extend(batch)
+        if len(batch) < page_size:
+            return users
+    raise SupabaseAuthError(
+        f"identity listing exceeded {max_pages} pages -- refusing to return a list that may be "
+        f"incomplete, because a caller cannot tell the difference")
+
+
 def delete_user(user_id: str) -> None:
     """Delete the identity. Service-role, and the second phase of AUTH9's erasure.
 
