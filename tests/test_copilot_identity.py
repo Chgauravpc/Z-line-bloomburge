@@ -23,6 +23,7 @@ from fastapi import Cookie, FastAPI
 from fastapi.testclient import TestClient
 
 from server import auth, config, db, llm
+from tests.conftest import force_cookie
 from server.routers import copilot, model_copilot
 
 
@@ -91,8 +92,8 @@ def test_a_logged_in_user_actually_arrives_in_the_handler(authed_client, path, b
     seen = []
     app = authed_client.app
 
-    def spy(zlcg_session: str | None = Cookie(default=None)):
-        user = auth.user_for_token(zlcg_session)
+    def spy(access_token: str | None = Cookie(default=None, alias=config.ACCESS_COOKIE)):
+        user = auth.user_for_access_token(access_token)
         seen.append(user)
         return user
 
@@ -114,7 +115,10 @@ def test_an_invalid_session_cookie_is_anonymous_rather_than_an_error(app_client)
     own, separate handling of an invalid cookie). Sessions expire, and an expired one should
     quietly stop personalising rather than lock the terminal, if this handler is ever reached
     by a caller the router-level guard didn't already refuse."""
-    app_client.cookies.set(auth.SESSION_COOKIE, "not-a-real-token")
+    # `force_cookie`, not `cookies.set`: this client happens to have an empty jar today, but the
+    # moment someone adds a login above, a second cookie of the same name would coexist with this
+    # one and the valid one would win -- and the test would still pass, having proved nothing.
+    force_cookie(app_client, config.ACCESS_COOKIE, "not-a-real-token")
     r = app_client.post("/api/copilot", json={"question": "hello"})
     assert r.status_code == 200
     assert r.json().get("answer")

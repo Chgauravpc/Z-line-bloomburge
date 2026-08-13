@@ -9,7 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server import config, db
+from server import config, db, supabase_client
 from server.routers import auth as auth_router
 
 CREDS = {"username": "first_admin", "password": "correct-horse-1"}
@@ -142,17 +142,22 @@ def test_concurrent_registrations_on_an_empty_database_cannot_both_become_admin(
     # fixed. The property under test is "of however many succeed, at most one is admin."
     monkeypatch.setattr(config, "REGISTRATION_MODE", "open")
 
-    # Widen the race window deterministically rather than trusting bcrypt's own timing (and
-    # make both threads actually overlap, via the barrier) -- this only tests whether the
+    # Widen the race window deterministically rather than trusting any real operation's timing
+    # (and make both threads actually overlap, via the barrier) -- this only tests whether the
     # DATABASE section is serialized, which is what the fix actually guarantees.
-    real_hash = auth_router.hash_password
+    #
+    # AUTH12 moved which call this hooks. It used to slow `hash_password`, the bcrypt call that
+    # ran just before the transaction; the app does not hash passwords any more (Supabase holds
+    # the credential), and the step in that same position is now creating the identity at the
+    # provider. Same property, same place in the sequence.
+    real_create = supabase_client.admin_create_user
     barrier = threading.Barrier(2)
 
-    def slow_hash(password):
+    def slow_create(email, password):
         barrier.wait(timeout=5)
-        return real_hash(password)
+        return real_create(email, password)
 
-    monkeypatch.setattr(auth_router, "hash_password", slow_hash)
+    monkeypatch.setattr(supabase_client, "admin_create_user", slow_create)
 
     outcomes = {}
 
@@ -193,8 +198,16 @@ def test_register_opens_its_transaction_with_an_advisory_lock():
     import inspect
     src = inspect.getsource(auth_router.register)
     assert "pg_advisory_xact_lock" in src
-    # And it must come before the emptiness check, or it protects nothing.
-    assert src.index("pg_advisory_xact_lock") < src.index("SELECT COUNT(*)")
+    # It must come before the emptiness check THAT DECIDES, or it protects nothing.
+    #
+    # AUTH12 gave register() two `SELECT COUNT(*)` calls, so this deliberately pins the LAST one
+    # rather than the first. The first is a cheap pre-check that runs before the identity is
+    # created at the provider, and exists so a registration that is going to be refused (closed
+    # mode, a bad invite, a taken username) never leaves an orphaned identity behind. It is
+    # advisory only: the authoritative read, the one that assigns `bootstrap`, is inside the lock.
+    assert src.index("pg_advisory_xact_lock") < src.rindex("SELECT COUNT(*)")
+    # And the whole locked section must precede the row it protects.
+    assert src.index("pg_advisory_xact_lock") < src.index("INSERT INTO users")
 
 
 def test_the_advisory_lock_blocks_a_second_connection_until_the_first_releases(zlcg_db):

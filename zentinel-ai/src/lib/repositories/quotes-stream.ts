@@ -1,3 +1,5 @@
+import { sessionAuth } from "../session-auth";
+import { actionForCloseCode, RefreshGate } from "../ws-close";
 import { wsUrl } from "./api-client";
 
 export type LiveQuote = { price: number; chg: number; vol?: number };
@@ -41,6 +43,7 @@ class QuotesStream {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshGate = new RefreshGate();
 
   private clearHeartbeat() {
     if (this.heartbeatTimer) {
@@ -68,6 +71,10 @@ class QuotesStream {
         } catch {}
         return;
       }
+      // A socket that actually opened ends the failure episode, so the next refusal gets its own
+      // refresh attempt. Deliberately here and not on a successful refresh: a refresh succeeding
+      // is not evidence the server will accept us.
+      this.refreshGate.reset();
       this.clearHeartbeat();
       this.heartbeatTimer = setInterval(() => {
         try {
@@ -102,11 +109,55 @@ class QuotesStream {
       this.emit();
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (!isCurrent()) return; // a superseded socket finishing its close -- nothing to do
       this.ws = null;
       this.clearHeartbeat();
-      if (this.listeners.size > 0 && !this.reconnectTimer) {
+      if (this.listeners.size === 0) return;
+
+      // AUTH12. This handler used to ignore ev.code entirely and reconnect on a fixed timer,
+      // which was survivable while the credential lasted thirty days. It is not now: an expired
+      // access token means 4401 forever, once every three seconds, showing an empty grid with
+      // nothing on screen explaining why -- the same symptom CLAUDE.md already records from a
+      // misconfigured ZLCG_WS_ALLOWED_ORIGINS.
+      const action = actionForCloseCode(ev.code);
+      if (action === "stop") {
+        // A cross-origin refusal is a deployment fault. Retrying cannot fix it, and looping
+        // silently is what made it hard to diagnose the first time.
+        console.error(
+          `/ws/quotes refused with code ${ev.code} -- not retrying. If this is a dev proxy, ` +
+            `ZLCG_WS_ALLOWED_ORIGINS must include this page's origin (docs/RUNBOOK.md).`,
+        );
+        return;
+      }
+      if (action === "refresh") {
+        // Bounded to ONE attempt per episode. Without the gate, a refusal a new token cannot fix
+        // -- a suspended account, whose handshake is filtered on is_active -- loops here with no
+        // backoff: refresh succeeds, reconnect is refused, repeat. See RefreshGate.
+        if (!this.refreshGate.allow()) {
+          console.error(
+            `/ws/quotes was refused again (code ${ev.code}) immediately after a successful token ` +
+              `refresh -- not retrying. The server is declining this account, not this token.`,
+          );
+          sessionAuth.revalidate();
+          return;
+        }
+        // 4402 is the routine hourly case: the token reached its own exp. Rotate the cookie and
+        // reconnect at once rather than waiting out the backoff, so the grid does not visibly
+        // stall on something the user did not do.
+        void sessionAuth.refreshTokens().then((ok) => {
+          if (this.listeners.size === 0) return;
+          if (ok) {
+            this.connect();
+            return;
+          }
+          // The refresh failed. Either genuinely signed out or the provider is down --
+          // sessionAuth has already put the shell into whichever state that is, and reconnecting
+          // would just spin against a credential that will not come back.
+        });
+        return;
+      }
+      if (!this.reconnectTimer) {
         this.reconnectTimer = setTimeout(() => {
           this.reconnectTimer = null;
           this.connect();

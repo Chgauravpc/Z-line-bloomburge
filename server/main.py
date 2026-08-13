@@ -17,7 +17,11 @@ from server import (audit, auth, config, eia_client, embeddings, ferc_client, fe
 from server.cache import cache
 from server.db import init_db
 from server.logging_config import RequestIDMiddleware, configure_logging
-from server.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
+from server.middleware import (
+    BodySizeLimitMiddleware,
+    CrossOriginWriteGuard,
+    SecurityHeadersMiddleware,
+)
 from server.eia_store import init_eia_db
 from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
@@ -562,6 +566,12 @@ app = FastAPI(title="ZLCG Terminal API", lifespan=lifespan,
 # request id, and it's the header's value regardless of what runs after it.
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
+# AUTH12. Outside SecurityHeadersMiddleware so a refused cross-origin write costs nothing but the
+# comparison, and inside BodySizeLimitMiddleware so an oversized body is still rejected first.
+# This is the HTTP counterpart of AC11's WebSocket Origin check, and it exists because AUTH12's
+# cookies are an ambient credential -- see the class docstring for why SameSite=Lax alone was not
+# left to carry it.
+app.add_middleware(CrossOriginWriteGuard)
 
 # Only mounted when a cross-origin frontend is actually configured. Registering CORSMiddleware
 # unconditionally would answer every OPTIONS and add Vary: Origin to every response for the
@@ -569,8 +579,15 @@ app.add_middleware(SecurityHeadersMiddleware, base_dir=BASE_DIR)
 # as it was, with no CORS layer in the stack at all.
 #
 # `allow_credentials=True` with an explicit origin list, never "*": every call from this
-# frontend carries the session cookie, and the Fetch spec rejects a wildcard on a credentialed
-# request. config.validate_cors_config() refuses the combinations that cannot work.
+# frontend carries the AUTH12 cookies, and the Fetch spec rejects a wildcard on a credentialed
+# request. config.validate_cors_config() refuses the combinations that cannot work. This is
+# independent of AC11/AUTH12's ZLCG_WS_ALLOWED_ORIGINS-based CrossOriginWriteGuard and websocket
+# origin check -- CORS headers let the browser read a cross-origin response at all; the other
+# two decide whether the request is trusted with a write or a socket. All three must name the
+# same frontend origin for a cross-origin deployment to work end to end. Registered AFTER
+# CrossOriginWriteGuard so it wraps around a refused write too -- otherwise the browser could
+# not even read the 403 body, since a cross-origin fetch response with no CORS headers reads as
+# an opaque network error regardless of status code.
 if config.cors_origins():
     from fastapi.middleware.cors import CORSMiddleware
 

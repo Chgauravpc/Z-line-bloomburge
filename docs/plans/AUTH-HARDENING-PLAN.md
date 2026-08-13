@@ -4,6 +4,8 @@
 
 Audited against `HEAD 7934ce4` on `ci/hardening-and-security-scanning`. Every claim below was checked by reading the code or executing it, not inferred from the audit document. Where I measured something, the measurement is stated.
 
+> **A9's session layer is superseded — read this before implementing anything in it (AUTH12/AUTH8, 2026-08-12).** This document is a historical record of a plan that shipped, kept unedited for that reason. But **A9's own mechanism no longer exists**: AUTH12 handed session lifetime to Supabase Auth and deleted `create_session`, `user_for_token`, `delete_sessions_for_user` and the `sessions`-row lookup they shared, and AUTH8 then removed the settings that outlived them (`SESSION_IDLE_TIMEOUT_DAYS`, `SESSION_TOUCH_INTERVAL_SEC`, `SESSION_TTL_DAYS`). Everything below about `last_seen_at`, the throttled touch and the idle-expiry sweep describes code that is gone. Revocation is now `users.tokens_valid_after` plus `pending_signout_at` — see `server/auth.py` and docs/ARCHITECTURE.md §9. The rest of the plan (A1–A8, A10, A11, D5, D8, O2, O6, O8) still describes live code.
+
 ---
 
 ## 0. How to use this document

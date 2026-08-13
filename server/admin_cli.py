@@ -7,6 +7,11 @@ already reach the database file.
 
 Every action is written to auth_events with event='admin_cli' so it shows up in
 `GET /api/admin/audit` next to everything a signed-in admin does.
+
+**AUTH12 note:** `reset-password` is the one command here that is no longer a pure database
+write. The password lives at the identity provider, so that command needs `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY` in the environment and a route out to the network -- unlike every
+other command in this file, which still touches only the local database.
 """
 
 import argparse
@@ -16,8 +21,8 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 
-from server import audit
-from server.auth import hash_password
+from server import audit, supabase_client
+from server.auth import revoke_tokens_for_user
 from server.db import get_db, init_db
 
 
@@ -65,15 +70,39 @@ def reset_password(username: str) -> None:
     if password != confirm:
         raise SystemExit("passwords did not match")
 
+    # AUTH12: the password lives at the identity provider now, so this has to go there. Writing
+    # `users.password_hash` -- what this did until the cutover -- would print success and change
+    # nothing, because no code path reads that column any more. A reset tool that silently does
+    # nothing is worse than one that fails.
     with get_db() as db:
-        cur = db.execute(
-            "UPDATE users SET password_hash = %s WHERE username = %s",
-            (hash_password(password), username),
-        )
-        if cur.rowcount == 0:
+        user = db.execute(
+            "SELECT id FROM users WHERE username = %s", (username,)).fetchone()
+        if user is None:
             raise SystemExit(f"no such user: {username}")
-        user = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
-        db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
+
+    # AUTH3/AUTH4, and it is stated before the irreversible part rather than after: an OPERATOR
+    # reset cannot re-wrap the Olm pickle key, because that needs the old password in the user's
+    # own browser and nobody here has it. The account's encrypted message history on every device
+    # becomes permanently unreadable. The user-facing change-password flow does not have this
+    # problem (it holds both passwords); this door does.
+    print(f"WARNING: resetting {username}'s password destroys their encrypted message history")
+    print("         on every device -- the message key is derived from the password itself and")
+    print("         cannot be re-wrapped without the old one. Their account and everything else")
+    print("         is unaffected. Ask them to change it themselves from the terminal if they can.")
+    if input("Type the username again to confirm: ").strip() != username:
+        raise SystemExit("aborted")
+
+    try:
+        supabase_client.admin_set_password(str(user["id"]), password)
+    except supabase_client.SupabaseUnavailable as exc:
+        raise SystemExit(f"could not reach the identity provider: {exc}")
+    except supabase_client.SupabaseAuthError as exc:
+        raise SystemExit(f"the identity provider refused the reset: {exc}")
+
+    # Refuse every access token this account already holds. The same mechanism the HTTP routes
+    # use (auth.revoke_tokens_for_user) -- `DELETE FROM sessions`, which is what this did before,
+    # no longer signs anybody out of anything.
+    revoke_tokens_for_user(user["id"])
     audit.record("admin_cli", username=username, detail=f"reset-password {username}")
     print(f"password reset for {username}; all sessions for that account were signed out")
 
@@ -84,7 +113,14 @@ def deactivate(username: str) -> None:
         if cur.rowcount == 0:
             raise SystemExit(f"no such user: {username}")
         user = db.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
-        db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
+    # `is_active = 0` alone already refuses this account on its very next HTTP request -- that
+    # check is inside auth.user_and_claims_for_access_token. What it does NOT reach is a socket
+    # that is already open, which was accepted before the suspension and re-checks nothing until
+    # its token expires. AUTH12 replaced the `DELETE FROM sessions` that used to sit here (now a
+    # no-op) with the same revocation the admin HTTP route uses, which the socket's next reconnect
+    # will hit. Outside the transaction above on purpose: revoke_tokens_for_user opens its own
+    # connection, and calling it from inside an open one would have this thread wait on itself.
+    revoke_tokens_for_user(user["id"])
     audit.record("admin_cli", username=username, detail=f"deactivate {username}")
     print(f"{username} deactivated and signed out everywhere")
 

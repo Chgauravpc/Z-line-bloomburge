@@ -14,7 +14,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from server import audit, config, db, mailer
-from server.auth import SESSION_COOKIE
+# AUTH12 deleted `auth.SESSION_COOKIE` along with the sessions table; the cookie names live in
+# `config` now (`ACCESS_COOKIE`/`REFRESH_COOKIE`). This module never referenced the value, only
+# imported it, so nothing below changes.
 from server.routers import auth
 
 PASSWORD = "original-password-1"
