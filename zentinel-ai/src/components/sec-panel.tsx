@@ -13,21 +13,21 @@ export function SecPanel({ symbol }: { symbol: string }) {
 
   if (isLoading) {
     return (
-      <section className="rounded-lg border border-hairline bg-card">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel">
         <PanelLoading label="Loading SEC filings…" />
       </section>
     );
   }
   if (isError) {
     return (
-      <section className="rounded-lg border border-hairline bg-card">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel">
         <PanelError error={error} onRetry={() => refetch()} compact />
       </section>
     );
   }
   if (!data) {
     return (
-      <section className="rounded-lg border border-hairline bg-card p-6 text-center text-[12px] text-muted-foreground">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel p-6 text-center text-[12px] text-muted-foreground">
         No SEC data on file for {symbol}.
       </section>
     );
@@ -37,7 +37,7 @@ export function SecPanel({ symbol }: { symbol: string }) {
   const hasSegments = "rows" in data.segments && data.segments.rows.length > 0;
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="hairline-b px-4 py-3">
         <h2 className="text-[13px] font-semibold text-foreground">SEC (As-Filed)</h2>
         {data.meta?.name && (

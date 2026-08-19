@@ -231,28 +231,28 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
 
   if (isLoading) {
     return (
-      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card">
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card shadow-panel">
         <PanelLoading label={`Loading ${symbol} history…`} />
       </section>
     );
   }
   if (isError) {
     return (
-      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card">
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card shadow-panel">
         <PanelError error={error} onRetry={() => refetch()} />
       </section>
     );
   }
   if (candles.length === 0) {
     return (
-      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card text-[12px] text-muted-foreground">
+      <section className="flex h-[320px] items-center justify-center rounded-lg border border-hairline bg-card shadow-panel text-[12px] text-muted-foreground">
         No price history for {symbol}.
       </section>
     );
   }
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="flex flex-wrap items-start justify-between gap-4 p-5">
         <div>
           <div className="flex items-baseline gap-3">

@@ -150,7 +150,7 @@ function LoginScreen() {
   if (recovering) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background px-4">
-        <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card">
+        <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card shadow-panel">
           <ForgotPassword onBack={() => setRecovering(false)} />
         </section>
       </div>
@@ -159,7 +159,7 @@ function LoginScreen() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
-      <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card">
+      <section className="flex min-h-[420px] w-full max-w-sm items-center justify-center rounded-lg border border-hairline bg-card shadow-panel">
         <form onSubmit={submit} className="w-[300px] space-y-3">
           <div className="mb-2 flex flex-col items-center gap-2 text-center">
             <ZLBrand size={72} />

@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { ApiError } from "./repositories/api-client";
+import { ApiError, setUnauthorizedHandler } from "./repositories/api-client";
 import { authRepository, type Credentials } from "./repositories/auth-repository";
 
 /**
@@ -210,6 +210,24 @@ class SessionAuthStore {
 }
 
 export const sessionAuth = new SessionAuthStore();
+
+/**
+ * The fix for a panel-level 401 that used to just sit there as inline text ("Your session has
+ * expired.") while the rest of the shell carried on as if nothing happened. Any apiGet/Post/etc.
+ * anywhere in the app now feeds its 401 here -- one refresh attempt, shared with hydrate()'s own
+ * (refreshTokens() is single-flight), and if that also fails it settles the WHOLE shell to
+ * signed-out or `unavailable`, which is what makes every screen drop back to the login gate
+ * together instead of one panel quietly admitting defeat.
+ *
+ * Guarded on already being `ready` with a username: the initial anonymous `/api/auth/me` probe
+ * also 401s on a fresh visit, and that one is hydrate()'s own to settle -- reacting here too
+ * would just be a redundant, harmless-but-pointless second refresh attempt against no cookie.
+ */
+setUnauthorizedHandler(() => {
+  if (sessionAuth.get().status === "ready" && sessionAuth.get().username !== null) {
+    void sessionAuth.refreshTokens();
+  }
+});
 
 export function useSession(): SessionState {
   return useSyncExternalStore(

@@ -103,21 +103,21 @@ export function UniverseTable() {
 
   if (isLoading) {
     return (
-      <section className="rounded-lg border border-hairline bg-card">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel">
         <PanelLoading label="Loading universe…" rows={10} />
       </section>
     );
   }
   if (isError) {
     return (
-      <section className="rounded-lg border border-hairline bg-card">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel">
         <PanelError error={error} onRetry={() => refetch()} />
       </section>
     );
   }
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="hairline-b flex flex-wrap items-end justify-between gap-3 px-4 py-3">
         <div>
           {/* Tracks the CAP BAND only, which is what CAP_BAND_TITLES exists for and what the

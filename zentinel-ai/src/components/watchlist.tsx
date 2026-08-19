@@ -57,7 +57,7 @@ export function Watchlist({ current }: { current?: string }) {
     });
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="hairline-b flex items-center justify-between px-4 py-3">
         <div>
           <h2 className="text-[13px] font-semibold text-foreground">Watchlist</h2>

@@ -34,7 +34,7 @@ export function NewsFeed({
       : base;
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="hairline-b flex items-center justify-between px-4 py-3">
         <div className="flex items-center gap-2">
           <Newspaper className="h-3.5 w-3.5 text-muted-foreground" />

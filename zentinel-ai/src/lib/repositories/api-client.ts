@@ -32,8 +32,22 @@ async function parseErrorMessage(res: Response): Promise<string> {
   }
 }
 
+type UnauthorizedHandler = () => void;
+let onUnauthorized: UnauthorizedHandler | null = null;
+
+/**
+ * Registered once, by session-auth.ts. A single callback rather than an event target -- there is
+ * exactly one subscriber, and this file has no business knowing what session-auth does with it
+ * (importing it here would also make this the wrong direction: session-auth already depends on
+ * this module for `ApiError`, not the other way round).
+ */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler): void {
+  onUnauthorized = handler;
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
+    if (res.status === 401) onUnauthorized?.();
     throw new ApiError(res.status, await parseErrorMessage(res), retryAfterOf(res));
   }
   if (res.status === 204) return undefined as T;

@@ -79,6 +79,11 @@
   --down: oklch(0.6 0.2 27);
   --ai: oklch(0.58 0.22 255);
   --ai-bg: oklch(0.58 0.22 255 / 0.06);
+
+  --shadow-panel:
+    0 1px 2px oklch(0.16 0.01 260 / 0.04), 0 1px 1px oklch(0.16 0.01 260 / 0.03);
+  --shadow-panel-hover:
+    0 4px 10px oklch(0.16 0.01 260 / 0.06), 0 1px 2px oklch(0.16 0.01 260 / 0.05);
 }
 
 .dark {
@@ -111,6 +116,11 @@
   --down: oklch(0.65 0.2 27);
   --ai: oklch(0.72 0.19 255);
   --ai-bg: oklch(0.72 0.19 255 / 0.1);
+
+  /* Black-based shadows go muddy on a near-black card -- darker, tighter, and paired with a
+     faint light edge (via bg already handling the border) so depth reads without a grey haze. */
+  --shadow-panel: 0 1px 3px oklch(0 0 0 / 0.3), 0 1px 1px oklch(0 0 0 / 0.2);
+  --shadow-panel-hover: 0 6px 16px oklch(0 0 0 / 0.35), 0 2px 4px oklch(0 0 0 / 0.25);
 }
 
 @layer base {
@@ -140,6 +150,19 @@
 }
 @utility hairline-r {
   border-right: 1px solid var(--color-hairline);
+}
+
+/* A flat 1px border alone reads as a wireframe, not a surface. This is the one shadow token in
+   the system -- tuned per theme rather than reusing Tailwind's default (pure-black shadows go
+   muddy on a dark card), and restrained enough not to look like a UI-kit default either. */
+@utility shadow-panel {
+  box-shadow: var(--shadow-panel);
+  transition: box-shadow 0.15s ease-out;
+}
+@utility shadow-panel-hover {
+  &:hover {
+    box-shadow: var(--shadow-panel-hover);
+  }
 }
 
 @keyframes flash-up {

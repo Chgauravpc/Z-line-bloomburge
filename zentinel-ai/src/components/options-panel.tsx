@@ -79,14 +79,14 @@ export function OptionsPanel({ symbol }: { symbol: string }) {
 
   if (isError) {
     return (
-      <section className="rounded-lg border border-hairline bg-card">
+      <section className="rounded-lg border border-hairline bg-card shadow-panel">
         <PanelError error={error} onRetry={() => refetch()} compact />
       </section>
     );
   }
 
   return (
-    <section className="rounded-lg border border-hairline bg-card">
+    <section className="rounded-lg border border-hairline bg-card shadow-panel">
       <div className="hairline-b flex items-center gap-2 px-4 py-3">
         <Calculator className="h-3.5 w-3.5 text-primary" />
         <h2 className="text-[13px] font-semibold text-foreground">Options Calculator</h2>
