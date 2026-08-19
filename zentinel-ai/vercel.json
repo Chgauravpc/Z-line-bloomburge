@@ -3,5 +3,16 @@
   "framework": null,
   "buildCommand": "npm run build",
   "outputDirectory": "dist/client",
-  "rewrites": [{ "source": "/((?!assets/).*)", "destination": "/_shell.html" }]
+  "rewrites": [{ "source": "/((?!assets/).*)", "destination": "/_shell.html" }],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Content-Security-Policy-Report-Only",
+          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; font-src 'self' https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; connect-src 'self' https://api.zlinetech.online wss://api.zlinetech.online"
+        }
+      ]
+    }
+  ]
 }
