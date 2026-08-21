@@ -143,7 +143,54 @@ def get_quote(ticker: str) -> str:
         "revenueUSD": sf.get("rev"),
         "nextEarningsDate": e.get("eDate"),
     }
+    out.update(_eps_basis_note(sf, out))
     return str({k: v for k, v in out.items() if v is not None})
+
+
+def _eps_basis_note(sf: dict, out: dict) -> dict:
+    """Tell the model what period each EPS figure covers, in words, beside the figures.
+
+    The panel handed 2.02 and 8.71 to the model as two bare numbers, which is the same confusion
+    the product review raised about the human-facing panel -- aimed at a reader that will restate
+    it confidently and cite nothing. The free model is already documented as inventing plausible
+    detail beside real tool data; two unlabelled earnings figures is an invitation.
+
+    Prose rather than a nested provenance object on purpose. This return value is stringified
+    into a tool result the model reads as text, so a `{"basis": "ltm"}` buried in a dict is
+    another token to be paraphrased. A sentence naming the period cannot be misread as a third
+    figure.
+
+    Says nothing it does not know: a basis absent from the payload -- which since the flow-basis
+    fix means a duration this system cannot name -- produces no note for that figure rather than
+    a guessed one.
+    """
+    src = sf.get("sources") or {}
+    notes = {}
+
+    eps_basis = (src.get("eps") or {}).get("basis")
+    eps_end = (src.get("eps") or {}).get("end")
+    if out.get("eps") is not None and eps_basis:
+        period = {"quarterly": "one fiscal quarter", "annual": "one fiscal year"}.get(
+            eps_basis, eps_basis)
+        notes["epsBasis"] = (f"as-filed, covering {period}"
+                             + (f", ended {eps_end}" if eps_end else ""))
+
+    ttm = src.get("epsTTM") or {}
+    if out.get("epsTTM") is not None and ttm.get("basis"):
+        if ttm["basis"] == "ltm":
+            notes["epsTTMBasis"] = ("four contiguous quarters summed"
+                                    + (f", ended {ttm['end']}" if ttm.get("end") else ""))
+        else:
+            notes["epsTTMBasis"] = (
+                "NOT a trailing twelve months -- the filer's quarters do not support one, so "
+                "this is the latest fiscal year"
+                + (f", ended {ttm['end']}" if ttm.get("end") else ""))
+
+    if "epsBasis" in notes and "epsTTMBasis" in notes:
+        notes["epsComparability"] = (
+            "eps and epsTTM cover DIFFERENT periods and are not a beat/miss pair; do not "
+            "subtract or compare them without saying which period each covers")
+    return notes
 
 
 def get_macro() -> str:

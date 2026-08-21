@@ -879,3 +879,24 @@ def test_no_eps_at_all_produces_no_provenance_rather_than_an_empty_claim():
     'derived from eps' when there is no eps would point an auditor at nothing."""
     assert sec_client._eps_ttm([]) is None
     assert sec_client._eps_ttm_prov(None) is None
+
+
+# --- the instant basis is detected too -----------------------------------------------------
+
+def test_a_balance_sheet_point_is_named_an_instant():
+    """assets/liabilities/equity were labelled basis="instant" unconditionally. True in practice
+    -- filers tag them as instants -- but asserted, not checked."""
+    assert sec_client._instant_basis(
+        {"val": 1.0, "end": "2026-06-30", "accn": "a"}) == "instant"
+
+
+def test_a_point_with_a_duration_is_not_an_instant_whatever_its_tag_says():
+    """The day a duration-bearing point appears under a balance-sheet tag, the old assertion
+    would have called a three-month span a measurement at a date."""
+    assert sec_client._instant_basis(
+        {"val": 1.0, "start": "2026-04-01", "end": "2026-06-30"}) is None
+
+
+def test_an_unusable_point_gets_no_instant_label_either():
+    assert sec_client._instant_basis(None) is None
+    assert sec_client._instant_basis({"val": 1.0}) is None

@@ -581,6 +581,24 @@ def _flow_basis(p: dict | None) -> str | None:
     return None
 
 
+def _instant_basis(p: dict | None) -> str | None:
+    """`instant` only when the point really is one -- a balance-sheet value measured AT a date.
+
+    Same class of bug as the flow basis, one notch smaller. `assets`, `liabilities` and `equity`
+    were labelled `basis="instant"` unconditionally, having been taken by `_latest(...)` with no
+    check on what they were. In practice the exposure is theoretical rather than live: filers tag
+    Assets and StockholdersEquity as instants, so the points carry no `start` and the assertion
+    happens to be true. It is still an assertion, and it is the one that would be wrong the day a
+    duration-bearing point appeared under a balance-sheet tag.
+
+    A point with no `start` is an instant. A point with one covers a span and is not, whatever
+    the tag is called.
+    """
+    if not p or not p.get("end"):
+        return None
+    return None if p.get("start") else "instant"
+
+
 def _latest_flow(points: list[dict]) -> tuple[dict | None, str | None]:
     """The most recent flow point, and the basis it ACTUALLY covers.
 
@@ -987,9 +1005,9 @@ def fetch_company_facts(ticker: str) -> dict:
         "dilutedShares": diluted_src,
         "equityPrior": equity_prior_src,
         "assetsPrior": assets_prior_src,
-        "assets": _prov(assets, "Assets", basis="instant"),
-        "liabilities": _prov(liab, "Liabilities", basis="instant"),
-        "equity": _prov(equity, "StockholdersEquity", basis="instant"),
+        "assets": _prov(assets, "Assets", basis=_instant_basis(assets)),
+        "liabilities": _prov(liab, "Liabilities", basis=_instant_basis(liab)),
+        "equity": _prov(equity, "StockholdersEquity", basis=_instant_basis(equity)),
         "operatingIncome": op_inc_src,
         "da": da_src,
         "cash": cash_total_src,

@@ -596,3 +596,47 @@ def test_history_is_capped(monkeypatch):
     _result, messages = _run_ask(monkeypatch, {"question": "q", "history": long_history})
     # system + capped history + question, never the full 100.
     assert len(messages) <= config.COPILOT_HISTORY_MAX_MSGS + 2
+
+
+# --- the copilot is told what period each EPS figure covers (A1 follow-through) ------------
+#
+# get_quote handed 2.02 and 8.71 to the model as two bare numbers -- the same confusion
+# the product review raised about the human panel, aimed at a reader that restates it confidently
+# and cites nothing.
+
+def _seed_facts(monkeypatch, sources, eps=2.02, eps_ttm=8.71):
+    from server.cache import cache
+    cache.set("sec:facts", {"AAPL": {"eps": eps, "epsTTM": eps_ttm, "sources": sources}})
+    cache.set("quotes", {"AAPL": {"p": 300.0}})
+
+
+def test_the_model_is_told_which_period_each_eps_figure_covers(monkeypatch):
+    _seed_facts(monkeypatch, {
+        "eps": {"basis": "quarterly", "end": "2026-06-27"},
+        "epsTTM": {"basis": "ltm", "end": "2026-06-27"},
+    })
+    out = copilot.get_quote("AAPL")
+    assert "one fiscal quarter" in out
+    assert "four contiguous quarters summed" in out
+    assert "not a beat/miss pair" in out
+
+
+def test_an_annual_fallback_is_named_as_not_trailing(monkeypatch):
+    """The A1 case, carried through to the model: epsTTM can be a fiscal year, and a reader
+    that assumes otherwise compares a year against a quarter."""
+    _seed_facts(monkeypatch, {
+        "eps": {"basis": "quarterly", "end": "2026-06-27"},
+        "epsTTM": {"basis": "annual", "end": "2025-12-31"},
+    })
+    out = copilot.get_quote("AAPL")
+    assert "NOT a trailing twelve months" in out
+
+
+def test_no_basis_in_the_payload_produces_no_claim_about_the_period(monkeypatch):
+    """Since the flow-basis fix, an absent basis means a duration this system cannot name.
+    Guessing one for the model would be the fabrication the fix removed, one layer out."""
+    _seed_facts(monkeypatch, {"eps": {"end": "2026-06-27"}, "epsTTM": {}})
+    out = copilot.get_quote("AAPL")
+    assert "epsBasis" not in out
+    assert "epsTTMBasis" not in out
+    assert "2.02" in out, "the FIGURES still ship -- it is the label that is withheld"
