@@ -3,6 +3,7 @@ import { fmtCompact, fmtNum } from "@/lib/format";
 import { ExternalLink } from "lucide-react";
 import type { SecFacts } from "@/lib/repositories/types";
 import { txPrice, txTitle, txTone, txType } from "@/lib/form4";
+import { epsLabel, epsTtmLabel, factTitle, netIncomeLabel, revenueLabel } from "@/lib/sec-labels";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 
 function money(v: number | null | undefined): string {
@@ -57,15 +58,25 @@ export function SecPanel({ symbol }: { symbol: string }) {
           </div>
           {facts ? (
             <div className="space-y-1 text-[12px]">
-              <FactRow label="Revenue (qtr)" value={money(facts.rev)} />
-              <FactRow label="Net Income" value={money(facts.netIncome)} />
               <FactRow
-                label="EPS (diluted)"
-                value={facts.eps != null ? fmtNum(facts.eps, 2) : "N/A"}
+                label={revenueLabel(facts)}
+                value={money(facts.rev)}
+                title={factTitle(facts, "rev")}
               />
               <FactRow
-                label="EPS (TTM)"
+                label={netIncomeLabel(facts)}
+                value={money(facts.netIncome)}
+                title={factTitle(facts, "netIncome")}
+              />
+              <FactRow
+                label={epsLabel(facts)}
+                value={facts.eps != null ? fmtNum(facts.eps, 2) : "N/A"}
+                title={factTitle(facts, "eps")}
+              />
+              <FactRow
+                label={epsTtmLabel(facts)}
                 value={facts.epsTTM != null ? fmtNum(facts.epsTTM, 2) : "N/A"}
+                title={factTitle(facts, "epsTTM")}
               />
               <FactRow
                 label="Shares Out."
@@ -217,10 +228,12 @@ export function SecPanel({ symbol }: { symbol: string }) {
   );
 }
 
-function FactRow({ label, value }: { label: string; value: string }) {
+function FactRow({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
     <div className="flex items-center justify-between border-b border-dashed border-hairline py-1 last:border-0">
-      <span className="text-muted-foreground">{label}</span>
+      <span className="text-muted-foreground" title={title}>
+        {label}
+      </span>
       <span className="mono font-medium text-foreground">{value}</span>
     </div>
   );
