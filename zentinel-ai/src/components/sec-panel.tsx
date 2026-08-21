@@ -2,6 +2,7 @@ import { useSec } from "@/hooks/use-sec";
 import { fmtCompact, fmtNum } from "@/lib/format";
 import { ExternalLink } from "lucide-react";
 import type { SecFacts } from "@/lib/repositories/types";
+import { txPrice, txTitle, txTone, txType } from "@/lib/form4";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 
 function money(v: number | null | undefined): string {
@@ -180,16 +181,14 @@ export function SecPanel({ symbol }: { symbol: string }) {
                   <tr key={i} className="hairline-t">
                     <td className="p-1.5 text-foreground">{tx.owner}</td>
                     <td className="mono p-1.5 text-muted-foreground">{tx.date}</td>
-                    <td
-                      className={`mono p-1.5 font-semibold ${tx.ad === "A" ? "text-up" : "text-down"}`}
-                    >
-                      {tx.ad === "A" ? "Buy" : "Sell"}
+                    <td className={`mono p-1.5 font-semibold ${txTone(tx)}`}>
+                      <span title={txTitle(tx)}>{txType(tx)}</span>
                     </td>
                     <td className="mono p-1.5 text-right">
                       {tx.shares != null ? fmtNum(tx.shares, 0) : "—"}
                     </td>
                     <td className="mono p-1.5 text-right">
-                      {tx.price != null ? fmtNum(tx.price) : "—"}
+                      {txPrice(tx, (n) => fmtNum(n))}
                     </td>
                   </tr>
                 ))}
