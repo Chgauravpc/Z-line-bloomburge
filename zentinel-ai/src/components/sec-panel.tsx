@@ -187,9 +187,7 @@ export function SecPanel({ symbol }: { symbol: string }) {
                     <td className="mono p-1.5 text-right">
                       {tx.shares != null ? fmtNum(tx.shares, 0) : "—"}
                     </td>
-                    <td className="mono p-1.5 text-right">
-                      {txPrice(tx, (n) => fmtNum(n))}
-                    </td>
+                    <td className="mono p-1.5 text-right">{txPrice(tx, (n) => fmtNum(n))}</td>
                   </tr>
                 ))}
               </tbody>

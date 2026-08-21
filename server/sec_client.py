@@ -447,6 +447,7 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
         pts = _concept_points(facts, (tag,), unit)
         if not pts:
             continue
+        basis: str | None
         if instant:
             p, basis = _latest(pts), "instant"
         else:

@@ -29,8 +29,13 @@ describe("the Type column says what the filing says", () => {
   it("does not call a grant a Buy", () => {
     // The live defect: `ad === "A" ? "Buy" : "Sell"` rendered an award as an insider buying
     // stock, at $0.00 -- a purchase for free.
-    const award = tx({ code: "A", label: "Grant or award", ad: "A", price: 0,
-                       priceIsConsideration: false });
+    const award = tx({
+      code: "A",
+      label: "Grant or award",
+      ad: "A",
+      price: 0,
+      priceIsConsideration: false,
+    });
     expect(txType(award)).toBe("Grant or award");
     expect(txType(award)).not.toBe("Buy");
   });
@@ -38,8 +43,12 @@ describe("the Type column says what the filing says", () => {
   it("does not call shares withheld for tax a Sell", () => {
     // The sharper half: an insider "selling" is the most over-read signal on the panel, and a
     // withholding is not a decision to sell anything.
-    const withheld = tx({ code: "F", label: "Shares withheld for tax", ad: "D",
-                          priceIsConsideration: false });
+    const withheld = tx({
+      code: "F",
+      label: "Shares withheld for tax",
+      ad: "D",
+      priceIsConsideration: false,
+    });
     expect(txType(withheld)).toBe("Shares withheld for tax");
     expect(txType(withheld)).not.toBe("Sell");
   });
