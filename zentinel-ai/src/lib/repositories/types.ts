@@ -191,6 +191,26 @@ export type SecInsiderTx = {
   link: string;
 };
 
+/**
+ * A Form 4 Table II row: options, RSUs, warrants, convertibles -- anything whose value derives
+ * from the stock rather than being the stock.
+ *
+ * Kept in its own list, never concatenated with `insider`. A single RSU vesting files BOTH
+ * tables for one event (Table II disposes the units, Table I acquires the shares), so summing
+ * across them reports twice the activity that happened.
+ *
+ * `exercisePrice`, `price` and `expires` are frequently null: Form 4 elements routinely carry a
+ * footnote reference instead of a value, and a footnote is prose this parser does not read.
+ */
+export type SecInsiderDerivative = SecInsiderTx & {
+  /** What the instrument is -- "Employee Stock Option (Right to Buy)", "Restricted Stock Unit". */
+  security: string | null;
+  exercisePrice: number | null;
+  expires: string | null;
+  underlying: string | null;
+  underlyingShares: number | null;
+};
+
 export type SecSegments = {
   periods: string[];
   rows: { segment: string; values: (number | null)[] }[];
@@ -208,6 +228,7 @@ export type SecResponse = {
   keyForms: Record<string, SecFiling>;
   meta: SecMeta;
   insider: SecInsiderTx[];
+  insiderDerivative: SecInsiderDerivative[];
   segments: SecSegments | Record<string, never>;
   exhibit21: SecSubsidiary[];
 };

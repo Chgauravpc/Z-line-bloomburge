@@ -900,3 +900,101 @@ def test_a_point_with_a_duration_is_not_an_instant_whatever_its_tag_says():
 def test_an_unusable_point_gets_no_instant_label_either():
     assert sec_client._instant_basis(None) is None
     assert sec_client._instant_basis({"val": 1.0}) is None
+
+
+# --- Form 4 Table II: the derivative side the panel never showed ---------------------------
+
+def _both_tables_xml():
+    """One RSU vesting, as filers actually report it: Table II disposes the units and Table I
+    acquires the shares. The SAME 30,104 shares, in both tables, for one event."""
+    return """<?xml version="1.0"?>
+<ownershipDocument>
+  <reportingOwner><reportingOwnerId><rptOwnerName>Cook Timothy</rptOwnerName></reportingOwnerId></reportingOwner>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <transactionDate><value>2026-06-15</value></transactionDate>
+      <transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>30104</value></transactionShares>
+        <transactionPricePerShare><footnoteId id="F1"/></transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+  <derivativeTable>
+    <derivativeTransaction>
+      <securityTitle><value>Restricted Stock Unit</value></securityTitle>
+      <conversionOrExercisePrice><footnoteId id="F1"/></conversionOrExercisePrice>
+      <transactionDate><value>2026-06-15</value></transactionDate>
+      <transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>30104</value></transactionShares>
+        <transactionPricePerShare><footnoteId id="F1"/></transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>D</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <expirationDate><footnoteId id="F3"/></expirationDate>
+      <underlyingSecurity>
+        <underlyingSecurityTitle><value>Common Stock</value></underlyingSecurityTitle>
+        <underlyingSecurityShares><value>30104</value></underlyingSecurityShares>
+      </underlyingSecurity>
+    </derivativeTransaction>
+  </derivativeTable>
+</ownershipDocument>"""
+
+
+def test_the_derivative_table_is_parsed_at_all():
+    """It never was. An option exercise showed up in the panel as shares arriving from nowhere,
+    and an RSU grant did not appear at all."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    row = doc["derivative"][0]
+    assert row["security"] == "Restricted Stock Unit"
+    assert row["underlying"] == "Common Stock"
+    assert row["underlyingShares"] == 30104
+    assert row["code"] == "M"
+    assert row["label"] == "Option exercise"
+
+
+def test_the_two_tables_stay_separate_because_one_event_files_both():
+    """The correctness reason for two lists rather than one. Concatenating them and summing
+    shares reports 60,208 for a vesting of 30,104 -- twice the insider activity that happened."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    assert len(doc["nonDerivative"]) == 1
+    assert len(doc["derivative"]) == 1
+    assert doc["nonDerivative"][0]["shares"] == doc["derivative"][0]["shares"] == 30104
+
+
+def test_a_footnoted_price_is_absent_rather_than_zero():
+    """Form 4 elements routinely carry a footnoteId INSTEAD of a value -- an exercise price "as
+    described in footnote 1" is the norm on option and RSU rows. A 0 there would be a price the
+    filing never stated, which is the defect this panel already had one of."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    row = doc["derivative"][0]
+    assert row["exercisePrice"] is None
+    assert row["price"] is None
+    assert row["expires"] is None
+
+
+def test_a_real_exercise_price_still_comes_through():
+    """The positive control -- without it, a parser returning None for everything would pass the
+    assertion above and silently blank every genuine option strike."""
+    xml = _both_tables_xml().replace(
+        '<conversionOrExercisePrice><footnoteId id="F1"/></conversionOrExercisePrice>',
+        "<conversionOrExercisePrice><value>142.50</value></conversionOrExercisePrice>")
+    xml = xml.replace('<expirationDate><footnoteId id="F3"/></expirationDate>',
+                      "<expirationDate><value>2032-04-01</value></expirationDate>")
+    row = sec_client._parse_form4_document(xml, "2026-06-16")["derivative"][0]
+    assert row["exercisePrice"] == 142.50
+    assert row["expires"] == "2032-04-01"
+
+
+def test_the_existing_table_one_contract_is_unchanged():
+    """_parse_form4 is what every existing caller uses, and it must still return Table I only."""
+    rows = sec_client._parse_form4(_both_tables_xml(), "2026-06-16")
+    assert len(rows) == 1
+    assert "security" not in rows[0], "Table I rows gain no derivative fields"
+
+
+def test_a_document_with_no_derivative_table_is_not_an_error():
+    doc = sec_client._parse_form4_document(_form4_xml("S", "212.34"), "2026-05-15")
+    assert doc["derivative"] == []
+    assert len(doc["nonDerivative"]) == 1

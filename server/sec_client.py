@@ -1614,58 +1614,125 @@ _FORM4_CONSIDERATION = {
 }
 
 
-def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
+def _form4_num(text: str | None) -> float | None:
+    """A number the filing actually states, or None.
+
+    Named for its table rather than generically: `_num` above is the SEGMENT parser's cell
+    reader, which strips commas, currency and parenthesised negatives out of scraped HTML. These
+    are XBRL element values, which are plain. Two different jobs, and giving them one name meant
+    the segment parser silently started using this one.
+
+    Form 4 elements routinely carry a `footnoteId` INSTEAD of a `value` -- an exercise price
+    "as described in footnote 1" is extremely common on option and RSU rows. findtext returns
+    None for those, and None is the honest answer: the figure is in prose this parser does not
+    read, and a 0 in its place would be a price the filing never stated.
+    """
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _parse_form4_document(xml_text: str, filing_date: str) -> dict:
+    """Both Form 4 tables from ONE parse of one document.
+
+    Table I (non-derivative) is shares. Table II (derivative) is options, RSUs, warrants and
+    convertibles -- everything whose value derives from the stock rather than being the stock.
+    The panel showed Table I only, so an option exercise appeared as shares arriving from
+    nowhere and an RSU grant did not appear at all.
+
+    Returned as two lists rather than one, and that separation is a correctness requirement
+    rather than presentation. A single RSU vesting files BOTH: Table II disposes 30,104 units
+    and Table I acquires 30,104 shares. They are one event. Concatenating the tables and summing
+    shares would report 60,208 -- twice the insider activity that happened -- which is exactly
+    the class of plausible-looking wrong number this panel already had one of.
+    """
     try:
         root = ElementTree.fromstring(xml_text)
     except Exception:
-        return []
+        return {"nonDerivative": [], "derivative": []}
     owner = (root.findtext("reportingOwner/reportingOwnerId/rptOwnerName") or "").strip()
-    out = []
-    for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+
+    def common(tx):
+        """The fields both tables share, in the same shape, so the panel renders them alike."""
         code = (tx.findtext("transactionCoding/transactionCode") or "").strip()
         amts = tx.find("transactionAmounts")
         if amts is None:
-            continue
-        shares = amts.findtext("transactionShares/value")
-        price = amts.findtext("transactionPricePerShare/value")
-        ad = (amts.findtext("transactionAcquiredDisposedCode/value") or "").strip()
-        date = (tx.findtext("transactionDate/value") or filing_date or "").strip()
-        try:
-            shares_f = float(shares) if shares is not None else None
-        except ValueError:
-            shares_f = None
-        try:
-            price_f = float(price) if price else None
-        except ValueError:
-            price_f = None
-        out.append({
+            return None
+        return {
             "owner": owner or "—",
-            "date": date,
+            "date": (tx.findtext("transactionDate/value") or filing_date or "").strip(),
             "code": code,
             "label": _FORM4_CODES.get(code),
-            "ad": ad,
+            "ad": (amts.findtext("transactionAcquiredDisposedCode/value") or "").strip(),
             "priceIsConsideration": _FORM4_CONSIDERATION.get(code),
-            "shares": shares_f,
-            "price": price_f,
+            "shares": _form4_num(amts.findtext("transactionShares/value")),
+            "price": _form4_num(amts.findtext("transactionPricePerShare/value")),
+        }
+
+    non_derivative = []
+    for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+        row = common(tx)
+        if row is not None:
+            non_derivative.append(row)
+
+    derivative = []
+    for tx in root.findall("derivativeTable/derivativeTransaction"):
+        row = common(tx)
+        if row is None:
+            continue
+        underlying = tx.find("underlyingSecurity")
+        row.update({
+            # "Employee Stock Option (Right to Buy)", "Restricted Stock Unit" -- what the
+            # instrument IS. Without it a derivative row is a share count with no subject.
+            "security": (tx.findtext("securityTitle/value") or "").strip() or None,
+            "exercisePrice": _form4_num(tx.findtext("conversionOrExercisePrice/value")),
+            "expires": (tx.findtext("expirationDate/value") or "").strip() or None,
+            "underlying": ((underlying.findtext("underlyingSecurityTitle/value") or "").strip()
+                           or None) if underlying is not None else None,
+            "underlyingShares": (_form4_num(underlying.findtext("underlyingSecurityShares/value"))
+                                 if underlying is not None else None),
         })
+        derivative.append(row)
+
+    return {"nonDerivative": non_derivative, "derivative": derivative}
+
+
+def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
+    """Table I only. Kept because every existing caller wants exactly that."""
+    return _parse_form4_document(xml_text, filing_date)["nonDerivative"]
+
+
+def fetch_insider_tables(ticker: str, limit: int) -> dict:
+    """Both Form 4 tables for a ticker, from a single pass over each filing.
+
+    One pass matters here specifically: each document costs an SEC request plus a deliberate
+    0.12s pause, so parsing the tables separately would double the request count against a
+    rate-limited source to read bytes already in hand.
+    """
+    cik = _cik(ticker)
+    if not cik:
+        return {"nonDerivative": [], "derivative": []}
+    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
+
+    out: dict[str, list[dict]] = {"nonDerivative": [], "derivative": []}
+    for f in form4s:
+        xml_text = _form4_xml(cik, f["accn"], f.get("primaryDocument") or "")
+        if xml_text:
+            tables = _parse_form4_document(xml_text, f.get("filingDate", ""))
+            for key, rows in tables.items():
+                for row in rows:
+                    row["link"] = f["url"]
+                    out[key].append(row)
+        time.sleep(0.12)
     return out
 
 
 def fetch_insider_form4(ticker: str, limit: int) -> list[dict]:
-    cik = _cik(ticker)
-    if not cik:
-        return []
-    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
-
-    out = []
-    for f in form4s:
-        xml_text = _form4_xml(cik, f["accn"], f.get("primaryDocument") or "")
-        if xml_text:
-            for row in _parse_form4(xml_text, f.get("filingDate", "")):
-                row["link"] = f["url"]
-                out.append(row)
-        time.sleep(0.12)
-    return out
+    """Table I only -- the existing contract, unchanged for its existing callers."""
+    return fetch_insider_tables(ticker, limit)["nonDerivative"]
 
 
 def memoized(key: str, ticker: str, fetch):
