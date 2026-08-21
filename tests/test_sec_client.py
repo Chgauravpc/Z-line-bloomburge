@@ -658,3 +658,141 @@ def test_a_full_year_is_not_treated_as_a_year_to_date():
         _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
     ]
     assert sec_client._ltm_from_ytd(points) is None
+
+
+# --- Form 4 transaction codes (A2) ---------------------------------------------------------
+#
+# The product review flagged a 65,000-share sale printing at $0.00 and asked for missing prices to
+# render as a dash. That was already the behaviour -- _parse_form4 sets `price_f = None` for an
+# absent price and the panel renders a dash for null -- so the 0.00 on screen was a LITERAL zero in
+# the filing. What the payload never carried is the thing that explains it: the transaction code.
+
+def _form4_xml(code, price, *, ad="D", shares="1000", owner="Doe John"):
+    price_el = f"<value>{price}</value>" if price is not None else ""
+    return f"""<?xml version="1.0"?>
+<ownershipDocument>
+  <reportingOwner><reportingOwnerId><rptOwnerName>{owner}</rptOwnerName></reportingOwnerId></reportingOwner>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <transactionDate><value>2026-05-14</value></transactionDate>
+      <transactionCoding><transactionCode>{code}</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>{shares}</value></transactionShares>
+        <transactionPricePerShare>{price_el}</transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>{ad}</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+</ownershipDocument>"""
+
+
+def test_a_gift_says_so_and_says_its_zero_price_is_not_consideration():
+    """The exact row the review photographed. A gift at 0.00 is the filing being CORRECT, and the
+    panel needs both halves to say so: a label naming the transaction, and the flag that stops the
+    zero being rendered as a trade price."""
+    row = sec_client._parse_form4(_form4_xml("G", "0"), "2026-05-15")[0]
+    assert row["code"] == "G"
+    assert row["label"] == "Gift"
+    assert row["priceIsConsideration"] is False
+
+
+def test_an_open_market_sale_keeps_its_price_and_is_marked_as_consideration():
+    """The positive control. Without it the first assertion would also pass against a parser that
+    marked every row False, which would suppress every real trade price in the table."""
+    row = sec_client._parse_form4(_form4_xml("S", "212.34"), "2026-05-15")[0]
+    assert row["label"] == "Open-market sale"
+    assert row["priceIsConsideration"] is True
+    assert row["price"] == 212.34
+
+
+def test_a_tax_withholding_is_not_presented_as_a_trade():
+    """`F` is the third code behind a plausible-looking zero, and the one most often mislabelled:
+    issuers frequently DO state the market value used to compute the withholding, so the row can
+    carry a real-looking price for shares the insider never sold."""
+    row = sec_client._parse_form4(_form4_xml("F", "212.34"), "2026-05-15")[0]
+    assert row["label"] == "Shares withheld for tax"
+    assert row["priceIsConsideration"] is False
+
+
+def test_an_unrecognised_code_is_returned_complete_rather_than_defaulted():
+    """The no-fabrication case, and the one that fails against any implementation that falls back
+    to a friendly description or assumes a default for the flag. An unknown code reaches the panel
+    as a raw code the reader can look up -- the same choice _8K_ITEMS makes."""
+    row = sec_client._parse_form4(_form4_xml("Q", "0"), "2026-05-15")[0]
+    assert row["code"] == "Q"
+    assert row["label"] is None
+    assert row["priceIsConsideration"] is None
+    assert row["shares"] == 1000
+
+
+def test_a_footnote_dependent_code_admits_it_does_not_know():
+    """`J` is 'other acquisition or disposition' and REQUIRES a footnote this parser does not read.
+    Guessing either way would be asserting something no part of the filing was consulted for."""
+    row = sec_client._parse_form4(_form4_xml("J", "1.00"), "2026-05-15")[0]
+    assert row["label"] == "Other (see filing footnote)"
+    assert row["priceIsConsideration"] is None
+
+
+def test_an_award_is_an_acquisition_but_not_a_purchase():
+    """The panel derived Buy/Sell from the acquired/disposed flag alone, so a grant read as 'Buy'.
+    Both fields are needed: `ad` still says which direction, `label` says what it was."""
+    row = sec_client._parse_form4(_form4_xml("A", "0", ad="A"), "2026-05-15")[0]
+    assert row["ad"] == "A"
+    assert row["label"] == "Grant or award"
+    assert row["priceIsConsideration"] is False
+
+
+# --- epsTTM says which basis it was actually built on (A1) ----------------------------------
+#
+# The product review asked why EPS (diluted) 2.02 and EPS (TTM) 8.71 sit on one panel without
+# reconciling. Both are correct -- one is an as-filed quarter, the other four of them -- so the fix
+# is a label rather than a recomputation. But the payload could not support that label: _eps_ttm
+# falls back to the latest FISCAL YEAR when the quarters do not support a trailing figure, and the
+# provenance beside it was one fixed sentence naming both routes without saying which was taken.
+# A full year could therefore ship under a field named epsTTM with nothing able to contradict it.
+
+def test_eps_ttm_reports_the_trailing_basis_and_the_period_it_closes_on():
+    """"Trailing twelve months" is not checkable without knowing which twelve -- the same reason
+    _flow_prov carries an end date."""
+    points = [_q(1.00, 2025, 1), _q(1.10, 2025, 2), _q(1.20, 2025, 3),
+              _annual_pt(4.60, 2025), _q(1.40, 2026, 1), _q(1.50, 2026, 2)]
+    val, basis, end = sec_client._eps_ttm(points)
+    assert basis == "ltm"
+    assert end == "2026-06-30"
+    assert val == pytest.approx(1.20 + 1.30 + 1.40 + 1.50)
+
+
+def test_eps_ttm_admits_when_it_is_really_a_fiscal_year():
+    """The fallback, and the one assertion the previous implementation could not make at all: it
+    returned a bare float, so an annual figure and a trailing one were indistinguishable to every
+    caller. A filer with two isolated quarters cannot support an LTM, and saying so is what stops
+    the panel printing 'trailing twelve months' over a single year."""
+    points = [_annual_pt(4.60, 2025), _q(1.40, 2026, 1)]
+    val, basis, end = sec_client._eps_ttm(points)
+    assert basis == "annual"
+    assert val == 4.60
+    assert end == "2025-12-31"
+
+
+def test_the_epsttm_provenance_names_the_route_taken_not_the_routes_available():
+    """The payload field the panel actually reads. Asserting the two descriptions DIFFER is the
+    point -- a single sentence covering both cases is what shipped before, and it reads as
+    complete provenance while telling the reader nothing that distinguishes the two figures."""
+    ltm_prov = sec_client._eps_ttm_prov((6.00, "ltm", "2026-06-30"))
+    annual_prov = sec_client._eps_ttm_prov((4.60, "annual", "2025-12-31"))
+
+    assert ltm_prov["basis"] == "ltm"
+    assert ltm_prov["end"] == "2026-06-30"
+    assert ltm_prov["from"] == ["eps"]
+
+    assert annual_prov["basis"] == "annual"
+    assert annual_prov["end"] == "2025-12-31"
+    assert "NOT" in annual_prov["derived"]
+    assert ltm_prov["derived"] != annual_prov["derived"]
+
+
+def test_no_eps_at_all_produces_no_provenance_rather_than_an_empty_claim():
+    """A driver with no entry reads as untraceable, which is correct here -- an entry saying
+    'derived from eps' when there is no eps would point an auditor at nothing."""
+    assert sec_client._eps_ttm([]) is None
+    assert sec_client._eps_ttm_prov(None) is None
