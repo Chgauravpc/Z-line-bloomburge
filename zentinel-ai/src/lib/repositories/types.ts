@@ -300,6 +300,8 @@ export type RatioMetric = {
   value: number | null;
   unit: string | null;
   group: RatioGroup;
+  /** Which filing lines produced this ratio, and which of its inputs were computed. */
+  provenance?: RatioProvenance;
 };
 
 export type ScenarioCase = "bear" | "base" | "bull";
@@ -328,8 +330,70 @@ export type AnalysisRequest = {
   horizonMonths: number;
 };
 
+/** One input a ratio consumed, and the filing line it was read from. */
+export type RatioDriver = {
+  driver: string;
+  tag?: string;
+  form?: string;
+  end?: string;
+  accn?: string;
+  url?: string;
+  basis?: string;
+  /** Present when the SERVER computed this input rather than reading it (EBITDA, epsTTM). */
+  derived?: string;
+};
+
+export type RatioProvenance = {
+  /** Only the drivers this ratio actually used -- listing the rest would be a false citation. */
+  drivers: RatioDriver[];
+  /**
+   * Inputs that were computed rather than read, from either side of the boundary. An empty
+   * array is the strong case: every input is a filing line the reader can open.
+   */
+  derived: string[];
+  /**
+   * Flow inputs to this ratio that are as at DIFFERENT period ends -- e.g. a gross profit
+   * tagged for a fiscal year divided by a trailing-twelve-month revenue ending three quarters
+   * later. Both figures are individually correct as filed; the ratio between them is not
+   * comparable. Non-empty means the displayed value should carry a visible caveat.
+   *
+   * Balance-sheet inputs are excluded: a trailing-twelve-month profit over a period-end equity
+   * is the correct construction, not a mismatch.
+   */
+  mixedPeriods: { driver: string; basis: string; end: string }[];
+};
+
+/**
+ * Where the report's numbers came from, counted PER CATEGORY.
+ *
+ * There is deliberately no global "92% primary-sourced" figure, and adding one would undo the
+ * point: filing-sourced ratios, price-derived risk measures and an unofficial market feed have
+ * three different relationships to a source document, and averaging them yields a plausible
+ * number with no defensible basis.
+ *
+ * This is NOT the AI Confidence score, which lives in `scores` and answers a different question
+ * -- how much data was available, rather than where it came from. Render them so a reader can
+ * tell those apart.
+ */
+export type ReportProvenance = {
+  fundamentalRatios: {
+    total: number;
+    everyInputTracedToAFiling: number;
+    restingOnADerivedInput: number;
+    untraced: (string | null)[];
+    /** Labels of ratios whose flow inputs are as at different period ends. */
+    builtOnMixedPeriods: (string | null)[];
+    asOf: string | null;
+    basis: string;
+  };
+  quantitativeRisk: { total: number; everyInputTracedToAFiling: number; basis: string };
+  marketData: { basis: string };
+  note: string;
+};
+
 export type AnalysisReport = {
   ticker: string;
+  provenance: ReportProvenance;
   companyName: string | null;
   asOf: string | null;
   capital: number;

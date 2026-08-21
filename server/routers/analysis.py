@@ -184,6 +184,76 @@ def _ai_confidence(quant: list[dict], ratios: list[dict], narration_ok: bool) ->
     }
 
 
+def _provenance(ratios: list[dict], quant: list[dict], period: str | None) -> dict:
+    """Where this report's numbers came from -- counted per category, never as one percentage.
+
+    NOT a second confidence score. `_ai_confidence` above answers "how much data did we have";
+    this answers "where did each number come from". Two numbers on one panel have to be
+    obviously about different things or the screen contradicts itself, which is why this is
+    called provenance and reports counts rather than a rating out of ten.
+
+    THE DENOMINATOR IS THE WHOLE DESIGN. The obvious version of this feature is a single
+    headline -- "92% primary-sourced" -- and it cannot be computed honestly here, because the
+    report mixes three kinds of number with three different relationships to a source document:
+
+      * fundamental ratios, built from SEC facts that carry an XBRL tag, a form, a period and an
+        accession number, so every input is a line an auditor can open;
+      * quantitative risk, computed from daily closes -- real, but there is no filing to cite and
+        never will be;
+      * market data from an unofficial feed documented as having no contract and no SLA.
+
+    Averaging those into one figure would produce exactly what this feature exists to argue
+    against: a plausible number with no defensible basis. So each category reports its own
+    counts, and a percentage is only ever formed where the denominator means something.
+
+    "14 of 14 ratios traced to filings, 4 resting on a figure we derived" is also a stronger
+    claim than a rounded 92%, because a reader can click into any one of them.
+    """
+    traced = 0
+    derived = 0
+    untraced_labels = []
+    mixed_labels = []
+    for r in ratios:
+        prov = r.get("provenance") or {}
+        drivers = prov.get("drivers") or []
+        # Traced only if EVERY input carries a filing reference. Counting a ratio as sourced
+        # because one of its four inputs was would overstate precisely the thing being claimed.
+        if drivers and all(dr.get("tag") or dr.get("accn") for dr in drivers):
+            traced += 1
+        else:
+            untraced_labels.append(r.get("label"))
+        if prov.get("derived"):
+            derived += 1
+        if prov.get("mixedPeriods"):
+            mixed_labels.append(r.get("label"))
+
+    return {
+        "fundamentalRatios": {
+            "total": len(ratios),
+            "everyInputTracedToAFiling": traced,
+            "restingOnADerivedInput": derived,
+            "untraced": untraced_labels,
+            # Ratios whose flow inputs are as at different period ends. Reported, not repaired:
+            # choosing which basis wins changes a displayed figure and belongs to whoever owns
+            # that ratio. See risk_analytics._mixed_periods for the case that found this.
+            "builtOnMixedPeriods": mixed_labels,
+            "asOf": period,
+            "basis": "SEC company facts -- XBRL tag, form and accession number per input",
+        },
+        "quantitativeRisk": {
+            "total": len(quant),
+            "everyInputTracedToAFiling": 0,
+            "basis": "computed from daily closing prices -- no filing to cite",
+        },
+        "marketData": {
+            "basis": "unofficial market feed -- no contract and no SLA",
+        },
+        "note": ("Counted per category rather than as one percentage: filing-sourced ratios, "
+                 "price-derived risk measures and unofficial market data are not comparable, "
+                 "and averaging them would produce a figure with no defensible basis."),
+    }
+
+
 def _build_report(ticker: str, subject: str) -> dict:
     """The per-ticker, capital/horizon-independent half of a report. Cached by the caller."""
     quant = risk_analytics.compute_quant_risk(ticker)
@@ -233,6 +303,7 @@ def _build_report(ticker: str, subject: str) -> dict:
 
     return {
         "ticker": ticker,
+        "provenance": _provenance(ratios, quant, period),
         "companyName": _UNIVERSE_BY_TICKER.get(ticker, (None,))[0],
         "asOf": period or datetime.now(timezone.utc).date().isoformat(),
         "scores": scores,
