@@ -725,8 +725,10 @@ def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
     return out
 
 
-def _eps_ttm(points: list[dict]) -> float | None:
+def _eps_ttm(points: list[dict]) -> tuple[float, str, str] | None:
     """EPS on a genuinely trailing basis, falling back to the latest annual figure.
+
+    Returns `(value, basis, end)` -- basis being `ltm` or `annual`, end the period it closes on.
 
     This used to check for an annual point FIRST and return it, so for any 10-K filer -- which is
     every operating company in the universe -- `epsTTM` was simply the last fiscal year. The name
@@ -735,14 +737,56 @@ def _eps_ttm(points: list[dict]) -> float | None:
 
     `_ltm` derives the untagged Q4 from the fiscal year, so a December filer can now produce a
     real trailing figure rather than falling straight through to the annual one.
+
+    The fallback still exists, though, and used to be invisible: it returned a bare float, and the
+    provenance beside it was one fixed sentence naming BOTH routes without saying which had been
+    taken. So a fiscal year could ship under a field called `epsTTM` with nothing in the payload
+    able to contradict it -- the same defect this function was written to fix, moved one layer out
+    into the metadata. Reporting the basis is what makes the fallback honest rather than silent,
+    and it is what lets the panel label the figure instead of guessing at it.
+
+    The period end travels for the same reason `_flow_prov` carries one: "trailing twelve months"
+    is not a claim a reader can check without knowing which twelve.
     """
     if not points:
         return None
     ltm = _ltm(points)
     if ltm is not None:
-        return ltm[0]
+        return ltm[0], "ltm", ltm[1]
     annual = _annual(points)
-    return annual[-1].get("val") if annual else None
+    if not annual:
+        return None
+    last = annual[-1]
+    val = last.get("val")
+    return (val, "annual", last.get("end") or "") if val is not None else None
+
+
+def _eps_ttm_prov(ttm: tuple[float, str, str] | None) -> dict | None:
+    """Provenance for `epsTTM` that states the route actually taken, not the routes available.
+
+    Two figures with different meanings ship under one field name, so one fixed description cannot
+    serve both: `ltm` is four contiguous quarters and is what the field name promises, while
+    `annual` is a single fiscal year the field name misdescribes. The reader is entitled to know
+    which one they are looking at -- and this is the field the panel reads to decide whether it may
+    print the words "trailing twelve months" beside the number.
+    """
+    if ttm is None:
+        return None
+    _, basis, end = ttm
+    if basis == "ltm":
+        prov = _derived_prov(
+            ("eps",),
+            "trailing twelve months, summed from the filer's own quarters with Q4 derived from "
+            "the fiscal year")
+    else:
+        prov = _derived_prov(
+            ("eps",),
+            "the latest fiscal year -- the filer's quarters do not support a trailing twelve "
+            "month figure, so this is NOT one")
+    prov["basis"] = basis
+    if end:
+        prov["end"] = end
+    return prov
 
 
 def _assemble_debt(facts: dict):
@@ -926,6 +970,8 @@ def fetch_company_facts(ticker: str) -> dict:
 
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
+    eps_ttm = _eps_ttm(eps_pts)
+
     # Every figure the payload carries gets an entry: read from a filing, or explicitly marked as
     # computed here. A driver with no entry at all reads as untraceable, which is the state ROE and
     # ROA denominators were in before -- present in the payload, absent from the audit trail.
@@ -971,19 +1017,14 @@ def fetch_company_facts(ticker: str) -> dict:
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
                     if net_debt is not None else None),
-        "epsTTM": (_derived_prov(
-            ("eps",),
-            "trailing twelve months, summed from the filer's own quarters with Q4 derived from "
-            "the fiscal year; falls back to the latest annual EPS when the quarters do not "
-            "support one")
-            if _eps_ttm(eps_pts) is not None else None),
+        "epsTTM": _eps_ttm_prov(eps_ttm),
     }.items() if v}
 
     out = {
         "rev": rev["val"] if rev else None,
         "netIncome": ni["val"] if ni else None,
         "eps": eps["val"] if eps else None,
-        "epsTTM": _eps_ttm(eps_pts),
+        "epsTTM": eps_ttm[0] if eps_ttm else None,
         "shares": shares["val"] if shares else None,
         "dilutedShares": diluted_shares,
         "equityPrior": equity_prior,
@@ -1505,6 +1546,55 @@ def _form4_xml(cik: str, accn: str, primary_doc: str) -> str | None:
     return None
 
 
+# Form 4 Table I transaction codes, mirroring _8K_ITEMS: a lookup that returns None rather than a
+# guess, because an unrecognised code has to reach the panel as a raw code the reader can look up.
+#
+# The panel used to render the acquired/disposed flag alone as "Buy" or "Sell", which is wrong for
+# most of this table -- a grant, a gift and a tax withholding are all acquisitions or disposals and
+# none of them is a trade. That mislabelling sits in the column immediately beside the $0.00 price
+# the product review flagged, and it is the same failure: a figure the filing never claimed.
+_FORM4_CODES = {
+    "P": "Open-market purchase",
+    "S": "Open-market sale",
+    "A": "Grant or award",
+    "D": "Disposition to the issuer",
+    "F": "Shares withheld for tax",
+    "M": "Option exercise",
+    "X": "Option exercise (in the money)",
+    "C": "Conversion of a derivative",
+    "G": "Gift",
+    "W": "Acquired by will or descent",
+    "Z": "Voting-trust transfer",
+    "E": "Short derivative expired",
+    "H": "Long derivative expired",
+    "O": "Option exercise (out of the money)",
+    "L": "Small acquisition",
+    "I": "Discretionary plan transaction",
+    "U": "Tendered in a change of control",
+    "J": "Other (see filing footnote)",
+    "K": "Equity swap",
+    "V": "Early-reported transaction",
+}
+
+# Whether the price column on this code records consideration actually exchanged.
+#
+# The distinction is the whole point of A2, and it runs BOTH ways. On a code that implies
+# consideration, a 0.00 is not a price -- it is an absent one, and printing it asserts a sale that
+# happened for nothing. On a code that does not, a 0.00 is the filing being CORRECT: a gift has no
+# price, and the honest render is the label, not a figure. Neither case should ever reach a reader
+# as a bare zero.
+#
+# Deliberately three-valued. `F` sits on the False side even though issuers often do state the
+# market value used to compute the withholding: no cash reaches the insider, so presenting that
+# figure beside an open-market trade would read as a sale it is not. `J` and `K` are None because
+# the answer genuinely depends on a footnote this parser does not read -- and an unknown code is
+# None for the same reason a missing tag is, rather than being defaulted either way.
+_FORM4_CONSIDERATION = {
+    **{c: True for c in ("P", "S", "M", "X", "L", "I", "U")},
+    **{c: False for c in ("A", "D", "F", "G", "W", "Z", "E", "H", "O", "C")},
+}
+
+
 def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
     try:
         root = ElementTree.fromstring(xml_text)
@@ -1533,7 +1623,9 @@ def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
             "owner": owner or "—",
             "date": date,
             "code": code,
+            "label": _FORM4_CODES.get(code),
             "ad": ad,
+            "priceIsConsideration": _FORM4_CONSIDERATION.get(code),
             "shares": shares_f,
             "price": price_f,
         })

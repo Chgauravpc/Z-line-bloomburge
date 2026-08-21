@@ -101,6 +101,28 @@ export type SecRestatement = {
   filed: string | null;
 };
 
+// One entry per figure the payload carries: read from a filing, or explicitly marked as computed
+// by the server. A figure with no entry is untraceable and must not be presented as sourced.
+//
+// `basis` is the field a label depends on, and reading it is not optional. `eps` is one as-filed
+// quarter; `epsTTM` is four of them summed -- UNLESS `basis` is "annual", in which case it is a
+// single fiscal year and the words "trailing twelve months" would be a false claim. `tag` matters
+// for the same reason: the server prefers EarningsPerShareDiluted but falls back to
+// EarningsPerShareBasic, so a panel that hardcodes the word "diluted" is asserting something the
+// filing may not say. Read the tag rather than assuming it.
+export type SecProvenance = {
+  tag?: string | null;
+  form?: string | null;
+  fy?: number | null;
+  fp?: string | null;
+  end?: string | null;
+  accn?: string | null;
+  url?: string | null;
+  basis?: string;
+  derived?: string;
+  from?: string[];
+};
+
 export type SecFacts = {
   rev: number | null;
   netIncome: number | null;
@@ -113,6 +135,9 @@ export type SecFacts = {
   asOf: string | null;
   trend: { end: string; rev: number | null }[];
   restated: { rev: SecRestatement[]; eps: SecRestatement[] };
+  // Keyed by the field it describes -- "eps", "epsTTM", "revAnnual" and so on. Optional because a
+  // company with no as-filed financials returns an empty facts object, not a populated one.
+  sources?: Record<string, SecProvenance>;
 };
 
 export type SecFilingItem = { code: string; label: string | null };
@@ -148,7 +173,19 @@ export type SecInsiderTx = {
   owner: string;
   date: string;
   code: string;
+  // The Form 4 transaction code in words, or null for a code the server does not recognise -- in
+  // which case show the raw `code`, never an invented description.
+  label: string | null;
+  // Acquired ("A") or disposed ("D"). This is a DIRECTION, not a trade: a grant, a gift and a tax
+  // withholding are all acquisitions or disposals, so rendering this field alone as "Buy"/"Sell"
+  // describes most of the table wrongly. Use `label` for what the transaction was.
   ad: string;
+  // Whether `price` records consideration actually exchanged. Three-valued on purpose:
+  //   true  -- a price belongs here, so a 0.00 is an ABSENT price and must not be printed as one
+  //   false -- no consideration passed, so a 0.00 is the filing being correct; show the label
+  //   null  -- the server cannot tell (an unknown code, or one whose answer is in a footnote)
+  // A bare 0.00 is wrong in all three cases; that zero is what the product review caught.
+  priceIsConsideration: boolean | null;
   shares: number | null;
   price: number | null;
   link: string;
