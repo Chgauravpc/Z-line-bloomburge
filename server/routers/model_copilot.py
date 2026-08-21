@@ -787,6 +787,52 @@ _ADVERTISED = ("income_statement", "balance_sheet", "cash_flow", "three_statemen
                "bond_pricing", "portfolio_var")
 
 
+# Ratio driver name -> the key it is read from in sec:facts. Named rather than inlined because
+# `sourcesAvailableFor` below needs the SAME correspondence, and using the driver names directly
+# against `sources` was silently wrong in two ways:
+#
+#   * `revenue` is never a key in `sources` -- the payload calls it `rev` (quarterly) and
+#     `revAnnual` (trailing). So the most important driver in the set could never be reported as
+#     sourced, however complete its provenance was.
+#   * `netIncome` IS a key, but it is the QUARTERLY figure. The ratios use `netIncomeAnnual`, so
+#     the provenance offered to the model described a number the sheet had not used.
+#
+# Both are the same failure as a mislabelled basis: an answer about a figure other than the one on
+# the page. Two prior-year balances (`totalDebtPrior`, `cashPrior`) were equally unreachable.
+#
+# Deliberately mirrors risk_analytics._DRIVER_FACT, which the Analyser uses for the same job --
+# that duplication is pre-existing and intentional (see its docstring: the two must never disagree
+# about what a company's margin is), and this change does not add a third copy, it removes an
+# inline literal that had drifted from both.
+_RATIO_DRIVER_FACT = {
+    "revenue": "revAnnual",
+    "cogs": "cogs",
+    "grossProfit": "grossProfit",
+    "ebitda": "ebitda",
+    "operatingIncome": "operatingIncome",
+    "netIncome": "netIncomeAnnual",
+    "interestExpense": "interestExpense",
+    "taxExpense": "taxExpense",
+    "pretaxIncome": "pretaxIncome",
+    "assets": "assets",
+    "currentAssets": "currentAssets",
+    "inventory": "inventory",
+    "receivables": "receivables",
+    "payables": "payables",
+    "currentLiabilities": "currentLiabilities",
+    "equity": "equity",
+    "totalDebt": "totalDebt",
+    "cash": "cash",
+    "capex": "capex",
+    # Prior-year balances, so the return ratios divide by an AVERAGE rather than a closing
+    # figure. Absent them the sheet falls back to period-end and says so in the row label.
+    "assetsPrior": "assetsPrior",
+    "equityPrior": "equityPrior",
+    "totalDebtPrior": "totalDebtPrior",
+    "cashPrior": "cashPrior",
+}
+
+
 def _build_ratios(session: Session, ticker) -> str:
     """Ratio analysis for one ticker, assembled server-side from its filings.
 
@@ -810,33 +856,9 @@ def _build_ratios(session: Session, ticker) -> str:
 
     # Annual figures throughout, so a margin never divides a quarter by a year. The basis each
     # driver was read on is recorded in sec:facts sources.
-    drivers = {k: [v] for k, v in {
-        "revenue": mm(facts.get("revAnnual")),
-        "cogs": mm(facts.get("cogs")),
-        "grossProfit": mm(facts.get("grossProfit")),
-        "ebitda": mm(facts.get("ebitda")),
-        "operatingIncome": mm(facts.get("operatingIncome")),
-        "netIncome": mm(facts.get("netIncomeAnnual")),
-        "interestExpense": mm(facts.get("interestExpense")),
-        "taxExpense": mm(facts.get("taxExpense")),
-        "pretaxIncome": mm(facts.get("pretaxIncome")),
-        "assets": mm(facts.get("assets")),
-        "currentAssets": mm(facts.get("currentAssets")),
-        "inventory": mm(facts.get("inventory")),
-        "receivables": mm(facts.get("receivables")),
-        "payables": mm(facts.get("payables")),
-        "currentLiabilities": mm(facts.get("currentLiabilities")),
-        "equity": mm(facts.get("equity")),
-        "totalDebt": mm(facts.get("totalDebt")),
-        "cash": mm(facts.get("cash")),
-        "capex": mm(facts.get("capex")),
-        # Prior-year balances, so the return ratios divide by an AVERAGE rather than a closing
-        # figure. Absent them the sheet falls back to period-end and says so in the row label.
-        "assetsPrior": mm(facts.get("assetsPrior")),
-        "equityPrior": mm(facts.get("equityPrior")),
-        "totalDebtPrior": mm(facts.get("totalDebtPrior")),
-        "cashPrior": mm(facts.get("cashPrior")),
-    }.items() if v is not None}
+    drivers = {k: [v] for k, v in ((name, mm(facts.get(fact_key)))
+                                   for name, fact_key in _RATIO_DRIVER_FACT.items())
+               if v is not None}
 
     # Label the column with the period the ANNUAL figures cover, not facts["asOf"] -- that is the
     # latest quarter's end, so a column of full-year drivers would have carried a quarter's date.
@@ -870,7 +892,10 @@ def _build_ratios(session: Session, ticker) -> str:
                  "were unavailable and what that costs them -- a bank reports no cost of revenue "
                  "and no classified balance sheet, so its margins, liquidity and working-capital "
                  "ratios genuinely cannot be computed. Never state a ratio value yourself."),
-        "sourcesAvailableFor": sorted(k for k in src if k in schema.RATIO_DRIVERS),
+        # Looked up through the driver->fact-key map, not by matching driver names against
+        # `sources` directly: the payload keys and the driver names are different vocabularies.
+        "sourcesAvailableFor": sorted(
+            name for name, fact_key in _RATIO_DRIVER_FACT.items() if src.get(fact_key)),
     })
 
 

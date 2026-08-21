@@ -368,3 +368,43 @@ def test_a_balance_sheet_input_dated_differently_from_a_flow_is_not_a_mismatch(m
     ends = {d.get("end") for d in roe["provenance"]["drivers"]}
     assert ends == {"2026-06-27", "2025-09-27"}, "the inputs really are dated differently"
     assert roe["provenance"]["mixedPeriods"] == [], "...and that is correct here"
+
+
+# --- A3 denominator: DECLARED driver set, not whatever happened to arrive -------------------
+
+def test_coverage_counts_against_the_declared_set_not_the_payload(sourced_facts):
+    """`sources` drops falsy entries, so "no provenance" and "no figure" are the same absence in
+    the payload. A denominator taken from len(sources) would score a filer supplying three
+    drivers exactly as well as one supplying twenty."""
+    cov = risk_analytics.driver_coverage("NGC")
+    assert cov["declared"] == len(risk_analytics._DRIVER_FACT)
+    assert cov["supplied"] < cov["declared"], "SOURCED omits several drivers"
+    assert cov["notSupplied"], "and it names which"
+
+
+def test_a_driver_present_without_provenance_is_supplied_but_untraced(sourced_facts):
+    """The distinction the whole block exists for: the figure is on the page, and nothing can
+    say where it came from. Counting it as covered would overstate exactly what is claimed."""
+    cov = risk_analytics.driver_coverage("NGC")
+    # SOURCED carries values for far more drivers than it carries source entries for.
+    assert cov["traced"] < cov["supplied"]
+    assert "interestExpense" in cov["suppliedButUntraced"]
+    assert "revenue" not in cov["suppliedButUntraced"], "revenue HAS a source entry"
+
+
+def test_a_filer_with_no_facts_reports_zero_rather_than_an_empty_denominator():
+    """A division by len(sources) would be a ZeroDivisionError here, or worse, a 100%."""
+    cache.set("sec:facts", {})
+    cov = risk_analytics.driver_coverage("NOPE")
+    assert cov["declared"] == len(risk_analytics._DRIVER_FACT)
+    assert cov["supplied"] == 0 and cov["traced"] == 0
+    assert len(cov["notSupplied"]) == cov["declared"]
+
+
+def test_the_report_carries_the_coverage_alongside_the_ratio_counts(seeded, monkeypatch):
+    _no_llm(monkeypatch)
+    drivers = analysis._build_report("NGC", "user:1")["provenance"]["fundamentalRatios"]["drivers"]
+    assert drivers["declared"] == len(risk_analytics._DRIVER_FACT)
+    assert drivers["supplied"] > 0
+    # Still counts, never a rate -- the rule the rest of the block follows.
+    assert all(isinstance(v, int) for v in drivers.values() if not isinstance(v, list))

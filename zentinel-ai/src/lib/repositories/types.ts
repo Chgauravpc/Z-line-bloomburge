@@ -420,6 +420,22 @@ export type ReportProvenance = {
     untraced: (string | null)[];
     /** Labels of ratios whose flow inputs are as at different period ends. */
     builtOnMixedPeriods: (string | null)[];
+    /**
+     * Coverage against the DECLARED driver set rather than against whatever the payload
+     * happened to carry. `sources` drops falsy entries, so "no provenance" and "no figure" are
+     * the same absence there -- a denominator taken from it would score a filer supplying three
+     * drivers as well as one supplying twenty.
+     *
+     * `suppliedButUntraced` is the interesting one: the figure is on the page and nothing can
+     * say where it came from (a derived EBITDA, typically).
+     */
+    drivers: {
+      declared: number;
+      supplied: number;
+      traced: number;
+      notSupplied: string[];
+      suppliedButUntraced: string[];
+    };
     asOf: string | null;
     basis: string;
   };

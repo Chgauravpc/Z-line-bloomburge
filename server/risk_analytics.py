@@ -99,6 +99,46 @@ def _ratio_drivers(ticker: str) -> tuple[dict, str | None, dict]:
     return drivers, period, driver_src
 
 
+def driver_coverage(ticker: str) -> dict:
+    """How much of the driver set this filer actually supplies, and how much of that is traceable.
+
+    The denominator is DECLARED -- `_DRIVER_FACT`, the drivers the Analyser's ratios are built
+    from -- rather than counted from whatever happened to arrive. That distinction is the whole
+    point. `sources` drops falsy entries, so "no provenance" and "no figure" are the same absence
+    in the payload; a coverage figure whose denominator came from `len(sources)` would score a
+    filer that supplied three drivers exactly as well as one that supplied twenty.
+
+    Declared here rather than borrowed from `schema.RATIO_DRIVERS`, which is the same pattern for
+    the Ratio Analysis model: that tuple adds capex and two prior balances the Analyser's ratios
+    never consume, and counting drivers nobody wanted as "missing" would understate coverage for
+    every filer.
+    """
+    facts = _sec_facts(ticker)
+    if not facts:
+        return {"declared": len(_DRIVER_FACT), "supplied": 0, "traced": 0,
+                "notSupplied": sorted(_DRIVER_FACT)}
+
+    src = facts.get("sources") or {}
+    supplied, traced, missing = [], [], []
+    for name, fact_key in _DRIVER_FACT.items():
+        if facts.get(fact_key) is None:
+            missing.append(name)
+            continue
+        supplied.append(name)
+        entry = src.get(fact_key) or {}
+        if entry.get("tag") or entry.get("accn"):
+            traced.append(name)
+
+    return {
+        "declared": len(_DRIVER_FACT),
+        "supplied": len(supplied),
+        "traced": len(traced),
+        "notSupplied": sorted(missing),
+        # Supplied but with no filing reference -- a figure the payload carries and cannot source.
+        "suppliedButUntraced": sorted(set(supplied) - set(traced)),
+    }
+
+
 def _avg(a, b):
     if a is not None and b is not None:
         return (a + b) / 2

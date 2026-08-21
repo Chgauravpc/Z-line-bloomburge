@@ -700,3 +700,34 @@ def test_a_failed_call_is_still_distinguished_from_an_empty_one(client, monkeypa
     monkeypatch.setattr(model_copilot.llm, "available", lambda: True)
     r = client.post("/api/model/chat", json={"question": "x", "history": []})
     assert "model call failed" in r.json()["answer"]
+
+
+# --- sourcesAvailableFor spoke a different vocabulary from `sources` -----------------------
+
+def test_revenue_can_actually_be_reported_as_sourced():
+    """`RATIO_DRIVERS` declares `revenue`; the payload calls it `rev`/`revAnnual`. Matching driver
+    names against `sources` directly meant the most important driver in the set could NEVER be
+    listed as sourced, however complete its provenance was."""
+    from server.routers import model_copilot as mc
+    src = {"revAnnual": {"tag": "Revenues", "accn": "a"},
+           "netIncomeAnnual": {"tag": "NetIncomeLoss", "accn": "a"},
+           "netIncome": {"tag": "NetIncomeLoss", "basis": "quarterly", "accn": "a"}}
+    available = sorted(n for n, fk in mc._RATIO_DRIVER_FACT.items() if src.get(fk))
+    assert "revenue" in available
+    assert sorted(k for k in src if k in schema.RATIO_DRIVERS) == ["netIncome"], (
+        "the old expression found only the quarterly net income")
+
+
+def test_net_income_resolves_to_the_figure_the_ratios_actually_used():
+    """`netIncome` IS a key in `sources`, but it is the QUARTERLY figure; the ratio sheet uses
+    `netIncomeAnnual`. The provenance offered to the model described a number it had not used."""
+    from server.routers import model_copilot as mc
+    assert mc._RATIO_DRIVER_FACT["netIncome"] == "netIncomeAnnual"
+    assert mc._RATIO_DRIVER_FACT["revenue"] == "revAnnual"
+
+
+def test_every_declared_ratio_driver_has_a_fact_key():
+    """If the two ever diverge, a driver silently stops being reportable -- which is how the
+    original defect went unnoticed."""
+    from server.routers import model_copilot as mc
+    assert set(mc._RATIO_DRIVER_FACT) == set(schema.RATIO_DRIVERS)

@@ -184,7 +184,8 @@ def _ai_confidence(quant: list[dict], ratios: list[dict], narration_ok: bool) ->
     }
 
 
-def _provenance(ratios: list[dict], quant: list[dict], period: str | None) -> dict:
+def _provenance(ratios: list[dict], quant: list[dict], period: str | None,
+                coverage: dict | None = None) -> dict:
     """Where this report's numbers came from -- counted per category, never as one percentage.
 
     NOT a second confidence score. `_ai_confidence` above answers "how much data did we have";
@@ -233,6 +234,11 @@ def _provenance(ratios: list[dict], quant: list[dict], period: str | None) -> di
             "everyInputTracedToAFiling": traced,
             "restingOnADerivedInput": derived,
             "untraced": untraced_labels,
+            # Coverage against the DECLARED driver set, so a filer supplying three drivers cannot
+            # score the same as one supplying twenty. `sources` drops falsy entries, which makes
+            # "no provenance" and "no figure" the same absence -- a denominator taken from the
+            # payload would hide exactly that.
+            "drivers": coverage or {},
             # Ratios whose flow inputs are as at different period ends. Reported, not repaired:
             # choosing which basis wins changes a displayed figure and belongs to whoever owns
             # that ratio. See risk_analytics._mixed_periods for the case that found this.
@@ -303,7 +309,8 @@ def _build_report(ticker: str, subject: str) -> dict:
 
     return {
         "ticker": ticker,
-        "provenance": _provenance(ratios, quant, period),
+        "provenance": _provenance(ratios, quant, period,
+                                  risk_analytics.driver_coverage(ticker)),
         "companyName": _UNIVERSE_BY_TICKER.get(ticker, (None,))[0],
         "asOf": period or datetime.now(timezone.utc).date().isoformat(),
         "scores": scores,
