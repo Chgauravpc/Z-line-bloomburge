@@ -465,9 +465,36 @@ export type ReportProvenance = {
   note: string;
 };
 
+/**
+ * One argument against one of the system's own SCORES (A4) -- not against the company.
+ *
+ * `riskFactors` describes the company; a counter-point disputes a score this system computed.
+ * Keeping them separate is what stops the counter-case being a second list of risk factors.
+ *
+ * Every point that reaches here has had its `evidence.ref` checked SERVER-SIDE against the
+ * material the model was shown: a ratio label, a quant measure label, a filing passage source,
+ * or a headline index. A point citing anything else was discarded before render, however well
+ * argued -- an instruction to cite only real evidence is not a control.
+ */
+export type CounterPoint = {
+  id: string;
+  /** A score key: "financial_strength" | "valuation" | "risk" | "momentum". */
+  target: string;
+  claim: string;
+  evidence: { kind: "quant" | "ratio" | "filing" | "news"; ref: string };
+  strength: "weak" | "moderate" | "strong";
+};
+
 export type AnalysisReport = {
   ticker: string;
   provenance: ReportProvenance;
+  counterPoints: CounterPoint[];
+  /**
+   * Score keys the reviewer could not mount an evidence-backed case against. A feature, not a
+   * fallback: a model asked to argue the other side will always produce something, so naming
+   * what survived scrutiny is information and an invented objection is worse than none.
+   */
+  cannotChallenge: string[];
   companyName: string | null;
   asOf: string | null;
   capital: number;

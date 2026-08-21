@@ -408,3 +408,169 @@ def test_the_report_carries_the_coverage_alongside_the_ratio_counts(seeded, monk
     assert drivers["supplied"] > 0
     # Still counts, never a rate -- the rule the rest of the block follows.
     assert all(isinstance(v, int) for v in drivers.values() if not isinstance(v, list))
+
+
+# --- A4: the counter-case, and the validation that is the actual feature -------------------
+#
+# A model asked to argue the other side will ALWAYS produce something. That is what makes this
+# dangerous rather than merely useful, and it is why the prompt's "cite only what you were given"
+# is backed by a server-side check: an instruction is not a control.
+
+SCORES = [
+    {"key": "financial_strength", "label": "Financial Strength", "value": 8.1},
+    {"key": "valuation", "label": "Valuation", "value": 4.0},
+    {"key": "risk", "label": "Risk", "value": 6.5},
+    {"key": "momentum", "label": "Momentum", "value": 7.2},
+]
+QUANT = [{"label": "Max Drawdown", "value": -31.0, "unit": "%"}]
+RATIOS = [{"label": "Debt / EBITDA", "value": 2.4, "unit": "x"},
+          {"label": "Net Margin", "value": 13.5, "unit": "%"}]
+FILINGS = [{"source": "10-K 2025 · Item 1A", "body": "competition is intense"}]
+NEWS = [{"title": "Regulator opens inquiry", "source": "Reuters"}]
+
+
+def _counter(points, cannot=()):
+    return {"counterPoints": points, "cannotChallenge": list(cannot)}
+
+
+def _validate(points, cannot=()):
+    counter = _counter(points, cannot)
+    kept = analysis._validated_counter_points(counter, SCORES, QUANT, RATIOS, FILINGS, NEWS)
+    survived = analysis._validated_cannot_challenge(
+        counter, SCORES, {cp["target"] for cp in kept})
+    return kept, survived
+
+
+def test_a_counter_point_citing_real_evidence_survives():
+    kept, _ = _validate([{
+        "target": "financial_strength",
+        "claim": "Leverage at 2.4x EBITDA limits headroom",
+        "evidence": {"kind": "ratio", "ref": "Debt / EBITDA"},
+        "strength": "moderate",
+    }])
+    assert len(kept) == 1
+    assert kept[0]["target"] == "financial_strength"
+    assert kept[0]["evidence"] == {"kind": "ratio", "ref": "Debt / EBITDA"}
+
+
+def test_a_counter_point_citing_a_ratio_that_was_never_shown_is_discarded():
+    """The anti-fabrication gate. "Interest Coverage" is a plausible ratio name and is not in
+    this payload -- a well-argued point resting on it is still an invented citation."""
+    kept, _ = _validate([{
+        "target": "financial_strength",
+        "claim": "Interest cover is thin",
+        "evidence": {"kind": "ratio", "ref": "Interest Coverage"},
+    }])
+    assert kept == []
+
+
+def test_a_headline_index_out_of_range_is_discarded():
+    """Indices are the easiest thing for a model to hallucinate confidently."""
+    kept, _ = _validate([{
+        "target": "risk", "claim": "A second inquiry",
+        "evidence": {"kind": "news", "ref": "7"},
+    }])
+    assert kept == []
+    kept, _ = _validate([{
+        "target": "risk", "claim": "A regulator has opened an inquiry",
+        "evidence": {"kind": "news", "ref": "0"},
+    }])
+    assert len(kept) == 1
+
+
+def test_a_point_aimed_at_something_other_than_a_score_is_discarded():
+    """Then it is not a counter-case, it is a second list of risk factors -- which the report
+    already has, from a model given the same inputs."""
+    kept, _ = _validate([{
+        "target": "supply_chain", "claim": "Concentration risk",
+        "evidence": {"kind": "filing", "ref": "10-K 2025 · Item 1A"},
+    }])
+    assert kept == []
+
+
+def test_an_invented_strength_falls_back_rather_than_reaching_the_ui():
+    kept, _ = _validate([{
+        "target": "valuation", "claim": "Multiple looks full",
+        "evidence": {"kind": "quant", "ref": "Max Drawdown"},
+        "strength": "devastating",
+    }])
+    assert kept[0]["strength"] == "moderate"
+
+
+def test_a_malformed_point_does_not_take_the_others_down():
+    kept, _ = _validate([
+        "not a dict",
+        {"target": "risk"},
+        {"target": "risk", "claim": "Drawdown of 31% is deep",
+         "evidence": {"kind": "quant", "ref": "Max Drawdown"}},
+    ])
+    assert len(kept) == 1
+
+
+def test_naming_a_score_it_could_not_challenge_is_a_valid_answer():
+    """The honesty valve, and the feature rather than the fallback: an objection the model had
+    to invent is worse than none, and saying a score survived scrutiny is information."""
+    kept, survived = _validate([], cannot=["momentum", "valuation"])
+    assert kept == []
+    assert survived == ["momentum", "valuation"]
+
+
+def test_a_score_cannot_be_both_challenged_and_unchallengeable():
+    kept, survived = _validate([{
+        "target": "risk", "claim": "Drawdown is deep",
+        "evidence": {"kind": "quant", "ref": "Max Drawdown"},
+    }], cannot=["risk", "momentum"])
+    assert [cp["target"] for cp in kept] == ["risk"]
+    assert survived == ["momentum"]
+
+
+def test_an_unknown_score_key_in_cannot_challenge_is_dropped():
+    _, survived = _validate([], cannot=["momentum", "vibes"])
+    assert survived == ["momentum"]
+
+
+def test_no_counter_case_at_all_is_an_empty_list_not_an_error():
+    kept = analysis._validated_counter_points(None, SCORES, QUANT, RATIOS, FILINGS, NEWS)
+    assert kept == []
+    assert analysis._validated_cannot_challenge(None, SCORES, set()) == []
+
+
+# --- the second call, and how it degrades --------------------------------------------------
+
+def test_the_counter_case_does_not_run_when_the_primary_narration_failed(seeded, monkeypatch):
+    """A counter-case to a narrative that was never produced is unanchored, and skipping it keeps
+    the extra spend strictly additive to a working path."""
+    _no_llm(monkeypatch)
+    calls = []
+    monkeypatch.setattr(analysis, "_counter_case", lambda *a, **k: calls.append(1) or None)
+    report = analysis._build_report("NGC", "user:1")
+    assert calls == []
+    assert report["counterPoints"] == []
+    assert report["cannotChallenge"] == []
+
+
+def test_a_failed_counter_case_leaves_the_rest_of_the_report_intact(seeded, monkeypatch):
+    """Same degradation contract as _narrate: the feature disables, not the terminal."""
+    _fake_llm(monkeypatch, json.dumps({"riskFactors": [], "newsFactors": [], "narrative": "n"}))
+    monkeypatch.setattr(analysis, "_counter_case", lambda *a, **k: None)
+    report = analysis._build_report("NGC", "user:1")
+    assert report["narrative"] == "n"
+    assert report["counterPoints"] == []
+    assert report["ratios"], "server-computed numbers are untouched"
+
+
+def test_the_counter_case_reaches_the_report_when_it_validates(seeded, monkeypatch):
+    _fake_llm(monkeypatch, json.dumps({"riskFactors": [], "newsFactors": [], "narrative": "n"}))
+
+    def fake_counter(ticker, quant, ratios, scores, narrative, filings, news, subject):
+        label = ratios[0]["label"]
+        return {"counterPoints": [{
+            "target": "financial_strength", "claim": f"{label} is the weak point",
+            "evidence": {"kind": "ratio", "ref": label}, "strength": "strong"}],
+            "cannotChallenge": ["momentum"]}
+
+    monkeypatch.setattr(analysis, "_counter_case", fake_counter)
+    report = analysis._build_report("NGC", "user:1")
+    assert len(report["counterPoints"]) == 1
+    assert report["counterPoints"][0]["strength"] == "strong"
+    assert report["cannotChallenge"] == ["momentum"]
