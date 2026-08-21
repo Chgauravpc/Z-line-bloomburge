@@ -741,3 +741,58 @@ def test_an_award_is_an_acquisition_but_not_a_purchase():
     assert row["label"] == "Grant or award"
     assert row["priceIsConsideration"] is False
 
+
+# --- epsTTM says which basis it was actually built on (A1) ----------------------------------
+#
+# The product review asked why EPS (diluted) 2.02 and EPS (TTM) 8.71 sit on one panel without
+# reconciling. Both are correct -- one is an as-filed quarter, the other four of them -- so the fix
+# is a label rather than a recomputation. But the payload could not support that label: _eps_ttm
+# falls back to the latest FISCAL YEAR when the quarters do not support a trailing figure, and the
+# provenance beside it was one fixed sentence naming both routes without saying which was taken.
+# A full year could therefore ship under a field named epsTTM with nothing able to contradict it.
+
+def test_eps_ttm_reports_the_trailing_basis_and_the_period_it_closes_on():
+    """"Trailing twelve months" is not checkable without knowing which twelve -- the same reason
+    _flow_prov carries an end date."""
+    points = [_q(1.00, 2025, 1), _q(1.10, 2025, 2), _q(1.20, 2025, 3),
+              _annual_pt(4.60, 2025), _q(1.40, 2026, 1), _q(1.50, 2026, 2)]
+    val, basis, end = sec_client._eps_ttm(points)
+    assert basis == "ltm"
+    assert end == "2026-06-30"
+    assert val == pytest.approx(1.20 + 1.30 + 1.40 + 1.50)
+
+
+def test_eps_ttm_admits_when_it_is_really_a_fiscal_year():
+    """The fallback, and the one assertion the previous implementation could not make at all: it
+    returned a bare float, so an annual figure and a trailing one were indistinguishable to every
+    caller. A filer with two isolated quarters cannot support an LTM, and saying so is what stops
+    the panel printing 'trailing twelve months' over a single year."""
+    points = [_annual_pt(4.60, 2025), _q(1.40, 2026, 1)]
+    val, basis, end = sec_client._eps_ttm(points)
+    assert basis == "annual"
+    assert val == 4.60
+    assert end == "2025-12-31"
+
+
+def test_the_epsttm_provenance_names_the_route_taken_not_the_routes_available():
+    """The payload field the panel actually reads. Asserting the two descriptions DIFFER is the
+    point -- a single sentence covering both cases is what shipped before, and it reads as
+    complete provenance while telling the reader nothing that distinguishes the two figures."""
+    ltm_prov = sec_client._eps_ttm_prov((6.00, "ltm", "2026-06-30"))
+    annual_prov = sec_client._eps_ttm_prov((4.60, "annual", "2025-12-31"))
+
+    assert ltm_prov["basis"] == "ltm"
+    assert ltm_prov["end"] == "2026-06-30"
+    assert ltm_prov["from"] == ["eps"]
+
+    assert annual_prov["basis"] == "annual"
+    assert annual_prov["end"] == "2025-12-31"
+    assert "NOT" in annual_prov["derived"]
+    assert ltm_prov["derived"] != annual_prov["derived"]
+
+
+def test_no_eps_at_all_produces_no_provenance_rather_than_an_empty_claim():
+    """A driver with no entry reads as untraceable, which is correct here -- an entry saying
+    'derived from eps' when there is no eps would point an auditor at nothing."""
+    assert sec_client._eps_ttm([]) is None
+    assert sec_client._eps_ttm_prov(None) is None
