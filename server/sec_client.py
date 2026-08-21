@@ -451,12 +451,17 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
             p, basis = _latest(pts), "instant"
         else:
             annual = _latest(_annual(pts))
-            p = annual or _latest_flow(pts)
-            basis = "annual" if annual is not None else "quarterly"
+            if annual is not None:
+                p, basis = annual, "annual"
+            else:
+                p, basis = _latest_flow(pts)
         if p is None or p.get("val") is None:
             continue
+        # `basis == "annual"` rather than `!= "quarterly"`: identical while basis had only two
+        # values, but _flow_basis can now return None for a duration it cannot name, and an
+        # unnamed one must not outrank a real quarter the way an annual figure does.
         # -i so that, at equal freshness, the EARLIER tag in the tuple sorts higher.
-        key = (basis != "quarterly", p.get("end") or "", -i)
+        key = (basis == "annual", p.get("end") or "", -i)
         if best is None or key > best[0]:
             best = (key, p["val"], _prov(p, tag, basis=basis))
     if best is None:
@@ -553,8 +558,46 @@ def _annual(points: list[dict]) -> list[dict]:
     return [p for p in points if (d := _dur_days(p)) and 340 <= d <= 380]
 
 
-def _latest_flow(points: list[dict]):
-    return _latest(_quarterly(points)) or _latest(points)
+def _flow_basis(p: dict | None) -> str | None:
+    """`annual`, `quarterly`, or None when the point is neither.
+
+    Three-way on purpose. The two-way version -- anything that is not annual is quarterly --
+    has no honest answer for a half-year point, and a 6-K H1 figure labelled `quarterly` is a
+    figure claiming to be a quarter of the year it actually covers half of.
+
+    None means the duration is not one this system can name, and `_prov` writes no `basis` key
+    at all in that case. An absent basis is a question the renderer can ask; a wrong one is a
+    claim it will repeat.
+
+    Reuses _quarterly/_annual rather than restating their day ranges, so a boundary can only
+    ever be changed in one place.
+    """
+    if not p:
+        return None
+    if _quarterly([p]):
+        return "quarterly"
+    if _annual([p]):
+        return "annual"
+    return None
+
+
+def _latest_flow(points: list[dict]) -> tuple[dict | None, str | None]:
+    """The most recent flow point, and the basis it ACTUALLY covers.
+
+    The basis used to be asserted by the caller rather than detected here, and it was wrong for
+    a whole class of filer. `_latest(_quarterly(points)) or _latest(points)` falls through to
+    the second arm for anyone who tags no quarters -- a 20-F filer, say -- and returns a 365-day
+    annual point. fetch_company_facts then labelled it `basis="quarterly"` unconditionally, so
+    an annual EPS shipped as a quarterly one, in the same payload where `revAnnual` -- built
+    from the same points through a detecting path -- correctly said `annual`. The dict
+    contradicted itself.
+
+    `_pick` had already been forced to fix exactly this: its own comment records a Caterpillar
+    figure whose wrong basis produced "a 4% gross margin against a real ~34%". That fix never
+    propagated here, and this function had no tests at all.
+    """
+    p = _latest(_quarterly(points)) or _latest(points)
+    return p, _flow_basis(p)
 
 
 # How far apart two consecutive quarter-ends may be and still count as contiguous. Fiscal quarters
@@ -802,7 +845,9 @@ def fetch_company_facts(ticker: str) -> dict:
     debt_prior, _debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
     cash_prior, _cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
 
-    rev, ni, eps = _latest_flow(rev_pts), _latest_flow(ni_pts), _latest_flow(eps_pts)
+    rev, rev_basis = _latest_flow(rev_pts)
+    ni, ni_basis = _latest_flow(ni_pts)
+    eps, eps_basis = _latest_flow(eps_pts)
     shares = _latest(share_pts)
     diluted_shares, diluted_src = _pick(facts, _DILUTED_SHARE_TAGS, instant=False, unit="shares")
 
@@ -885,12 +930,12 @@ def fetch_company_facts(ticker: str) -> dict:
     # computed here. A driver with no entry at all reads as untraceable, which is the state ROE and
     # ROA denominators were in before -- present in the payload, absent from the audit trail.
     sources = {k: v for k, v in {
-        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis="quarterly"),
+        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis=rev_basis),
         "revAnnual": _flow_prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
                                 rev_ltm),
-        "netIncome": _prov(ni, "NetIncomeLoss", basis="quarterly"),
+        "netIncome": _prov(ni, "NetIncomeLoss", basis=ni_basis),
         "netIncomeAnnual": _flow_prov(ni_annual_p, "NetIncomeLoss", ni_ltm),
-        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis="quarterly"),
+        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis=eps_basis),
         "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares),
                         basis="instant"),
         "dilutedShares": diluted_src,

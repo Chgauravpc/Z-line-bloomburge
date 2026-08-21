@@ -658,3 +658,88 @@ def test_a_full_year_is_not_treated_as_a_year_to_date():
         _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
     ]
     assert sec_client._ltm_from_ytd(points) is None
+
+
+# --- _latest_flow: the basis is DETECTED, not asserted -------------------------------------
+#
+# This function had zero test coverage. Its two callers disagreed about what it returns: `_pick`
+# inferred the basis from whether an annual point existed, while fetch_company_facts hardcoded
+# `basis="quarterly"` for rev, netIncome and eps. So for any filer who tags no quarters -- a 20-F
+# filer, say -- an ANNUAL point shipped labelled quarterly, in the same payload where `revAnnual`
+# said `annual` off the same points. The dict contradicted itself.
+#
+# `_pick` had already been forced to fix this once: its own comment records a Caterpillar figure
+# whose wrong basis produced "a 4% gross margin against a real ~34%". The fix never propagated.
+
+def _flow_pt(val, start, end, form="10-Q", fp="Q2", fy=2026):
+    return {"val": val, "start": start, "end": end, "form": form, "fp": fp, "fy": fy,
+            "accn": "0001234567-26-000001", "filed": end}
+
+
+def test_an_annual_only_filer_is_not_labelled_quarterly():
+    """The headline case. A 20-F filer tags no quarters, so _latest_flow falls through to its
+    second arm and returns a 365-day point -- which used to be labelled `quarterly` by the
+    caller regardless."""
+    points = [_flow_pt(7.90, "2024-04-01", "2025-03-31", form="20-F", fp="FY", fy=2024),
+              _flow_pt(8.71, "2025-04-01", "2026-03-31", form="20-F", fp="FY", fy=2025)]
+    point, basis = sec_client._latest_flow(points)
+    assert point["val"] == 8.71
+    assert basis == "annual"
+
+
+def test_a_quarterly_filer_still_reads_quarterly():
+    """The positive control. Without it, a detector that returned 'annual' for everything would
+    pass the assertion above and silently relabel every 10-Q filer in the universe."""
+    points = [_flow_pt(1.90, "2026-01-01", "2026-03-31"),
+              _flow_pt(2.02, "2026-04-01", "2026-06-30")]
+    point, basis = sec_client._latest_flow(points)
+    assert point["val"] == 2.02
+    assert basis == "quarterly"
+
+
+def test_a_half_year_point_is_named_as_neither_rather_than_guessed():
+    """Why the detection is three-way. A 6-K H1 figure is not a quarter, and calling it one
+    claims it covers a quarter of the year it actually covers half of. There is no honest
+    two-way answer here, so the honest answer is no answer."""
+    points = [_flow_pt(4.10, "2025-01-01", "2025-06-30", form="6-K", fp="H1", fy=2025)]
+    point, basis = sec_client._latest_flow(points)
+    assert point is not None, "the FIGURE is still usable -- it is the LABEL that is unknown"
+    assert basis is None
+
+
+def test_an_unnameable_basis_produces_no_basis_key_at_all():
+    """An absent basis is a question the renderer can ask; a wrong one is a claim it repeats.
+    _prov already omits a falsy basis, so the honest-absence behaviour needs no new branch."""
+    point, basis = sec_client._latest_flow(
+        [_flow_pt(4.10, "2025-01-01", "2025-06-30", form="6-K", fp="H1", fy=2025)])
+    prov = sec_client._prov(point, "EarningsPerShareDiluted", basis=basis)
+    assert "basis" not in prov
+    assert prov["tag"] == "EarningsPerShareDiluted", "the rest of the provenance still ships"
+
+
+def test_no_points_at_all_is_not_an_error():
+    assert sec_client._latest_flow([]) == (None, None)
+
+
+def test_the_payload_cannot_disagree_with_itself_about_one_set_of_points():
+    """The contradiction that made this a correctness bug rather than a cosmetic one: the same
+    annual points reached `sources.eps` as 'quarterly' and `sources.revAnnual` as 'annual'."""
+    annual = [_flow_pt(8.71, "2025-04-01", "2026-03-31", form="20-F", fp="FY", fy=2025)]
+    _, flow_basis = sec_client._latest_flow(annual)
+    assert flow_basis == "annual"
+    assert sec_client._flow_basis(annual[0]) == "annual"
+
+
+def test_pick_emits_no_basis_for_a_duration_it_cannot_name():
+    """_pick's own sort key used `basis != "quarterly"` to prefer annual figures. With a third
+    value that expression treats an unnameable duration as if it were annual, so the key now
+    tests `== "annual"` instead -- identical while there were two values, correct now there are
+    three. The reachable consequence is here: a lone half-year point keeps its VALUE and loses
+    its false label."""
+    facts = _facts(Revenues=[
+        {"val": 180.0, "start": "2026-01-01", "end": "2026-06-30", "form": "6-K",
+         "fy": 2026, "fp": "H1", "accn": "b", "filed": "2026-07-30"},
+    ])
+    val, prov = sec_client._pick(facts, ("Revenues",), instant=False, unit="USD")
+    assert val == 180.0
+    assert "basis" not in prov, "an unnameable duration must not be reported as quarterly"
