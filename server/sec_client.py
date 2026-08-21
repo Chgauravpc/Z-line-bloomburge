@@ -1460,6 +1460,55 @@ def _form4_xml(cik: str, accn: str, primary_doc: str) -> str | None:
     return None
 
 
+# Form 4 Table I transaction codes, mirroring _8K_ITEMS: a lookup that returns None rather than a
+# guess, because an unrecognised code has to reach the panel as a raw code the reader can look up.
+#
+# The panel used to render the acquired/disposed flag alone as "Buy" or "Sell", which is wrong for
+# most of this table -- a grant, a gift and a tax withholding are all acquisitions or disposals and
+# none of them is a trade. That mislabelling sits in the column immediately beside the $0.00 price
+# the product review flagged, and it is the same failure: a figure the filing never claimed.
+_FORM4_CODES = {
+    "P": "Open-market purchase",
+    "S": "Open-market sale",
+    "A": "Grant or award",
+    "D": "Disposition to the issuer",
+    "F": "Shares withheld for tax",
+    "M": "Option exercise",
+    "X": "Option exercise (in the money)",
+    "C": "Conversion of a derivative",
+    "G": "Gift",
+    "W": "Acquired by will or descent",
+    "Z": "Voting-trust transfer",
+    "E": "Short derivative expired",
+    "H": "Long derivative expired",
+    "O": "Option exercise (out of the money)",
+    "L": "Small acquisition",
+    "I": "Discretionary plan transaction",
+    "U": "Tendered in a change of control",
+    "J": "Other (see filing footnote)",
+    "K": "Equity swap",
+    "V": "Early-reported transaction",
+}
+
+# Whether the price column on this code records consideration actually exchanged.
+#
+# The distinction is the whole point of A2, and it runs BOTH ways. On a code that implies
+# consideration, a 0.00 is not a price -- it is an absent one, and printing it asserts a sale that
+# happened for nothing. On a code that does not, a 0.00 is the filing being CORRECT: a gift has no
+# price, and the honest render is the label, not a figure. Neither case should ever reach a reader
+# as a bare zero.
+#
+# Deliberately three-valued. `F` sits on the False side even though issuers often do state the
+# market value used to compute the withholding: no cash reaches the insider, so presenting that
+# figure beside an open-market trade would read as a sale it is not. `J` and `K` are None because
+# the answer genuinely depends on a footnote this parser does not read -- and an unknown code is
+# None for the same reason a missing tag is, rather than being defaulted either way.
+_FORM4_CONSIDERATION = {
+    **{c: True for c in ("P", "S", "M", "X", "L", "I", "U")},
+    **{c: False for c in ("A", "D", "F", "G", "W", "Z", "E", "H", "O", "C")},
+}
+
+
 def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
     try:
         root = ElementTree.fromstring(xml_text)
@@ -1488,7 +1537,9 @@ def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
             "owner": owner or "—",
             "date": date,
             "code": code,
+            "label": _FORM4_CODES.get(code),
             "ad": ad,
+            "priceIsConsideration": _FORM4_CONSIDERATION.get(code),
             "shares": shares_f,
             "price": price_f,
         })
