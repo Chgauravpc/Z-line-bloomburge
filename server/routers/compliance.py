@@ -14,10 +14,11 @@ their own store, their own retention window and their own argument.
 
 Two failure modes this file works to avoid, both of which turn an outage into reassurance:
 
-- **An empty export reading as "no activity."** Every export states the window it covers and
-  the date recording actually began. A window that predates the audit trail says so, because
-  "no events" and "we were not recording yet" are the same empty table and very different
-  answers.
+- **An empty export reading as "no activity."** Every export states the window it covers,
+  the oldest event still RETAINED, and the retention policy that deletes older ones. "No
+  events", "we were not recording yet" and "those rows were deleted on schedule" are the
+  same empty table and three very different answers to an auditor, so the file says plainly
+  which of them it cannot rule out.
 - **A spreadsheet that runs code.** This export exists to be opened in Excel, and a cell
   beginning `=`, `+`, `-` or `@` is a formula there. Ticker and detail fields are shaped by
   user input, so every cell is escaped -- see `_csv_safe`.
@@ -131,30 +132,39 @@ def _preamble(subject: str, start: str, end: str, rows: list[dict],
     and every honest caveat that lives only in an API response is lost the moment someone
     saves the file.
     """
-    covers_before_recording = bool(earliest and start < earliest)
+    retention = config.AUTH_EVENT_RETENTION_DAYS
+    reaches_past_retention = bool(earliest and start < earliest)
     lines = [
         ["Z-Line Capital Terminal - AI usage audit export"],
         ["subject", subject],
         ["window start (UTC)", start],
         ["window end (UTC)", end],
         ["events in window", str(len(rows))],
-        ["audit recording began", earliest or "no events recorded yet"],
+        # "retained", NOT "recording began". The housekeeping loop deletes events older than
+        # AUTH_EVENT_RETENTION_DAYS, so this is the oldest row still held -- which moves
+        # forward every day. Calling it the start of recording would tell an auditor the
+        # terminal was not recording before that date when in fact it was and the rows were
+        # deleted under policy. Those are very different answers, and only one of them is true.
+        ["oldest event retained", earliest or "no events retained"],
+        ["retention policy", f"events older than {retention} days are deleted automatically"],
         ["contains", "which AI surface was used, when, by whom, about what, and what the "
                      "answer was grounded in"],
         ["does NOT contain", "the questions users typed or the answers they were shown; this "
                              "trail records events, not content"],
     ]
-    if covers_before_recording:
+    if reaches_past_retention:
         lines.append([
             "WARNING",
-            f"the window starts before recording began ({earliest}); an absence of events "
-            "before that date means nothing was being recorded, not that nothing happened",
+            f"the window starts before the oldest event still retained ({earliest}). An "
+            "absence of events before that date means EITHER nothing was recorded then OR "
+            f"those records have since been deleted under the {retention}-day retention "
+            "policy. This export cannot tell you which",
         ])
     if not rows:
         lines.append([
             "NOTE",
             "no events in this window. That is not a finding that the terminal was unused "
-            "unless the window falls entirely after the date recording began",
+            "unless the window falls entirely inside the retained period",
         ])
     if len(rows) >= config.COMPLIANCE_EXPORT_MAX_ROWS:
         lines.append([
@@ -223,7 +233,8 @@ def export_ai_audit(
         return {
             "subject": subject,
             "window": {"start": start, "end": end},
-            "recordingBegan": earliest,
+            "oldestEventRetained": earliest,
+            "retentionDays": config.AUTH_EVENT_RETENTION_DAYS,
             "truncated": len(rows) >= config.COMPLIANCE_EXPORT_MAX_ROWS,
             "contains": "which AI surface was used, when, by whom, about what, and what the "
                         "answer was grounded in",

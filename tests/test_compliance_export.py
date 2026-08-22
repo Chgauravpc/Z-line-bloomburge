@@ -113,7 +113,7 @@ def test_a_window_predating_the_audit_trail_says_so(user_client):
     body = user_client.get("/api/compliance/export",
                            params={"since": "2000-01-01T00:00:00+00:00"}).text
     assert "WARNING" in body
-    assert "nothing was being recorded" in body
+    assert "EITHER nothing was recorded then OR" in body
 
 
 def test_the_recorded_events_appear_with_their_basis(user_client):
@@ -458,10 +458,10 @@ def test_recording_start_is_measured_for_the_AI_events_not_the_whole_trail(user_
                            params={"since": (datetime.now(timezone.utc)
                                              - timedelta(days=200)).isoformat()}).text
     head = header_map(body)
-    assert head["audit recording began"] > old, (
+    assert head["oldest event retained"] > old, (
         "the header reported the auth trail's start, not the AI events'")
     assert "WARNING" in body
-    assert "nothing was being recorded" in body
+    assert "EITHER nothing was recorded then OR" in body
 
 
 # --- rate limiting ---------------------------------------------------------------------------
@@ -527,3 +527,44 @@ def test_the_filing_diff_limit_counts_cache_hits_too(user_client, monkeypatch):
     user_client.get("/api/sec/AAPL/diff")
     assert user_client.get("/api/sec/AAPL/diff").status_code == 429
     assert len(calls) == 2, "the third request must be refused before any work is done"
+
+
+def test_the_export_does_not_claim_recording_began_when_rows_were_pruned():
+    """The housekeeping loop deletes events older than AUTH_EVENT_RETENTION_DAYS, so the
+    oldest row is not the start of recording -- it is whatever survived. Labelling it as the
+    start would tell an auditor the terminal was not recording before that date when in fact
+    it was and the rows were deleted on schedule. Those are different answers and this export
+    must not pick the flattering one.
+    """
+    from server.routers import compliance as comp
+
+    # len >= 2 skips the single-cell title row.
+    head = {r[0]: r[1] for r in comp._preamble(
+        "analyst", "2020-01-01T00:00:00+00:00", "2026-08-22T00:00:00+00:00", [],
+        "2026-05-24T00:00:00+00:00") if len(r) >= 2}
+    assert "oldest event retained" in head
+    assert "audit recording began" not in head, (
+        "a pruned trail must not be described as the start of recording")
+    assert str(config.AUTH_EVENT_RETENTION_DAYS) in head["retention policy"]
+
+
+def test_the_warning_names_deletion_as_a_possible_cause():
+    from server.routers import compliance as comp
+
+    flat = " ".join(c for row in comp._preamble(
+        "analyst", "2020-01-01T00:00:00+00:00", "2026-08-22T00:00:00+00:00", [],
+        "2026-05-24T00:00:00+00:00") for c in row)
+    assert "EITHER nothing was recorded then OR" in flat
+    assert "retention policy" in flat
+    assert "cannot tell you which" in flat
+
+
+def test_no_warning_when_the_window_sits_inside_the_retained_period():
+    """The positive control -- without it every assertion above would pass against a preamble
+    that warned unconditionally, which would be noise rather than honesty."""
+    from server.routers import compliance as comp
+
+    flat = " ".join(c for row in comp._preamble(
+        "analyst", "2026-06-01T00:00:00+00:00", "2026-08-22T00:00:00+00:00", [{"at": "x"}],
+        "2026-05-24T00:00:00+00:00") for c in row)
+    assert "EITHER nothing was recorded then OR" not in flat
