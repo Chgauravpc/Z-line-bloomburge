@@ -7,8 +7,17 @@ fabricated "they added a new supply-chain risk factor" is a claim a reader would
 cannot check without opening both filings themselves. So `difflib` decides what changed and
 the LLM is never asked a question it could answer by inventing.
 
-Four things here look like over-engineering and are not. Each is a measurement against twelve
-real filings from six filers that broke the obvious implementation:
+Four things here look like over-engineering and are not. Each is a filer that broke the obvious
+implementation, found by running this over 32 real filings from 16 filers:
+
+    AAPL NVDA MSFT KO UNH JPM  BRK-B T PFE DUK AMT GS WMT CAT PG TSLA
+
+Across the ten added after the four fixes below, every filer produced the SAME section count in
+both of its years -- which is the property that matters, since a count that disagrees between
+years is how a misalignment shows itself -- with no duplicate keys, Risk Factors between 21,792
+characters (Berkshire, which writes famously short ones) and 139,848 (Goldman), and 26-37% of
+sentences touched. Microsoft in its broken state reported nearly the whole document as changed,
+so that band is the thing to watch if a new filer is ever added and something looks wrong.
 
 - **Sections are keyed by (part, item), never by item alone.** A 10-Q has an Item 1 in Part I
   (Financial Statements) and another in Part II (Legal Proceedings). Keying on the number alone
