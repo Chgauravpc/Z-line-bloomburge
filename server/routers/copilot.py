@@ -111,10 +111,27 @@ class AskBody(BaseModel):
     context: str | None = None
 
 
+def _basis_note(src: dict | None) -> str | None:
+    """The period a figure covers -- 'quarterly to 2026-09-30' -- or None when it is not stated.
+
+    The two EPS figures are on different bases and read as a data error side by side without one:
+    2.02 as-filed quarterly beside 8.71 trailing twelve months looks like one of them is wrong.
+    The panel states this now (`sec-panel.tsx`); handing the model a bare pair of numbers instead
+    invites it to reconcile them, and the free model in particular will invent a reason.
+    """
+    basis, end = (src or {}).get("basis"), (src or {}).get("end")
+    if not basis:
+        return None
+    return f"{basis} to {end}" if end else basis
+
+
 def get_quote(ticker: str) -> str:
     """Get live market data for a ticker symbol, e.g. AAPL. Returns price, change, volume,
     market cap, P/E ratio, dividend yield, 52-week high and low, beta, EPS, and the next
-    earnings date where available."""
+    earnings date where available. The two EPS figures are on different bases -- `eps` is as
+    filed, `epsTTM` is trailing where the filer's quarters support one and the latest fiscal
+    year otherwise -- so each is accompanied by the period it covers where known. State that
+    basis when you quote either; they are not two attempts at the same number."""
     t = ticker.upper()
     q = (stream_client.merged_quotes() or {}).get(t) or {}
     f = (cache.get("fundamentals") or {}).get(t) or {}
@@ -139,8 +156,14 @@ def get_quote(ticker: str) -> str:
         "low52w": f.get("lo52"),
         "beta": f.get("beta"),
         "eps": sf.get("eps") if sf.get("eps") is not None else e.get("eps"),
+        # Only when the figure actually came from the filings -- the fallback is yfinance's, and
+        # the SEC provenance does not describe it.
+        "epsPeriod": (_basis_note((sf.get("sources") or {}).get("eps"))
+                      if sf.get("eps") is not None else None),
         "epsTTM": sf.get("epsTTM"),
+        "epsTTMPeriod": _basis_note((sf.get("sources") or {}).get("epsTTM")),
         "revenueUSD": sf.get("rev"),
+        "revenuePeriod": _basis_note((sf.get("sources") or {}).get("rev")),
         "nextEarningsDate": e.get("eDate"),
     }
     return str({k: v for k, v in out.items() if v is not None})
@@ -444,7 +467,11 @@ TOOL_SCHEMAS = [
             "description": (
                 "Get live market data for a ticker symbol, e.g. AAPL. Returns price, "
                 "change, volume, market cap, P/E ratio, dividend yield, 52-week high and "
-                "low, beta, EPS, and the next earnings date where available."
+                "low, beta, EPS, and the next earnings date where available. The two EPS "
+                "figures are on different bases -- `eps` is as filed, `epsTTM` is trailing "
+                "where the filer's quarters support one and the latest fiscal year otherwise "
+                "-- so each is accompanied by the period it covers where known. State that "
+                "basis when you quote either; they are not two attempts at the same number."
             ),
             "parameters": {
                 "type": "object",

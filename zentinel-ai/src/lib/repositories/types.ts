@@ -101,6 +101,31 @@ export type SecRestatement = {
   filed: string | null;
 };
 
+/**
+ * Filing provenance for one figure: which XBRL tag, which filing, and -- the part the panel
+ * needs -- which PERIOD it covers.
+ *
+ * `basis` is the whole reason this type is declared. "EPS (diluted) 2.02" beside "EPS (TTM) 8.71"
+ * reads as a data error until you know the first is one as-filed quarter and the second is twelve
+ * months; the server has always known which, and the frontend contract simply did not carry it.
+ * A figure this module computed instead of reading carries `derived`/`from` and no `tag`, so it
+ * can never be shown as a filing line.
+ */
+export type SecSource = {
+  tag?: string | null;
+  form?: string | null;
+  fy?: number | null;
+  fp?: string | null;
+  end?: string | null;
+  accn?: string | null;
+  url?: string | null;
+  /** Absent when the filer's own dates do not identify a quarter or a year. Do not guess. */
+  basis?: "annual" | "quarterly" | "instant" | "ltm";
+  derived?: string;
+  from?: string[];
+  note?: string;
+};
+
 export type SecFacts = {
   rev: number | null;
   netIncome: number | null;
@@ -113,6 +138,31 @@ export type SecFacts = {
   asOf: string | null;
   trend: { end: string; rev: number | null }[];
   restated: { rev: SecRestatement[]; eps: SecRestatement[] };
+  /** Keyed by field name. Optional because a filer with no facts comes back as `{}`. */
+  sources?: Record<string, SecSource>;
+  provenance?: SecProvenance;
+};
+
+/**
+ * How much of the payload traces to a filing. Counts, not a confidence score: `reportedPct` says
+ * what share of the figures served were read from a filing rather than computed from other
+ * figures. It says nothing about whether the filer's number is right, or how old it is -- `asOf`,
+ * `basis` and `restated` carry those separately.
+ */
+export type SecProvenance = {
+  figuresServed: number;
+  reported: number;
+  /** Arithmetic over reported figures, naming its inputs. Not an estimate. */
+  derived: number;
+  /** Served with no provenance entry at all. Should be zero; non-zero is a server bug. */
+  untraced: number;
+  notReported: string[];
+  basisStated: number;
+  reportedPct: number | null;
+  /** Restatement history is built for these fields only -- an empty `restatedFigures` is not a
+   *  payload-wide all-clear. */
+  restatementCheckedFor: string[];
+  restatedFigures: string[];
 };
 
 export type SecFilingItem = { code: string; label: string | null };
@@ -147,8 +197,19 @@ export type SecMeta = {
 export type SecInsiderTx = {
   owner: string;
   date: string;
+  /** Form 4 Table I transaction code. This -- not `ad` -- is what the transaction WAS. */
   code: string;
+  /** Acquired ("A") or disposed ("D"). Direction only: a grant and a purchase are both "A". */
   ad: string;
+  /** Plain reading of `code`, or null for a code the server does not map. */
+  label: string | null;
+  /**
+   * Whether a price on this line is a price actually paid or received. `false` means a $0.00 is
+   * the filing's complete answer (a gift, an award, shares withheld for tax); `null` means the
+   * code does not settle it. Only `false` may suppress a zero -- a zero on a PURCHASE is the one
+   * worth looking at.
+   */
+  impliesPrice: boolean | null;
   shares: number | null;
   price: number | null;
   link: string;

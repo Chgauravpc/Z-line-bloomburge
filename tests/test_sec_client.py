@@ -5,6 +5,8 @@ request touches EDGAR. Covers the archive-CIK resolver that fixes the XOM 404 --
 company_tickers.json CIK is an alias entity that owns no /Archives folder.
 """
 
+from datetime import date, timedelta
+
 import pytest
 
 from server import config, sec_client
@@ -658,3 +660,389 @@ def test_a_full_year_is_not_treated_as_a_year_to_date():
         _ytd(1_393, "2025-01-01", "2025-12-31", form="10-K", fy=2025),
     ]
     assert sec_client._ltm_from_ytd(points) is None
+
+
+# --- the basis a flow figure is served on: MEASURED, not asserted --------------------------
+#
+# `rev`, `netIncome` and `eps` come from `_latest_flow`, whose second arm accepts a point of ANY
+# duration -- and all three carried a hardcoded `basis: "quarterly"`. An annual-only filer was
+# therefore served its FISCAL YEAR under a quarterly label, in the same dict where `revAnnual`,
+# read off the same points through `_flow_prov`, correctly said annual.
+#
+# This is the same defect `_pick` was fixed for (the Caterpillar note above: a wrong basis giving
+# a 4% gross margin against a real ~34%); the fix never reached `_latest_flow`. It stayed latent
+# only because nothing rendered the field -- the readiness register's A1/I5 render it, which turns
+# a wrong label in a payload into a wrong period on the screen.
+
+def test_flow_basis_measures_the_period_from_the_points_own_dates():
+    assert sec_client._flow_basis(_pt(1, start="2025-01-01", end="2025-12-31")) == "annual"
+    assert sec_client._flow_basis(_pt(1, start="2025-10-01", end="2025-12-31")) == "quarterly"
+
+
+def test_flow_basis_says_nothing_rather_than_guessing_at_an_interim():
+    """A six-month interim, a 39-week year-to-date figure and a point with no start date are all
+    "we cannot tell from this". None is the honest answer and the one the consumers already
+    handle: `_prov` omits the key entirely, `templates._prov_note` labels only annual and
+    quarterly, and `_BASIS_LABELS` falls back to a neutral "period to". Naming the commonest
+    guess instead is what put a quarterly label on a fiscal year."""
+    assert sec_client._flow_basis(_pt(1, start="2025-01-01", end="2025-06-30")) is None
+    assert sec_client._flow_basis(_pt(1, start="2025-01-01", end="2025-09-30")) is None
+    assert sec_client._flow_basis(_pt(1, end="2025-12-31")) is None
+    assert sec_client._flow_basis(None) is None
+
+
+def _fy_series(vals, *, form="20-F"):
+    """Annual points, newest last, anchored on TODAY rather than on a fixed year.
+
+    `_pick` and `fetch_company_facts` drop anything more than _ABSOLUTE_STALE_MONTHS behind the
+    calendar, so a fixture pinned to a literal year passes today and fails in 2029 for a reason
+    that has nothing to do with what it tests."""
+    latest = date.today() - timedelta(days=150)
+    out = []
+    for i, val in enumerate(reversed(vals)):
+        end = latest - timedelta(days=365 * i)
+        start = end - timedelta(days=364)
+        out.append({"val": val, "start": start.isoformat(), "end": end.isoformat(),
+                    "fy": end.year, "fp": "FY", "form": form, "filed": end.isoformat(),
+                    "accn": "0000320193-26-000079"})
+    out.reverse()
+    return out
+
+
+def _quarter_series(vals):
+    """Discrete quarters, newest last, likewise anchored on today."""
+    latest = date.today() - timedelta(days=60)
+    out = []
+    for i, val in enumerate(reversed(vals)):
+        end = latest - timedelta(days=91 * i)
+        start = end - timedelta(days=90)
+        out.append({"val": val, "start": start.isoformat(), "end": end.isoformat(),
+                    "fy": end.year, "fp": "Q3", "form": "10-Q", "filed": end.isoformat(),
+                    "accn": "0000320193-26-000080"})
+    out.reverse()
+    return out
+
+
+def _drive_facts(monkeypatch, concepts):
+    """Drive the real fetch_company_facts with one companyfacts document and no network.
+
+    The whole payload assembly is the thing under test here: the provenance block and the value
+    block are built from the same points a few hundred lines apart, and the bug was that they
+    disagreed. A unit test on `_flow_basis` alone would not have caught that."""
+    payload = {"facts": {"us-gaap": concepts}}
+    monkeypatch.setattr(sec_client, "_cik", lambda t: "0000320193")
+    monkeypatch.setattr(sec_client, "_get",
+                        lambda url, json=True: payload if "companyfacts" in url else None)
+    return sec_client.fetch_company_facts("TEST")
+
+
+def test_an_annual_only_filers_headline_figures_are_not_labelled_quarterly(monkeypatch):
+    """A 20-F filer tags one 365-day EPS point and no quarters at all, so `_latest_flow` returns
+    the fiscal year. Served with `basis: "quarterly"`, that is a false statement about the period
+    -- and the payload contradicted itself, because `revAnnual` off the same points said annual."""
+    facts = _drive_facts(monkeypatch, {
+        "Revenues": {"units": {"USD": _fy_series([900e9, 1_000e9, 1_100e9])}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": _fy_series([7.10, 7.90, 8.71])}},
+    })
+    assert facts["eps"] == 8.71
+    assert facts["sources"]["eps"]["basis"] == "annual"
+    assert facts["sources"]["rev"]["basis"] == "annual"
+    # Two entries built from the SAME points, a few hundred lines apart, must not disagree.
+    assert facts["sources"]["rev"]["basis"] == facts["sources"]["revAnnual"]["basis"]
+
+
+def test_a_quarterly_filers_headline_figures_still_say_quarterly(monkeypatch):
+    """The positive control. Without it, a `_flow_basis` that returned None for everything would
+    satisfy the test above -- and the panel would simply stop labelling anything."""
+    facts = _drive_facts(monkeypatch, {
+        "Revenues": {"units": {"USD": _fy_series([1_000e9], form="10-K")
+                               + _quarter_series([260e9, 270e9, 280e9])}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": _quarter_series([2.10, 1.95, 2.02])}},
+    })
+    assert facts["eps"] == 2.02
+    assert facts["sources"]["eps"]["basis"] == "quarterly"
+    assert facts["sources"]["rev"]["basis"] == "quarterly"
+
+
+def test_an_unknown_basis_does_not_inherit_the_full_year_preference():
+    """`_pick` ranks an annual point above a quarter regardless of freshness, and that preference
+    was written as `basis != "quarterly"` -- true for anything that is not a quarter. The moment
+    an interim could report an unknown basis, a stale six-month figure would have inherited the
+    full-year preference and outranked a current quarter from another tag. `== "annual"` says what
+    was always meant, and is identical on the two paths that existed before."""
+    facts = {"us-gaap": {
+        # First in the tuple, so tag order favours it too -- only freshness can break the tie.
+        "Revenues": {"units": {"USD": [_pt(500, start="2026-01-01", end="2026-06-30",
+                                           fy=2026, fp="Q2")]}},
+        "SalesRevenueNet": {"units": {"USD": [_pt(300, start="2026-07-01", end="2026-09-30",
+                                                 fy=2026, fp="Q3")]}},
+    }}
+    val, prov = sec_client._pick(facts, ("Revenues", "SalesRevenueNet"), instant=False)
+    assert (val, prov["basis"]) == (300, "quarterly"), "the fresher quarter must win"
+
+
+# --- epsTTM: the trailing figure and the annual fallback are different claims --------------
+#
+# `_eps_ttm` falls back to the latest annual EPS when the quarters cannot support an LTM, and used
+# to return a bare float -- so both paths were served as `epsTTM` under one prose provenance that
+# merely mentioned a fallback existed. 8.42 trailing to 2026-09-30 and 7.90 (a fiscal year, nine
+# months stale beside a Q3 `eps` of 2.02) came out byte-identical. `_ltm` computes the period end
+# and it was thrown away.
+
+_TTM_EPS_POINTS = [
+    {"val": 7.90, "start": "2025-01-01", "end": "2025-12-31", "fy": 2025, "fp": "FY",
+     "form": "10-K", "filed": "2026-02-01", "accn": "0000320193-26-000001"},
+    {"val": 1.80, "start": "2025-01-01", "end": "2025-03-31", "fy": 2025, "fp": "Q1",
+     "form": "10-Q", "filed": "2025-04-30", "accn": "0000320193-25-000002"},
+    {"val": 3.60, "start": "2025-01-01", "end": "2025-06-30", "fy": 2025, "fp": "Q2",
+     "form": "10-Q", "filed": "2025-07-30", "accn": "0000320193-25-000003"},
+    {"val": 5.55, "start": "2025-01-01", "end": "2025-09-30", "fy": 2025, "fp": "Q3",
+     "form": "10-Q", "filed": "2025-10-30", "accn": "0000320193-25-000004"},
+    {"val": 2.10, "start": "2026-01-01", "end": "2026-03-31", "fy": 2026, "fp": "Q1",
+     "form": "10-Q", "filed": "2026-04-30", "accn": "0000320193-26-000005"},
+    {"val": 4.05, "start": "2026-01-01", "end": "2026-06-30", "fy": 2026, "fp": "Q2",
+     "form": "10-Q", "filed": "2026-07-30", "accn": "0000320193-26-000006"},
+    {"val": 6.07, "start": "2026-01-01", "end": "2026-09-30", "fy": 2026, "fp": "Q3",
+     "form": "10-Q", "filed": "2026-10-30", "accn": "0000320193-26-000007"},
+]
+
+
+def test_a_trailing_eps_states_the_period_it_runs_to():
+    val, prov = sec_client._eps_ttm(_TTM_EPS_POINTS, "EarningsPerShareDiluted")
+    assert round(val, 2) == 8.42, "FY2025 plus this year to date less last year to date"
+    assert prov["basis"] == "ltm"
+    assert prov["end"] == "2026-09-30", "the end _ltm already computed, no longer discarded"
+
+
+def test_an_eps_that_fell_back_to_a_fiscal_year_says_annual_and_cites_the_filing():
+    """The fallback is not a derivation -- it is a line in a 10-K -- so it cites the accession it
+    came from, and `annual` is what stops a consumer rendering a fiscal year under a TTM label."""
+    annual_only = [p for p in _TTM_EPS_POINTS if p["form"] == "10-K"]
+    val, prov = sec_client._eps_ttm(annual_only, "EarningsPerShareDiluted")
+    assert val == 7.90
+    assert prov["basis"] == "annual"
+    assert prov["tag"] == "EarningsPerShareDiluted"
+    assert prov["accn"] == "0000320193-26-000001"
+
+
+def test_the_trailing_and_the_fallen_back_eps_are_told_apart():
+    """The point of the whole change. Both are returned as `epsTTM`; before this, nothing in the
+    payload distinguished them, so any label a panel put on the row was a guess."""
+    _v1, trailing = sec_client._eps_ttm(_TTM_EPS_POINTS, "EarningsPerShareDiluted")
+    _v2, fallen_back = sec_client._eps_ttm(
+        [p for p in _TTM_EPS_POINTS if p["form"] == "10-K"], "EarningsPerShareDiluted")
+    assert trailing["basis"] != fallen_back["basis"]
+    # A figure summed here must not claim a filing line; one read from a filing must.
+    assert "tag" not in trailing and trailing["from"] == ["eps"]
+    assert "derived" not in fallen_back
+
+
+def test_eps_ttm_returns_no_provenance_when_it_has_no_figure():
+    assert sec_client._eps_ttm([]) == (None, None)
+    assert sec_client._eps_ttm([{"val": None, "end": "2026-01-01"}]) == (None, None)
+
+
+# --- Form 4 transaction codes: what a $0.00 price actually means ---------------------------
+#
+# `_parse_form4` had no tests at all, and the panel rendered `ad === "A" ? "Buy" : "Sell"` under a
+# column headed Type. `ad` is the acquired/disposed flag, so a share GRANT read as an insider
+# buying stock for free, shares withheld to cover tax on a vesting read as an insider selling --
+# the most over-read signal on a Form 4 -- and a row whose code element is missing entirely fell
+# into the else branch and was asserted to be a sale.
+#
+# The disambiguating field was already parsed and already in the payload. These pin the map that
+# makes it usable, and the distinction the panel needs in order to suppress a zero HONESTLY:
+# a zero where no consideration passes is the filing's complete answer, a zero on a purchase is
+# an anomaly and must stay visible.
+
+def _ownership_doc(*txs):
+    """A minimal Form 4 primary document. Each tx is (code, ad, shares, price, date)."""
+    rows = "".join(
+        "<nonDerivativeTransaction>"
+        f"<transactionDate><value>{d}</value></transactionDate>"
+        f"<transactionCoding><transactionCode>{c}</transactionCode></transactionCoding>"
+        "<transactionAmounts>"
+        f"<transactionShares><value>{sh}</value></transactionShares>"
+        f"<transactionPricePerShare><value>{pr}</value></transactionPricePerShare>"
+        f"<transactionAcquiredDisposedCode><value>{ad}</value></transactionAcquiredDisposedCode>"
+        "</transactionAmounts>"
+        "</nonDerivativeTransaction>"
+        for c, ad, sh, pr, d in txs)
+    return ("<ownershipDocument><reportingOwner><reportingOwnerId>"
+            "<rptOwnerName>DOE JANE</rptOwnerName>"
+            "</reportingOwnerId></reportingOwner>"
+            f"<nonDerivativeTable>{rows}</nonDerivativeTable></ownershipDocument>")
+
+
+def test_a_zero_price_on_a_grant_is_attributable_rather_than_anomalous():
+    rows = sec_client._parse_form4(
+        _ownership_doc(("A", "A", "1000", "0.00", "2026-05-01")), "2026-05-02")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["code"] == "A"
+    assert row["label"] == "Grant, award or other acquisition"
+    assert row["impliesPrice"] is False, "no consideration passes, so 0.00 is the whole answer"
+    assert row["price"] == 0.0, "the zero is a fact in the filing and is still carried"
+    assert row["ad"] == "A", "acquired -- which is why `ad` alone called this a Buy"
+
+
+def test_a_purchase_says_a_price_was_paid():
+    """The other half of the pair, and the reason this is a per-code boolean rather than a blanket
+    rule: blanking every zero would hide the one case worth looking at."""
+    rows = sec_client._parse_form4(_ownership_doc(("P", "A", "500", "191.20", "2026-05-01")), "")
+    assert rows[0]["label"] == "Open-market or private purchase"
+    assert rows[0]["impliesPrice"] is True
+
+
+def test_shares_withheld_for_tax_are_not_a_sale():
+    """`ad` is "D" here, so the panel called it a Sell. Shares withheld to cover tax on a vesting
+    are not a decision to sell, and reading them as one is the classic Form 4 misread."""
+    rows = sec_client._parse_form4(_ownership_doc(("F", "D", "312", "0.00", "2026-05-01")), "")
+    assert rows[0]["ad"] == "D"
+    assert rows[0]["label"] == "Shares withheld for tax or exercise price"
+    assert rows[0]["impliesPrice"] is False
+
+
+def test_a_gift_and_a_purchase_are_told_apart_though_both_are_acquisitions():
+    """The whole point: `ad` is identical on these two rows. Only the code separates a gift
+    received from stock bought, and the panel had nothing but `ad`."""
+    rows = sec_client._parse_form4(
+        _ownership_doc(("G", "A", "100", "0.00", "2026-05-01"),
+                       ("P", "A", "100", "50.00", "2026-05-01")), "")
+    assert [r["ad"] for r in rows] == ["A", "A"]
+    assert [r["label"] for r in rows] == ["Bona fide gift", "Open-market or private purchase"]
+    assert [r["impliesPrice"] for r in rows] == [False, True]
+
+
+def test_an_unrecognised_code_gets_no_invented_reading():
+    """`label: None`, the way `_8K_ITEMS.get` answers for an unmapped 8-K item, and `impliesPrice`
+    None rather than a guess -- so nothing downstream can claim a direction or blank a price."""
+    rows = sec_client._parse_form4(_ownership_doc(("Q", "D", "10", "1.00", "2026-05-01")), "")
+    assert rows[0]["code"] == "Q"
+    assert rows[0]["label"] is None
+    assert rows[0]["impliesPrice"] is None
+
+
+def test_a_missing_transaction_code_is_not_read_as_anything():
+    """The parser defaults `code` and `ad` to empty strings when the elements are absent, and the
+    old `ad === "A" ? "Buy" : "Sell"` sent that empty string to the else branch: an unknown
+    transaction asserted as a sale, on a filing that said nothing of the kind."""
+    xml = ("<ownershipDocument><nonDerivativeTable><nonDerivativeTransaction>"
+           "<transactionAmounts><transactionShares><value>5</value></transactionShares>"
+           "</transactionAmounts>"
+           "</nonDerivativeTransaction></nonDerivativeTable></ownershipDocument>")
+    rows = sec_client._parse_form4(xml, "2026-05-02")
+    assert rows[0]["code"] == "" and rows[0]["ad"] == ""
+    assert rows[0]["label"] is None and rows[0]["impliesPrice"] is None
+    assert rows[0]["price"] is None, "absent and zero are different things and must stay different"
+    assert rows[0]["date"] == "2026-05-02", "falls back to the filing date"
+
+
+def test_every_mapped_transaction_code_is_shaped_like_a_code():
+    """Lookups are `.get(code)` against codes read out of XML, so a typo'd key would simply never
+    match and its rows would silently render as unmapped."""
+    for code, entry in sec_client._FORM4_CODES.items():
+        assert len(code) == 1 and code.isupper(), code
+        label, implies = entry
+        assert label and label[0].isupper(), code
+        assert implies in (True, False, None), code
+
+
+# --- the provenance summary: counted, and honest about its denominator ---------------------
+#
+# The register's A3 wants "92% primary-sourced, 8% estimated" out of what the payload already
+# carries. Two things make that harder than it sounds, and both are pinned here.
+#
+# `sources` drops falsy entries, so a percentage over `len(sources)` scores a filer that reports
+# FEWER drivers higher than one that reports them all -- coverage read as traceability. And
+# "estimated" is the wrong word: a derived figure here is arithmetic over reported ones that names
+# its inputs, so the split is reported/derived and the count of what the filer does not report is
+# reported separately rather than folded into either side.
+
+def test_the_summary_counts_over_declared_fields_not_over_the_sources_dict():
+    """The denominator that matters. A filer reporting two figures with provenance and twenty
+    fields of nothing must not score the same as one reporting all twenty-two."""
+    out = {"rev": 10.0, "netIncome": 2.0, "assets": None, "inventory": None,
+           "asOf": "2026-09-30", "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues", "basis": "quarterly", "end": "2026-09-30"},
+               "netIncome": {"tag": "NetIncomeLoss", "basis": "quarterly"}}
+    got = sec_client._provenance_summary(out, sources)
+    assert got["figuresServed"] == 2
+    assert got["reported"] == 2
+    assert got["reportedPct"] == 100.0
+    assert got["notReported"] == ["assets", "inventory"], "named, not silently dropped"
+
+
+def test_a_derived_figure_is_counted_as_derived_and_never_as_estimated():
+    out = {"rev": 10.0, "ebitda": 4.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues"},
+               "ebitda": {"derived": "operating income + D&A", "from": ["operatingIncome", "da"]}}
+    got = sec_client._provenance_summary(out, sources)
+    assert (got["reported"], got["derived"], got["figuresServed"]) == (1, 1, 2)
+    assert got["reportedPct"] == 50.0
+    assert "estimated" not in got, "nothing here is estimated, and the key must not exist"
+
+
+def test_a_figure_served_with_no_provenance_is_reported_as_untraced():
+    """"Present in the payload, absent from the audit trail" is the state this exists to surface,
+    and it must not be quietly folded into either side of the reported/derived split."""
+    out = {"rev": 10.0, "mystery": 3.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    got = sec_client._provenance_summary(out, {"rev": {"tag": "Revenues"}})
+    assert got["untraced"] == 1
+    assert got["figuresServed"] == 2
+    assert got["reportedPct"] == 50.0, "an untraced figure must dilute the score, not vanish"
+
+
+def test_the_summary_says_which_fields_restatement_was_even_checked_for():
+    """Restatement history is built for revenue and EPS only. An empty `restatedFigures` is
+    therefore not a payload-wide all-clear, and the summary has to say so or it implies one."""
+    out = {"rev": 10.0, "asOf": None, "trend": [], "sources": {},
+           "restated": {"rev": [{"end": "2025-12-31"}], "eps": []}}
+    got = sec_client._provenance_summary(out, {"rev": {"tag": "Revenues"}})
+    assert got["restatementCheckedFor"] == ["eps", "rev"]
+    assert got["restatedFigures"] == ["rev"]
+
+
+def test_the_basis_count_is_separate_from_the_sourcing_count():
+    """A figure can be read straight from a filing and still not identify the period it covers,
+    so these are two different numbers and conflating them would overstate one of them."""
+    out = {"rev": 10.0, "netIncome": 2.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues", "basis": "quarterly"},
+               "netIncome": {"tag": "NetIncomeLoss"}}
+    got = sec_client._provenance_summary(out, sources)
+    assert got["reported"] == 2
+    assert got["basisStated"] == 1
+
+
+def test_a_real_payload_traces_every_figure_it_serves(monkeypatch):
+    """End to end, and the assertion that found three defects: `cashAndEquivalents`,
+    `totalDebtPrior` and `cashPrior` were each served with no provenance entry -- two of them had
+    a source computed at the call site and thrown away. Anything this fixture serves must trace."""
+    facts = _drive_facts(monkeypatch, {
+        "Revenues": {"units": {"USD": _fy_series([900e9, 1_000e9], form="10-K")
+                               + _quarter_series([260e9, 270e9, 280e9])}},
+        "NetIncomeLoss": {"units": {"USD": _quarter_series([60e9, 62e9, 64e9])}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": _quarter_series([2.10, 1.95, 2.02])}},
+        "Assets": {"units": {"USD": _quarter_series([300e9, 310e9, 320e9])}},
+        "Liabilities": {"units": {"USD": _quarter_series([200e9, 205e9, 210e9])}},
+        "StockholdersEquity": {"units": {"USD": _quarter_series([100e9, 105e9, 110e9])}},
+        "CashAndCashEquivalentsAtCarryingValue": {
+            "units": {"USD": _quarter_series([20e9, 22e9, 24e9])}},
+    })
+    prov = facts["provenance"]
+    assert prov["untraced"] == 0, (
+        "these figures are served with no provenance entry: "
+        + ", ".join(sorted(k for k, v in facts.items()
+                           if k not in sec_client._NON_FIGURE_KEYS
+                           and isinstance(v, (int, float))
+                           and k not in facts["sources"])))
+    assert prov["reported"] >= 6
+    assert prov["figuresServed"] == prov["reported"] + prov["derived"] + prov["untraced"]
+    assert prov["reportedPct"] is not None
+
+
+def test_an_empty_payload_carries_no_summary_to_argue_about(monkeypatch):
+    """`fetch_company_facts` returns {} when it found nothing worth serving. A summary reading
+    "0 of 0 figures, None%" on top of that would be a claim about nothing."""
+    facts = _drive_facts(monkeypatch, {"Assets": {"units": {"USD": _quarter_series([1.0])}}})
+    assert facts == {}
