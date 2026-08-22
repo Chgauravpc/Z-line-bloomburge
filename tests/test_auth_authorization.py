@@ -78,6 +78,7 @@ PROTECTED = [
     ("GET", "/api/analysis/{ticker}", "/api/analysis/AAPL",
      {"params": {"capital": 1000, "horizonMonths": 12}}),
     ("GET", "/api/auth/me", "/api/auth/me", {}),
+    ("GET", "/api/compliance/export", "/api/compliance/export", {}),
     ("GET", "/api/econ", "/api/econ", {}),
     ("GET", "/api/eia/state/{state}", "/api/eia/state/TX", {}),
     ("GET", "/api/ferc/{ticker}", "/api/ferc/AAPL", {}),

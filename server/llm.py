@@ -106,7 +106,15 @@ def choice_finish(body: dict) -> str | None:
 
 
 def run_tools(messages: list, tools: list, tool_fns: dict, *, subject: str,
-              model: str | None = None, max_rounds: int | None = None) -> str | None:
+              model: str | None = None, max_rounds: int | None = None,
+              on_tool_call=None) -> str | None:
+    """`on_tool_call(name)` fires once per tool the model actually invokes, if given.
+
+    Additive and optional so no existing caller changes. It exists for the compliance export
+    (A7): which tools ran is the only server-side evidence of what an answer was grounded in,
+    and this loop is the one place that knows. Note it fires for a tool the model NAMED, which
+    includes one that then failed -- an attempt is part of the record too.
+    """
     # The assistant message carrying tool_calls must be appended to the transcript
     # verbatim (tool_calls array included) before the tool results, and each result must
     # carry its matching tool_call_id, or the next request 400s.
@@ -185,6 +193,14 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *, subject: str,
         for call in calls:
             fn = call.get("function") or {}
             name = fn.get("name")
+            if on_tool_call is not None:
+                try:
+                    on_tool_call(name)
+                except Exception:                        # noqa: BLE001
+                    # Same doctrine as audit.record: the observer must never be able to break
+                    # the thing it observes. A failed notification loses a line of the record;
+                    # a raised one would lose the user's answer.
+                    log.warning("on_tool_call raised for %r", name, exc_info=True)
             impl = tool_fns.get(name)
             if impl is None:
                 result = f"error: unknown tool {name}"

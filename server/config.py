@@ -1904,6 +1904,16 @@ FILING_DIFF_SUMMARY_MAX_POINTS = 10
 # every follow-up question until the context filled.
 FILING_DIFF_COPILOT_MAX_SECTIONS = 5
 
+# Compliance audit export (A7, server/routers/compliance.py)
+# A record of who used the AI surfaces, when and on what basis -- never the questions asked or
+# the answers given, which is server/audit.py's standing doctrine rather than a choice made
+# here. Gated the same way ANALYSIS and MODELING are.
+COMPLIANCE_EXPORT_ENABLED = _env_bool("ZLCG_COMPLIANCE_EXPORT_ENABLED", True)
+COMPLIANCE_EXPORT_DEFAULT_DAYS = 90
+# A hard row cap, and the export SAYS when it hits one. A truncated compliance record that does
+# not admit to being truncated is worse than no export: it reads as the complete answer.
+COMPLIANCE_EXPORT_MAX_ROWS = 5000
+
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.

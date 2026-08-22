@@ -1,0 +1,393 @@
+"""A7 -- server/routers/compliance.py, the AI-usage audit export.
+
+Two properties carry this feature, and both are ways an export can mislead rather than ways it
+can fail:
+
+  - An empty export must not read as "the terminal was not used". The file states the window it
+    covers and the date recording began, and warns when the window starts before that date.
+  - The file exists to be opened in a spreadsheet, so a cell beginning `=`, `+`, `-` or `@` is
+    a formula. Ticker and detail fields are shaped by user input.
+
+Everything else here is scope: a non-admin must not be able to export somebody else's record.
+"""
+
+import csv
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+
+from server import audit, config, db
+from server.routers import compliance
+
+
+@pytest.fixture(autouse=True)
+def _db(zlcg_db):
+    db.init_db()
+
+
+@pytest.fixture
+def app():
+    from server.main import app as real_app
+    return real_app
+
+
+def _register(app, username, password, invite=None):
+    """Register a user and return (client, user_id).
+
+    The id matters: the export scopes to `user_id`, and an audit row written without one
+    belongs to nobody and appears in no user's export.
+
+    Registration is invite-gated (`ZLCG_REGISTRATION_MODE=invite`) for everyone after the very
+    first account, so every user past the bootstrap admin needs a code minted for them.
+    """
+    c = TestClient(app)
+    body = {"username": username, "password": password}
+    if invite:
+        body["inviteCode"] = invite
+    r = c.post("/api/auth/register", json=body)
+    assert r.status_code == 200, r.text
+    with db.get_db() as conn:
+        row = conn.execute("SELECT id FROM users WHERE username = %s", (username,)).fetchone()
+    return c, row["id"]
+
+
+def _invited(app, admin_client, username, password):
+    code = admin_client.post("/api/admin/invites", json={"uses": 1}).json()["code"]
+    return _register(app, username, password, invite=code)
+
+
+@pytest.fixture
+def admin(app):
+    """The FIRST account on a virgin database is an admin automatically -- the bootstrap rule
+    in routers/auth.py. Naming that here stops a later reader mistaking these for ordinary
+    users and concluding the scope checks pass when they were never exercised."""
+    return _register(app, "chiefanalyst", "correct-horse-1")
+
+
+@pytest.fixture
+def user_client(app, admin):
+    """An ordinary, non-admin account -- the second one registered."""
+    admin_client, _ = admin
+    client, uid = _invited(app, admin_client, "analyst", "correct-horse-2")
+    client.user_id = uid
+    return client
+
+
+def rows_of(csv_text):
+    return list(csv.reader(io.StringIO(csv_text)))
+
+
+def header_map(csv_text):
+    """The preamble, as a dict, up to the blank separator row."""
+    out = {}
+    for row in rows_of(csv_text):
+        if not row or not row[0]:
+            break
+        out[row[0]] = row[1] if len(row) > 1 else ""
+    return out
+
+
+# --- what it contains, and what it must not --------------------------------------------------
+
+def test_the_export_says_it_holds_no_questions_or_answers(user_client):
+    body = user_client.get("/api/compliance/export").text
+    head = header_map(body)
+    assert "does NOT contain" in head
+    assert "questions users typed" in head["does NOT contain"]
+
+
+def test_an_empty_export_is_not_a_finding_that_nothing_happened(user_client):
+    """The failure this feature shares with A6's empty diff: absence of evidence rendered as
+    evidence of absence."""
+    body = user_client.get("/api/compliance/export",
+                           params={"since": "2020-01-01T00:00:00+00:00",
+                                   "until": "2020-02-01T00:00:00+00:00"}).text
+    assert "NOTE" in body
+    assert "not a finding that the terminal was unused" in body
+
+
+def test_a_window_predating_the_audit_trail_says_so(user_client):
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="context=none; tools=get_quote")
+    body = user_client.get("/api/compliance/export",
+                           params={"since": "2000-01-01T00:00:00+00:00"}).text
+    assert "WARNING" in body
+    assert "nothing was being recorded" in body
+
+
+def test_the_recorded_events_appear_with_their_basis(user_client):
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="context=company; tools=get_quote,search_filings")
+    body = user_client.get("/api/compliance/export").text
+    assert "copilot_answered" in body
+    assert "get_quote,search_filings" in body
+
+
+def test_auth_events_are_not_in_the_ai_export(user_client):
+    """A login is a different question with a different audience; GET /api/admin/audit answers
+    it. Mixing them makes the AI record harder to read for no gain."""
+    audit.record("login_ok", user_id=user_client.user_id, username="analyst")
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="context=none; tools=none")
+    body = user_client.get("/api/compliance/export").text
+    assert "copilot_answered" in body
+    assert "login_ok" not in body
+
+
+# --- the spreadsheet is executable -----------------------------------------------------------
+
+@pytest.mark.parametrize("payload", [
+    "=cmd|'/c calc'!A1",
+    "+1+1",
+    "-2+3",
+    "@SUM(A1:A9)",
+])
+def test_a_formula_in_a_recorded_field_is_neutralised(user_client, payload):
+    """Excel, LibreOffice and Sheets all execute a cell that starts with one of these. The
+    detail field is shaped by user input, and this export exists to be opened in a spreadsheet.
+    """
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail=payload)
+    body = user_client.get("/api/compliance/export").text
+    for row in rows_of(body):
+        for cell in row:
+            assert not cell.startswith(("=", "+", "@")), f"unescaped formula cell: {cell!r}"
+            # A bare "-" leads a negative number too, so check the payload specifically.
+            if payload in cell:
+                assert cell.startswith("'"), f"payload reached a cell unescaped: {cell!r}"
+
+
+def test_escaping_keeps_the_original_text_readable(user_client):
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="=DANGER")
+    body = user_client.get("/api/compliance/export").text
+    assert "'=DANGER" in body, "the reader must still be able to see what was recorded"
+
+
+def test_an_ordinary_detail_is_not_mangled(user_client):
+    """The positive control. Without it, a version that escaped every cell unconditionally
+    would pass every test above while making the file unreadable."""
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="context=company; tools=none")
+    body = user_client.get("/api/compliance/export").text
+    assert "context=company; tools=none" in body
+    assert "'context=company" not in body
+
+
+# --- scope -----------------------------------------------------------------------------------
+
+def test_a_user_cannot_export_another_users_record(user_client):
+    r = user_client.get("/api/compliance/export", params={"username": "someone-else"})
+    assert r.status_code == 403
+
+
+def test_a_user_cannot_export_everyone(user_client):
+    assert user_client.get("/api/compliance/export", params={"username": "*"}).status_code == 403
+
+
+def test_a_users_own_export_holds_only_their_own_events(app, admin, user_client):
+    admin_client, _ = admin
+    _colleague, theirs = _invited(app, admin_client, "colleague", "correct-horse-3")
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="mine")
+    audit.record("copilot_answered", user_id=theirs, username="colleague", detail="theirs")
+
+    body = user_client.get("/api/compliance/export").text
+    assert "mine" in body
+    assert "theirs" not in body
+
+
+def test_an_admin_may_export_another_users_record(app, admin, user_client):
+    """The other half of the scope rule -- and the positive control for the two refusals
+    above, which would both pass against a route that refused everybody."""
+    admin_client, _ = admin
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="analyst-activity")
+    body = admin_client.get("/api/compliance/export", params={"username": "analyst"}).text
+    assert "analyst-activity" in body
+
+
+def test_an_admin_exporting_everyone_must_ask_for_it(app, admin, user_client):
+    """`username=*` is explicit on purpose: the widest answer should be the one you asked for,
+    not the one you fall into by omitting a parameter."""
+    admin_client, admin_id = admin
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="analyst-activity")
+    audit.record("copilot_answered", user_id=admin_id, username="chiefanalyst",
+                 detail="admin-activity")
+
+    own = admin_client.get("/api/compliance/export").text
+    assert "analyst-activity" not in own, "omitting the parameter must not widen the scope"
+
+    everyone = admin_client.get("/api/compliance/export", params={"username": "*"}).text
+    assert "analyst-activity" in everyone
+    assert "admin-activity" in everyone
+
+
+def test_an_admin_export_of_an_unknown_user_is_a_404(admin):
+    admin_client, _ = admin
+    r = admin_client.get("/api/compliance/export", params={"username": "nobody-here"})
+    assert r.status_code == 404
+
+
+# --- honesty about truncation ----------------------------------------------------------------
+
+def test_a_truncated_export_says_it_is_truncated(user_client, monkeypatch):
+    """A compliance record that is short of the truth without admitting it is worse than no
+    export: it reads as the complete answer."""
+    monkeypatch.setattr(config, "COMPLIANCE_EXPORT_MAX_ROWS", 3)
+    for i in range(5):
+        audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail=f"row {i}")
+    body = user_client.get("/api/compliance/export").text
+    assert "WARNING" in body
+    assert "NOT the complete record" in body
+
+
+def test_an_untruncated_export_makes_no_such_claim(user_client, monkeypatch):
+    monkeypatch.setattr(config, "COMPLIANCE_EXPORT_MAX_ROWS", 50)
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="row")
+    body = user_client.get("/api/compliance/export").text
+    assert "NOT the complete record" not in body
+
+
+# --- the shape of the response ---------------------------------------------------------------
+
+def test_the_csv_downloads_as_a_file(user_client):
+    r = user_client.get("/api/compliance/export")
+    assert r.status_code == 200
+    assert "text/csv" in r.headers["content-type"]
+    assert "attachment;" in r.headers["content-disposition"]
+    assert r.headers["content-disposition"].endswith('.csv"')
+
+
+def test_json_carries_the_same_caveats_as_the_csv(user_client):
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst", detail="context=none; tools=none")
+    body = user_client.get("/api/compliance/export", params={"fmt": "json"}).json()
+    assert "doesNotContain" in body
+    assert body["window"]["start"] < body["window"]["end"]
+    assert body["truncated"] is False
+    assert any(e["event"] == "copilot_answered" for e in body["events"])
+
+
+def test_an_inverted_window_is_refused(user_client):
+    r = user_client.get("/api/compliance/export",
+                        params={"since": "2026-02-01T00:00:00+00:00",
+                                "until": "2026-01-01T00:00:00+00:00"})
+    assert r.status_code == 400
+
+
+def test_an_unknown_format_is_refused(user_client):
+    assert user_client.get("/api/compliance/export",
+                           params={"fmt": "pdf"}).status_code == 422
+
+
+def test_exporting_is_itself_recorded(user_client):
+    user_client.get("/api/compliance/export")
+    events = audit.recent(limit=10, event="compliance_exported")
+    assert events, "an export reads someone's record and should leave a mark"
+    assert "subject=analyst" in events[0]["detail"]
+
+
+def test_the_export_can_be_disabled(user_client, monkeypatch):
+    monkeypatch.setattr(config, "COMPLIANCE_EXPORT_ENABLED", False)
+    assert user_client.get("/api/compliance/export").status_code == 404
+
+
+# --- the events being recorded at all --------------------------------------------------------
+
+def test_every_ai_event_the_export_reads_is_registered():
+    """An unregistered event name is written but logs a warning and is invisible to anyone
+    reading the trail by name -- so the export would silently miss it."""
+    assert compliance.AI_EVENTS <= audit.EVENTS
+
+
+def test_the_copilot_records_which_tools_ran(monkeypatch):
+    """The tools that ran are the only server-side evidence of what an answer rested on."""
+    from server.routers import copilot
+
+    recorded = {}
+    monkeypatch.setattr(copilot.audit, "record",
+                        lambda event, **kw: recorded.update({"event": event, **kw}))
+
+    class Req:
+        client = None
+
+    copilot._record_answer({"id": "u1", "username": "analyst"}, Req(), "company",
+                           ["get_quote", "search_filings"])
+    assert recorded["event"] == "copilot_answered"
+    assert "get_quote,search_filings" in recorded["detail"]
+    assert recorded["username"] == "analyst"
+
+
+def test_the_copilot_record_holds_no_question_or_answer(monkeypatch):
+    from server.routers import copilot
+
+    recorded = {}
+    monkeypatch.setattr(copilot.audit, "record",
+                        lambda event, **kw: recorded.update(kw))
+
+    class Req:
+        client = None
+
+    copilot._record_answer({"id": "u1", "username": "analyst"}, Req(), "company", ["get_quote"])
+    assert "?" not in recorded["detail"], "a question mark suggests the question leaked in"
+    assert recorded["detail"] == "context=company; tools=get_quote"
+
+
+def test_run_tools_reports_each_tool_the_model_calls(monkeypatch):
+    """The seam the copilot record depends on. Additive and optional, so no existing caller
+    changes -- which also means nothing else would notice if it stopped firing."""
+    from server import llm
+
+    seen = []
+    bodies = [
+        {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "1", "function": {"name": "get_quote", "arguments": "{}"}}]}}]},
+        {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+    ]
+    monkeypatch.setattr(llm, "_post", lambda payload, subject: bodies.pop(0))
+    out = llm.run_tools([{"role": "user", "content": "x"}],
+                        [{"type": "function", "function": {"name": "get_quote"}}],
+                        {"get_quote": lambda: "AAPL 100"},
+                        subject="test", on_tool_call=seen.append)
+    assert out == "done"
+    assert seen == ["get_quote"]
+
+
+def test_a_raising_observer_cannot_break_the_answer(monkeypatch):
+    """Same doctrine as audit.record: the trail must never be able to 500 the thing it audits."""
+    from server import llm
+
+    bodies = [
+        {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "1", "function": {"name": "get_quote", "arguments": "{}"}}]}}]},
+        {"choices": [{"message": {"role": "assistant", "content": "done"}}]},
+    ]
+    monkeypatch.setattr(llm, "_post", lambda payload, subject: bodies.pop(0))
+
+    def boom(_name):
+        raise RuntimeError("observer failed")
+
+    out = llm.run_tools([{"role": "user", "content": "x"}],
+                        [{"type": "function", "function": {"name": "get_quote"}}],
+                        {"get_quote": lambda: "AAPL 100"},
+                        subject="test", on_tool_call=boom)
+    assert out == "done"
+
+
+def test_the_filing_diff_records_an_unavailable_comparison_as_unavailable():
+    """The audit trail must not let "we could not fetch the prior 10-K" read later as
+    "nothing changed" -- the same confusion A6 guards against at every other layer."""
+    from server.routers import filing_diff as diff_router
+
+    captured = {}
+
+    class Req:
+        client = None
+
+    original = diff_router.audit.record
+    try:
+        diff_router.audit.record = lambda event, **kw: captured.update({"event": event, **kw})
+        diff_router._record_view({"id": "u1", "username": "analyst"}, Req(), "XOM", "10-K",
+                                 {"available": False, "reason": "XOM has 0 10-K on file"})
+    finally:
+        diff_router.audit.record = original
+    assert captured["event"] == "filing_diff_viewed"
+    assert "unavailable=" in captured["detail"]
+    assert "0 10-K on file" in captured["detail"]

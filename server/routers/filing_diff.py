@@ -24,9 +24,10 @@ whether any section changed, and the two are never collapsed.
 import json
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from server import config, filing_diff, llm, sec_client
+from server import audit, config, filing_diff, llm, sec_client
+from server.auth import get_current_user
 from server.config import UNIVERSE
 
 log = logging.getLogger("zlcg.filing_diff")
@@ -183,8 +184,36 @@ def _summarise(ticker: str, form: str, material: list[dict], subject: str) -> di
             "withheld": len(points) - len(shown)}
 
 
+def _record_view(user, request, ticker: str, form: str, built: dict) -> None:
+    """A7. Recorded on every view, not only on the build -- `build_diff` caches per
+    (ticker, form), so auditing the build alone would capture whoever happened to be first.
+
+    An UNAVAILABLE comparison is recorded too, and says so. That is the whole point here: the
+    audit trail must not let "we could not fetch the prior 10-K" read later as "nothing
+    changed", which is exactly the confusion this feature is built to prevent at every layer.
+    """
+    if built.get("available"):
+        pair = built.get("comparing") or {}
+        detail = (f"ticker={ticker}; form={form}; "
+                  f"comparing={(pair.get('old') or {}).get('filed')}"
+                  f"..{(pair.get('new') or {}).get('filed')}; "
+                  f"sectionsChanged={built.get('sectionsChanged')}"
+                  f"/{built.get('sectionsCompared')}")
+    else:
+        detail = f"ticker={ticker}; form={form}; unavailable={built.get('reason', '')[:200]}"
+    viewer_id, viewer_name = audit.identity(user)
+    audit.record(
+        "filing_diff_viewed",
+        user_id=viewer_id,
+        username=viewer_name,
+        ip=getattr(getattr(request, "client", None), "host", None),
+        detail=detail,
+    )
+
+
 @router.get("/api/sec/{ticker}/diff")
-def get_filing_diff(ticker: str, form: str = Query("10-K")):
+def get_filing_diff(ticker: str, request: Request, form: str = Query("10-K"),
+                    user=Depends(get_current_user)):
     if not config.FILING_DIFF_ENABLED:
         raise HTTPException(404, "filing diff is disabled on this deployment")
     t = ticker.upper().strip()
@@ -207,6 +236,7 @@ def get_filing_diff(ticker: str, form: str = Query("10-K")):
         built["summaryCovered"] = [m["section"] for m in material]
         built["summaryOmitted"] = omitted
 
+    _record_view(user, request, t, form, built)
     # A copy, because `raw` must not be popped off the object still sitting in the cache -- the
     # next request would find the comparison already stripped of the passages it needs.
     return {k: v for k, v in built.items() if k != "raw"}

@@ -30,6 +30,7 @@ from server.routers import (account, admin, analysis, copilot, demo_orders, econ
                             ferc, health, history, keys, messages, model_copilot, news,
                             options, positions, profile, puc, sec, stream, universe, watchlist,
                             world)
+from server.routers import compliance as compliance_router
 from server.routers import filing_diff as filing_diff_router
 
 configure_logging()
@@ -683,6 +684,7 @@ app.include_router(copilot.router, dependencies=AUTHENTICATED)
 app.include_router(model_copilot.router, dependencies=AUTHENTICATED)
 app.include_router(analysis.router, dependencies=AUTHENTICATED)
 app.include_router(filing_diff_router.router, dependencies=AUTHENTICATED)
+app.include_router(compliance_router.router, dependencies=AUTHENTICATED)
 app.include_router(ferc.router, dependencies=AUTHENTICATED)
 app.include_router(eia.router, dependencies=AUTHENTICATED)
 app.include_router(puc.router, dependencies=AUTHENTICATED)

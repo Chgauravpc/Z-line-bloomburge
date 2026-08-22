@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from server import analysis_store, config, llm, llm_budget, rag_index, risk_analytics
+from server import (analysis_store, audit, config, llm, llm_budget, rag_index,
+                    risk_analytics)
 from server.auth import get_current_user
 from server.cache import cache
 from server.config import UNIVERSE
@@ -471,10 +472,26 @@ def get_analysis(ticker: str, request: Request, capital: float = Query(..., gt=0
         raise HTTPException(404, f"{t} is not in this terminal's universe")
 
     report = analysis_store.reports.get(t)
+    cached = report is not None
     if report is None:
         subject = llm_budget.subject_for(user, request)
         report = _build_report(t, subject)
         analysis_store.reports.set(t, report)
+
+    # A7. Recorded on every VIEW, not only on the build: the store is keyed by ticker alone,
+    # so auditing the build would capture whoever happened to be first and no one who read it
+    # afterwards. `source` keeps the distinction the LLM budget cares about.
+    prov = (report.get("provenance") or {}) if isinstance(report, dict) else {}
+    viewer_id, viewer_name = audit.identity(user)
+    audit.record(
+        "analysis_report_viewed",
+        user_id=viewer_id,
+        username=viewer_name,
+        ip=getattr(getattr(request, "client", None), "host", None),
+        detail=(f"ticker={t}; source={'cached' if cached else 'built'}; "
+                f"filingSourced={prov.get('filingSourced', '?')}; "
+                f"period={prov.get('period') or 'none'}"),
+    )
 
     scenarios = risk_analytics.compute_scenarios(t, capital, horizonMonths)
     return {

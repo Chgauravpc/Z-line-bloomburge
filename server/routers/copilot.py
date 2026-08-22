@@ -5,8 +5,8 @@ from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
 from server import (
-    config, ferc_sql, ferc_store, filing_diff, llm, llm_budget, rag_index, sec_client,
-    stream_client, yf_client,
+    audit, config, ferc_sql, ferc_store, filing_diff, llm, llm_budget, rag_index,
+    sec_client, stream_client, yf_client,
 )
 from server.routers import news as news_router
 from server.routers import profile as profile_router
@@ -483,6 +483,23 @@ def search_filings(ticker: str, query: str) -> str:
     })
 
 
+def _record_answer(user, request, context: str | None, tools_used: list[str]) -> None:
+    """One audit row per answered question (A7).
+
+    Records what was asked ABOUT -- the panel in view and the tools that ran -- and never the
+    question or the answer. `context` is a short panel name the frontend sends, not free text
+    the user typed, so it is safe to store as-is; it is truncated regardless.
+    """
+    user_id, username = audit.identity(user)
+    audit.record(
+        "copilot_answered",
+        user_id=user_id,
+        username=username,
+        ip=getattr(getattr(request, "client", None), "host", None),
+        detail=f"context={(context or 'none')[:60]}; tools={','.join(tools_used) or 'none'}",
+    )
+
+
 def get_filing_changes(ticker: str, form: str = "10-K") -> str:
     """Compare a company's two most recent filings of the same form and report what changed
     between them, section by section (Business, Risk Factors, MD&A and the rest). Returns the
@@ -859,11 +876,21 @@ def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)
         {"role": "user", "content": body.question},
     ]
 
+    # A7: which tools ran is the only server-side evidence of what the answer was grounded in.
+    # The question and the answer are deliberately NOT recorded -- see audit.EVENTS.
+    tools_used: list[str] = []
+
+    def note_tool(name):
+        if name and name not in tools_used:
+            tools_used.append(name)
+
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject)
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject,
+                               on_tool_call=note_tool)
     except llm.LLMRateLimitError:
         return {"answer": "COPILOT BUSY: rate limited upstream. Try again shortly."}
 
     if answer is None:
         return {"answer": "COPILOT ERROR: the model call failed. Check server logs."}
+    _record_answer(user, request, body.context, tools_used)
     return {"answer": answer}

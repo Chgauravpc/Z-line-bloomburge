@@ -30,7 +30,41 @@ EVENTS = frozenset({
     # never appears in any of these: `detail` is documented above as never carrying a secret,
     # and a code sitting in the audit table would be a live credential readable by any admin.
     "password_reset_requested", "password_reset_completed", "email_set",
+    # A7. Until these existed there was no record that the AI surfaces had answered anybody:
+    # `model_built` and `model_downloaded` covered the modeling copilot, and the AI console,
+    # the Stock Analyser and the filing comparison recorded nothing at all.
+    #
+    # They record what was asked ABOUT and what backed the answer -- ticker, tools called,
+    # sources cited -- and never the question or the answer text. That is this module's
+    # existing doctrine ("a message event records sender, recipient and message id and stops
+    # there") applied to a second kind of content, not a new rule: a question a user typed is
+    # their content, and copying it into a table every admin can read is a disclosure decision
+    # that belongs with retention policy, not with an audit trail.
+    # "viewed", not "built", for the two that cache: the Stock Analyser keys its report by
+    # TICKER and the filing comparison by (ticker, form), so recording only the build would
+    # capture whoever happened to be first and no one who read it afterwards -- which is the
+    # opposite of what an audit is for. `detail` carries built-vs-cached where it matters.
+    "copilot_answered", "analysis_report_viewed", "filing_diff_viewed",
+    # Exporting someone's record is itself an administrative action on it.
+    "compliance_exported",
 })
+
+
+def identity(user) -> tuple[UUID | None, str | None]:
+    """`(user_id, username)` from whatever a caller happens to hold. **Never raises.**
+
+    Same reasoning as `routers/profile.profile_for`, and the same three inputs: None for an
+    anonymous request, a resolved dict over HTTP, and an unresolved `Depends` sentinel when a
+    handler is invoked directly rather than through FastAPI -- which several tests do, and
+    which is how the first version of this broke four of them.
+
+    One helper rather than one per recording site: three copies of a defensive subscript is
+    three places for the anonymous case to be got wrong differently.
+    """
+    try:
+        return user["id"], user["username"]
+    except (TypeError, KeyError, IndexError):
+        return None, None
 
 
 def record(event: str, *, user_id: UUID | None = None, username: str | None = None,
@@ -80,6 +114,61 @@ def recent(*, limit: int = 100, event: str | None = None,
     with get_db() as db:
         rows = db.execute(query, params).fetchall()
     return [dict(r) for r in rows]
+
+
+def in_range(*, user_id: UUID | None = None, events: frozenset[str] | None = None,
+             since: str | None = None, until: str | None = None,
+             limit: int = 5000) -> list[dict]:
+    """Oldest first, for the compliance export (A7).
+
+    Deliberately not folded into `recent()`: that one is newest-first with a single-event
+    filter and is what the admin console pages through. An export reads a WINDOW of several
+    event types in the order they happened, and a reader following a sequence of actions wants
+    to read down the page, not up it.
+
+    `at` is stored as an ISO-8601 string, so a lexicographic comparison is a chronological one
+    as long as both sides are UTC -- which `record` guarantees by writing
+    `datetime.now(timezone.utc).isoformat()` and the caller guarantees by normalising.
+    """
+    query = "SELECT id, at, event, user_id, username, ip, user_agent, detail FROM auth_events"
+    clauses = []
+    params: list = []
+    if user_id is not None:
+        clauses.append("user_id = %s")
+        params.append(user_id)
+    if events:
+        clauses.append("event = ANY(%s)")
+        params.append(sorted(events))
+    if since is not None:
+        clauses.append("at >= %s")
+        params.append(since)
+    if until is not None:
+        clauses.append("at <= %s")
+        params.append(until)
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    query += " ORDER BY at ASC, id ASC LIMIT %s"
+    params.append(limit)
+
+    with get_db() as db:
+        rows = db.execute(query, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def earliest_at() -> str | None:
+    """When recording actually began.
+
+    The export needs this to tell "nothing happened in this window" apart from "the terminal
+    was not recording yet", which are the same empty table to a reader and very different
+    answers to a compliance officer.
+    """
+    try:
+        with get_db() as db:
+            row = db.execute("SELECT MIN(at) AS first FROM auth_events").fetchone()
+    except Exception:                                    # noqa: BLE001 -- see record()
+        log.warning("could not read the earliest audit event", exc_info=True)
+        return None
+    return row["first"] if row else None
 
 
 def prune(older_than_days: int) -> int:
