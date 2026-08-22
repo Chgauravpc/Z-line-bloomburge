@@ -64,6 +64,35 @@ ANALYSIS_SYSTEM_PROMPT = (
 )
 
 
+COUNTER_CASE_PROMPT = (
+    "You are the counter-case reviewer inside the Z-Line Stock Analyser. You are shown scores "
+    "this system computed, the figures behind them, and the narrative another model wrote. Your "
+    "job is to find where the POSITIVE reading of each score is weakest, using only what you "
+    "were given.\n\n"
+    "HARD RULES:\n"
+    "- Every counter-point MUST cite one piece of evidence from the material you were given, by "
+    "its exact label, source or headline index. A point whose evidence does not match something "
+    "in the payload is DISCARDED by the server, so inventing one wastes the point.\n"
+    "- Never introduce a figure, event, competitor or risk that is not in the material. You have "
+    "no other sources.\n"
+    "- Never say 'buy', 'sell', 'hold', or recommend a transaction. A counter-case is not a sell "
+    "case.\n"
+    "- Never state or imply an outcome is likely, expected or guaranteed.\n"
+    "- Attribute filing passages as the company's own words ('the 10-K says...').\n"
+    "- If you cannot mount an evidence-backed case against a score, put its key in "
+    "cannotChallenge. That is a USEFUL answer and the correct one -- an objection you had to "
+    "invent is worse than none, and saying a score survives scrutiny is information.\n"
+    "- An empty counterPoints list is a valid response.\n\n"
+    "Respond with ONLY a JSON object, no prose outside it, matching this shape:\n"
+    '{"counterPoints": [{"target": "<score key>", "claim": str, '
+    '"evidence": {"kind": "quant"|"ratio"|"filing"|"news", "ref": str}, '
+    '"strength": "weak"|"moderate"|"strong"}], '
+    '"cannotChallenge": ["<score key>"]}\n'
+    "target must be one of the score keys you were given. evidence.ref is the exact ratio label, "
+    "quant measure label, filing passage source, or the 0-based index of a headline."
+)
+
+
 class AnalysisTurn(BaseModel):
     role: str
     content: str
@@ -184,6 +213,191 @@ def _ai_confidence(quant: list[dict], ratios: list[dict], narration_ok: bool) ->
     }
 
 
+def _counter_case(ticker, quant, ratios, scores, narrative, filings, news, subject):
+    """A second, INDEPENDENT metered request that argues against the scores.
+
+    Independent rather than an extra field on the narrator's own JSON: the same model rebutting
+    the narrative it just wrote is self-critique, which is the weakest form of this. It costs a
+    second call per report, bounded by the per-ticker report cache -- the first requester pays and
+    every later reader of the same ticker gets it free.
+
+    Only runs when the primary narration succeeded. A counter-case to a narrative that was never
+    produced is unanchored, and it keeps the extra spend strictly additive to a working path.
+
+    Degrades exactly like `_narrate`: any failure returns None and the report still serves every
+    server-computed number.
+    """
+    if not llm.available() or llm_budget.decline_reason(subject):
+        return None
+
+    payload = {
+        "ticker": ticker,
+        "scores": [{"key": s.get("key"), "label": s.get("label"), "value": s.get("value"),
+                    "rationale": s.get("rationale")} for s in scores],
+        "quantitativeRiskMeasures": quant,
+        "fundamentalRatios": ratios,
+        "primaryNarrative": narrative,
+        "newsHeadlines": [{"index": i, "title": n.get("title"), "source": n.get("source")}
+                          for i, n in enumerate(news)],
+        "filingPassages": filings,
+    }
+    messages = [
+        {"role": "system", "content": COUNTER_CASE_PROMPT},
+        {"role": "user", "content": json.dumps(payload)},
+    ]
+    try:
+        raw = llm.run_tools(messages, [], {}, subject=subject)
+    except llm.LLMRateLimitError:
+        return None
+    if not raw:
+        return None
+    try:
+        return json.loads(_strip_code_fence(raw))
+    except (ValueError, TypeError):
+        log.warning("counter-case returned unparseable JSON: %s", raw[:300])
+        return None
+
+
+_EVIDENCE_KINDS = ("quant", "ratio", "filing", "news")
+
+
+def _validated_counter_points(counter, scores, quant, ratios, filings, news):
+    """Drop every counter-point whose evidence does not resolve against the material given.
+
+    This is the whole design, and it is the difference between A4 and a machine for generating
+    plausible objections. The free model in this repo is documented as inventing fields beside
+    real tool data; asking it in the prompt to cite only what it was shown is an instruction, and
+    an instruction is not a control. The control is here: a `ref` that matches no ratio label, no
+    quant measure, no passage source and no headline index means the point is discarded, however
+    well argued.
+
+    `target` is checked against the SCORE KEYS for a related reason. A counter-point aimed at
+    anything else is not a counter-case, it is a second list of risk factors -- which the report
+    already has, written by a model that was given the same inputs.
+    """
+    allowed = {
+        "ratio": {r.get("label") for r in ratios if r.get("label")},
+        "quant": {q.get("label") for q in quant if q.get("label")},
+        "filing": {p.get("source") for p in filings if p.get("source")},
+        "news": {str(i) for i in range(len(news))},
+    }
+    score_keys = {s.get("key") for s in scores if s.get("key")}
+
+    out = []
+    for i, cp in enumerate((counter or {}).get("counterPoints") or []):
+        if not isinstance(cp, dict):
+            continue
+        target, claim = cp.get("target"), cp.get("claim")
+        evidence = cp.get("evidence")
+        if target not in score_keys or not claim or not isinstance(evidence, dict):
+            continue
+        kind, ref = evidence.get("kind"), evidence.get("ref")
+        if kind not in _EVIDENCE_KINDS or not isinstance(ref, str):
+            continue
+        if ref not in allowed[kind]:
+            log.info("counter-point discarded: %s evidence %r matches nothing given", kind, ref)
+            continue
+        out.append({
+            "id": f"cp-{i}",
+            "target": target,
+            "claim": str(claim)[:2000],
+            "evidence": {"kind": kind, "ref": ref},
+            "strength": (cp.get("strength")
+                         if cp.get("strength") in ("weak", "moderate", "strong") else "moderate"),
+        })
+    return out
+
+
+def _validated_cannot_challenge(counter, scores, challenged):
+    """Scores the model could not mount an evidence-backed case against.
+
+    The honesty valve, and the reason it is a feature rather than a fallback: a model asked to
+    argue the other side will ALWAYS produce something, which is precisely what makes this
+    dangerous. Naming what survived scrutiny is information; an objection someone had to invent
+    is not. A key that was also challenged is dropped -- it cannot be both.
+    """
+    score_keys = {s.get("key") for s in scores if s.get("key")}
+    named = [k for k in ((counter or {}).get("cannotChallenge") or [])
+             if isinstance(k, str) and k in score_keys and k not in challenged]
+    return sorted(set(named))
+
+
+def _provenance(ratios: list[dict], quant: list[dict], period: str | None,
+                coverage: dict | None = None) -> dict:
+    """Where this report's numbers came from -- counted per category, never as one percentage.
+
+    NOT a second confidence score. `_ai_confidence` above answers "how much data did we have";
+    this answers "where did each number come from". Two numbers on one panel have to be
+    obviously about different things or the screen contradicts itself, which is why this is
+    called provenance and reports counts rather than a rating out of ten.
+
+    THE DENOMINATOR IS THE WHOLE DESIGN. The obvious version of this feature is a single
+    headline -- "92% primary-sourced" -- and it cannot be computed honestly here, because the
+    report mixes three kinds of number with three different relationships to a source document:
+
+      * fundamental ratios, built from SEC facts that carry an XBRL tag, a form, a period and an
+        accession number, so every input is a line an auditor can open;
+      * quantitative risk, computed from daily closes -- real, but there is no filing to cite and
+        never will be;
+      * market data from an unofficial feed documented as having no contract and no SLA.
+
+    Averaging those into one figure would produce exactly what this feature exists to argue
+    against: a plausible number with no defensible basis. So each category reports its own
+    counts, and a percentage is only ever formed where the denominator means something.
+
+    "14 of 14 ratios traced to filings, 4 resting on a figure we derived" is also a stronger
+    claim than a rounded 92%, because a reader can click into any one of them.
+    """
+    traced = 0
+    derived = 0
+    untraced_labels = []
+    mixed_labels = []
+    for r in ratios:
+        prov = r.get("provenance") or {}
+        drivers = prov.get("drivers") or []
+        # Traced only if EVERY input carries a filing reference. Counting a ratio as sourced
+        # because one of its four inputs was would overstate precisely the thing being claimed.
+        if drivers and all(dr.get("tag") or dr.get("accn") for dr in drivers):
+            traced += 1
+        else:
+            untraced_labels.append(r.get("label"))
+        if prov.get("derived"):
+            derived += 1
+        if prov.get("mixedPeriods"):
+            mixed_labels.append(r.get("label"))
+
+    return {
+        "fundamentalRatios": {
+            "total": len(ratios),
+            "everyInputTracedToAFiling": traced,
+            "restingOnADerivedInput": derived,
+            "untraced": untraced_labels,
+            # Coverage against the DECLARED driver set, so a filer supplying three drivers cannot
+            # score the same as one supplying twenty. `sources` drops falsy entries, which makes
+            # "no provenance" and "no figure" the same absence -- a denominator taken from the
+            # payload would hide exactly that.
+            "drivers": coverage or {},
+            # Ratios whose flow inputs are as at different period ends. Reported, not repaired:
+            # choosing which basis wins changes a displayed figure and belongs to whoever owns
+            # that ratio. See risk_analytics._mixed_periods for the case that found this.
+            "builtOnMixedPeriods": mixed_labels,
+            "asOf": period,
+            "basis": "SEC company facts -- XBRL tag, form and accession number per input",
+        },
+        "quantitativeRisk": {
+            "total": len(quant),
+            "everyInputTracedToAFiling": 0,
+            "basis": "computed from daily closing prices -- no filing to cite",
+        },
+        "marketData": {
+            "basis": "unofficial market feed -- no contract and no SLA",
+        },
+        "note": ("Counted per category rather than as one percentage: filing-sourced ratios, "
+                 "price-derived risk measures and unofficial market data are not comparable, "
+                 "and averaging them would produce a figure with no defensible basis."),
+    }
+
+
 def _build_report(ticker: str, subject: str) -> dict:
     """The per-ticker, capital/horizon-independent half of a report. Cached by the caller."""
     quant = risk_analytics.compute_quant_risk(ticker)
@@ -231,12 +445,24 @@ def _build_report(ticker: str, subject: str) -> dict:
 
     scores.append(_ai_confidence(quant, ratios, narration is not None))
 
+    counter = (_counter_case(ticker, quant, ratios, scores, narrative, filings, news, subject)
+               if narration is not None else None)
+    counter_points = _validated_counter_points(counter, scores, quant, ratios, filings, news)
+    cannot_challenge = _validated_cannot_challenge(
+        counter, scores, {cp["target"] for cp in counter_points})
+
     return {
         "ticker": ticker,
+        "provenance": _provenance(ratios, quant, period,
+                                  risk_analytics.driver_coverage(ticker)),
         "companyName": _UNIVERSE_BY_TICKER.get(ticker, (None,))[0],
         "asOf": period or datetime.now(timezone.utc).date().isoformat(),
         "scores": scores,
         "riskFactors": risk_factors,
+        # The counter-case (A4). Separate from riskFactors on purpose: a risk factor describes
+        # the COMPANY, a counter-point argues against one of this system's own SCORES.
+        "counterPoints": counter_points,
+        "cannotChallenge": cannot_challenge,
         "quantRisk": quant,
         "ratios": ratios,
         "newsFactors": news_factors,

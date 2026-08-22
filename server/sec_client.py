@@ -447,21 +447,21 @@ def _pick(facts: dict, tags: tuple[str, ...], *, instant: bool, unit: str = "USD
         pts = _concept_points(facts, (tag,), unit)
         if not pts:
             continue
+        basis: str | None
         if instant:
             p, basis = _latest(pts), "instant"
         else:
             annual = _latest(_annual(pts))
-            p = annual or _latest_flow(pts)
-            # Measured, not named. `_latest_flow` falls back to a point of any duration, so a
-            # filer tagging only six-month interims had them served as `quarterly`.
-            basis = "annual" if annual is not None else _flow_basis(p)
+            if annual is not None:
+                p, basis = annual, "annual"
+            else:
+                p, basis = _latest_flow(pts)
         if p is None or p.get("val") is None:
             continue
+        # `basis == "annual"` rather than `!= "quarterly"`: identical while basis had only two
+        # values, but _flow_basis can now return None for a duration it cannot name, and an
+        # unnamed one must not outrank a real quarter the way an annual figure does.
         # -i so that, at equal freshness, the EARLIER tag in the tuple sorts higher.
-        # `basis == "annual"` rather than `!= "quarterly"`: identical ranking on both paths that
-        # existed before (every instant candidate scores the same either way, so the term drops
-        # out of the comparison), but it no longer lets an UNKNOWN basis inherit the full-year
-        # preference and outrank a fresher quarter.
         key = (basis == "annual", p.get("end") or "", -i)
         if best is None or key > best[0]:
             best = (key, p["val"], _prov(p, tag, basis=basis))
@@ -559,38 +559,64 @@ def _annual(points: list[dict]) -> list[dict]:
     return [p for p in points if (d := _dur_days(p)) and 340 <= d <= 380]
 
 
-def _latest_flow(points: list[dict]):
-    return _latest(_quarterly(points)) or _latest(points)
-
-
 def _flow_basis(p: dict | None) -> str | None:
-    """Which period a flow point actually covers, MEASURED from its own dates.
+    """`annual`, `quarterly`, or None when the point is neither.
 
-    `None` when the duration is neither a quarter nor a year: a six-month interim, a 39-week
-    year-to-date figure, a point with no start date at all. None is the honest answer there and
-    the consumers already handle it -- `_prov` omits the key entirely, `templates._prov_note`
-    labels only `annual` and `quarterly`, and `_BASIS_LABELS` falls back to a neutral "period to".
+    Three-way on purpose. The two-way version -- anything that is not annual is quarterly --
+    has no honest answer for a half-year point, and a 6-K H1 figure labelled `quarterly` is a
+    figure claiming to be a quarter of the year it actually covers half of.
 
-    **Why this exists.** `rev`, `netIncome` and `eps` are picked by `_latest_flow`, whose second
-    arm accepts a point of ANY duration -- so every one of them was labelled `basis: "quarterly"`
-    by assertion. An annual-only filer (a 20-F, one 365-day EPS point) served its FISCAL YEAR EPS
-    with a provenance that said quarterly, in the same dict where `revAnnual`, read off the same
-    points through `_flow_prov`, correctly said annual. The payload contradicted itself, and a
-    panel rendering that basis would have stated the wrong period with full confidence.
+    None means the duration is not one this system can name, and `_prov` writes no `basis` key
+    at all in that case. An absent basis is a question the renderer can ask; a wrong one is a
+    claim it will repeat.
 
-    This is the same defect `_pick` was already fixed for -- see the Caterpillar note there, where
-    a wrong basis produced a 4% gross margin against a real ~34%. The fix never reached here.
+    Reuses _quarterly/_annual rather than restating their day ranges, so a boundary can only
+    ever be changed in one place.
     """
     if not p:
         return None
-    d = _dur_days(p)
-    if d is None:
-        return None
-    if 80 <= d <= 100:
+    if _quarterly([p]):
         return "quarterly"
-    if 340 <= d <= 380:
+    if _annual([p]):
         return "annual"
     return None
+
+
+def _instant_basis(p: dict | None) -> str | None:
+    """`instant` only when the point really is one -- a balance-sheet value measured AT a date.
+
+    Same class of bug as the flow basis, one notch smaller. `assets`, `liabilities` and `equity`
+    were labelled `basis="instant"` unconditionally, having been taken by `_latest(...)` with no
+    check on what they were. In practice the exposure is theoretical rather than live: filers tag
+    Assets and StockholdersEquity as instants, so the points carry no `start` and the assertion
+    happens to be true. It is still an assertion, and it is the one that would be wrong the day a
+    duration-bearing point appeared under a balance-sheet tag.
+
+    A point with no `start` is an instant. A point with one covers a span and is not, whatever
+    the tag is called.
+    """
+    if not p or not p.get("end"):
+        return None
+    return None if p.get("start") else "instant"
+
+
+def _latest_flow(points: list[dict]) -> tuple[dict | None, str | None]:
+    """The most recent flow point, and the basis it ACTUALLY covers.
+
+    The basis used to be asserted by the caller rather than detected here, and it was wrong for
+    a whole class of filer. `_latest(_quarterly(points)) or _latest(points)` falls through to
+    the second arm for anyone who tags no quarters -- a 20-F filer, say -- and returns a 365-day
+    annual point. fetch_company_facts then labelled it `basis="quarterly"` unconditionally, so
+    an annual EPS shipped as a quarterly one, in the same payload where `revAnnual` -- built
+    from the same points through a detecting path -- correctly said `annual`. The dict
+    contradicted itself.
+
+    `_pick` had already been forced to fix exactly this: its own comment records a Caterpillar
+    figure whose wrong basis produced "a 4% gross margin against a real ~34%". That fix never
+    propagated here, and this function had no tests at all.
+    """
+    p = _latest(_quarterly(points)) or _latest(points)
+    return p, _flow_basis(p)
 
 
 # How far apart two consecutive quarter-ends may be and still count as contiguous. Fiscal quarters
@@ -718,20 +744,10 @@ def _restatements_for(restated: list[dict], ends: set) -> list[dict]:
     return out
 
 
-def _eps_ttm(points: list[dict], tag: str | None = None):
+def _eps_ttm(points: list[dict]) -> tuple[float, str, str] | None:
     """EPS on a genuinely trailing basis, falling back to the latest annual figure.
 
-    Returns `(value, provenance)` like `_pick` and `_pick_ltm`, because the two paths make
-    DIFFERENT claims and the payload could not tell them apart. Both were served as `epsTTM`
-    under one prose blob that merely mentioned a fallback existed: an LTM built from the filer's
-    own quarters (8.42, running to 2026-09-30) and a fiscal year that happens to be the most
-    recent EPS reported (7.90, to 2025-12-31 -- nine months stale beside a Q3 `eps`) came out
-    byte-identical in provenance. `_ltm` even computes the period end and threw it away. Anything
-    rendering this field under a "TTM" label was guessing, and would have been wrong silently.
-
-    So the fallback now cites the FILING it came from and says `annual`, which is what stops a
-    consumer presenting a fiscal year as trailing -- while the real LTM stays `derived`, naming
-    its drivers rather than claiming a filing line for a figure this module summed itself.
+    Returns `(value, basis, end)` -- basis being `ltm` or `annual`, end the period it closes on.
 
     This used to check for an annual point FIRST and return it, so for any 10-K filer -- which is
     every operating company in the universe -- `epsTTM` was simply the last fiscal year. The name
@@ -740,20 +756,56 @@ def _eps_ttm(points: list[dict], tag: str | None = None):
 
     `_ltm` derives the untagged Q4 from the fiscal year, so a December filer can now produce a
     real trailing figure rather than falling straight through to the annual one.
+
+    The fallback still exists, though, and used to be invisible: it returned a bare float, and the
+    provenance beside it was one fixed sentence naming BOTH routes without saying which had been
+    taken. So a fiscal year could ship under a field called `epsTTM` with nothing in the payload
+    able to contradict it -- the same defect this function was written to fix, moved one layer out
+    into the metadata. Reporting the basis is what makes the fallback honest rather than silent,
+    and it is what lets the panel label the figure instead of guessing at it.
+
+    The period end travels for the same reason `_flow_prov` carries one: "trailing twelve months"
+    is not a claim a reader can check without knowing which twelve.
     """
     if not points:
-        return None, None
+        return None
     ltm = _ltm(points)
     if ltm is not None:
-        prov = _derived_prov(("eps",), "trailing twelve months, summed from the filer's own "
-                                       "quarters with Q4 derived from the fiscal year")
-        prov.update(basis="ltm", end=ltm[1])
-        return ltm[0], prov
+        return ltm[0], "ltm", ltm[1]
     annual = _annual(points)
-    if not annual or annual[-1].get("val") is None:
-        return None, None
-    p = annual[-1]
-    return p.get("val"), _prov(p, tag, basis="annual")
+    if not annual:
+        return None
+    last = annual[-1]
+    val = last.get("val")
+    return (val, "annual", last.get("end") or "") if val is not None else None
+
+
+def _eps_ttm_prov(ttm: tuple[float, str, str] | None) -> dict | None:
+    """Provenance for `epsTTM` that states the route actually taken, not the routes available.
+
+    Two figures with different meanings ship under one field name, so one fixed description cannot
+    serve both: `ltm` is four contiguous quarters and is what the field name promises, while
+    `annual` is a single fiscal year the field name misdescribes. The reader is entitled to know
+    which one they are looking at -- and this is the field the panel reads to decide whether it may
+    print the words "trailing twelve months" beside the number.
+    """
+    if ttm is None:
+        return None
+    _, basis, end = ttm
+    if basis == "ltm":
+        prov = _derived_prov(
+            ("eps",),
+            "trailing twelve months, summed from the filer's own quarters with Q4 derived from "
+            "the fiscal year")
+    else:
+        prov = _derived_prov(
+            ("eps",),
+            "the latest fiscal year -- the filer's quarters do not support a trailing twelve "
+            "month figure, so this is NOT one")
+    prov["basis"] = basis
+    if end:
+        prov["end"] = end
+    return prov
 
 
 def _assemble_debt(facts: dict):
@@ -825,19 +877,23 @@ def _assemble_debt(facts: dict):
 
 # Containers and metadata rather than measurements, so they are not part of any count.
 _NON_FIGURE_KEYS = frozenset({"asOf", "trend", "sources", "restated", "debtMaturities",
-                              "provenance"})
+                              "sourcing"})
 
 
-def _provenance_summary(out: dict, sources: dict) -> dict:
+def _sourcing_summary(out: dict, sources: dict) -> dict:
     """How much of this payload traces to a filing -- counted, not asserted.
+
+    Distinct from the per-ratio counts `analysis.py` reports: this one is about the `/api/sec`
+    payload the company page renders, so the panel can state its own sourcing rather than leaving
+    the reader to expand every row.
 
     **The denominator is the whole difficulty.** `sources` drops falsy entries, so "we hold no
     provenance for this figure" and "the filer does not report this figure" are the same absence
     in it. A percentage over `len(sources)` would therefore score a filer that reports ten fewer
     drivers HIGHER than one that reports them all -- coverage read as traceability, which is
     exactly backwards. This counts over the payload's own fields instead: `fetch_company_facts`
-    returns every key whether or not the filer supplied it, so the set cannot drift as figures
-    are added, and a `None` is recorded as not reported rather than quietly leaving the count.
+    returns every key whether or not the filer supplied it, so the set cannot drift as figures are
+    added, and a `None` is recorded as not reported rather than quietly leaving the count.
 
     **`reported` and `derived`, never "estimated".** Nothing here is estimated. A derived figure is
     arithmetic over reported ones -- EBITDA is operating income plus D&A -- and it names its
@@ -927,12 +983,9 @@ def fetch_company_facts(ticker: str) -> dict:
     debt_prior, debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
     cash_prior, cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
 
-    rev, ni, eps = _latest_flow(rev_pts), _latest_flow(ni_pts), _latest_flow(eps_pts)
-    # One call, not two: this was evaluated once for the provenance conditional and again for the
-    # value, deriving the whole LTM twice per filer. `eps_pts` is a single tag's series
-    # (`_concept_series` picks one tag), so the tag resolved for `eps` is the tag the annual
-    # fallback would cite as well.
-    eps_ttm, eps_ttm_src = _eps_ttm(eps_pts, _tag_for(facts, _EPS_TAGS, "USD/shares", eps))
+    rev, rev_basis = _latest_flow(rev_pts)
+    ni, ni_basis = _latest_flow(ni_pts)
+    eps, eps_basis = _latest_flow(eps_pts)
     shares = _latest(share_pts)
     diluted_shares, diluted_src = _pick(facts, _DILUTED_SHARE_TAGS, instant=False, unit="shares")
 
@@ -1011,32 +1064,37 @@ def fetch_company_facts(ticker: str) -> dict:
 
     trend = [{"end": p["end"], "rev": p["val"]} for p in _quarterly(rev_pts)[-5:]]
 
+    eps_ttm = _eps_ttm(eps_pts)
+
     # Every figure the payload carries gets an entry: read from a filing, or explicitly marked as
     # computed here. A driver with no entry at all reads as untraceable, which is the state ROE and
     # ROA denominators were in before -- present in the payload, absent from the audit trail.
     sources = {k: v for k, v in {
-        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis=_flow_basis(rev)),
+        "rev": _prov(rev, _tag_for(facts, _REV_TAGS, "USD", rev), basis=rev_basis),
         "revAnnual": _flow_prov(rev_annual_p, _tag_for(facts, _REV_TAGS, "USD", rev_annual_p),
                                 rev_ltm),
-        "netIncome": _prov(ni, "NetIncomeLoss", basis=_flow_basis(ni)),
+        "netIncome": _prov(ni, "NetIncomeLoss", basis=ni_basis),
         "netIncomeAnnual": _flow_prov(ni_annual_p, "NetIncomeLoss", ni_ltm),
-        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps),
-                     basis=_flow_basis(eps)),
+        "eps": _prov(eps, _tag_for(facts, _EPS_TAGS, "USD/shares", eps), basis=eps_basis),
         "shares": _prov(shares, _tag_for(facts, _SHARE_TAGS, "shares", shares),
                         basis="instant"),
         "dilutedShares": diluted_src,
         "equityPrior": equity_prior_src,
         "assetsPrior": assets_prior_src,
+        # These two had their source computed at the call site and thrown away behind a leading
+        # underscore, so the payload served a prior-year debt and cash balance that traced to
+        # nothing. A return-ratio denominator with no provenance is the state the comment below
+        # says this block exists to prevent.
         "totalDebtPrior": debt_prior_src,
         "cashPrior": cash_prior_src,
-        "assets": _prov(assets, "Assets", basis="instant"),
-        "liabilities": _prov(liab, "Liabilities", basis="instant"),
-        "equity": _prov(equity, "StockholdersEquity", basis="instant"),
+        "assets": _prov(assets, "Assets", basis=_instant_basis(assets)),
+        "liabilities": _prov(liab, "Liabilities", basis=_instant_basis(liab)),
+        "equity": _prov(equity, "StockholdersEquity", basis=_instant_basis(equity)),
         "operatingIncome": op_inc_src,
         "da": da_src,
         "cash": cash_total_src,
-        # The component, distinct from the combined `cash` entry above -- that one's `plus` block
-        # describes the sum, and the payload serves this figure separately.
+        # The component, distinct from the combined `cash` entry above: that one's `plus` block
+        # describes the sum, and `cashAndEquivalents` is served as its own figure.
         "cashAndEquivalents": cash_src,
         "shortTermInvestments": sti_src,
         "minorityInterest": minority_src,
@@ -1062,14 +1120,14 @@ def fetch_company_facts(ticker: str) -> dict:
                    if ebitda is not None else None),
         "netDebt": (_derived_prov(("totalDebt", "cash"), "total debt - cash")
                     if net_debt is not None else None),
-        "epsTTM": eps_ttm_src,
+        "epsTTM": _eps_ttm_prov(eps_ttm),
     }.items() if v}
 
     out = {
         "rev": rev["val"] if rev else None,
         "netIncome": ni["val"] if ni else None,
         "eps": eps["val"] if eps else None,
-        "epsTTM": eps_ttm,
+        "epsTTM": eps_ttm[0] if eps_ttm else None,
         "shares": shares["val"] if shares else None,
         "dilutedShares": diluted_shares,
         "equityPrior": equity_prior,
@@ -1119,7 +1177,7 @@ def fetch_company_facts(ticker: str) -> dict:
     }
     if not any(out[k] is not None for k in ("rev", "netIncome", "eps", "shares")):
         return {}
-    out["provenance"] = _provenance_summary(out, sources)
+    out["sourcing"] = _sourcing_summary(out, sources)
     return out
 
 
@@ -1592,103 +1650,174 @@ def _form4_xml(cik: str, accn: str, primary_doc: str) -> str | None:
     return None
 
 
-# Form 4 Table I/II transaction codes. `label` is the plain reading; `implies_price` says whether
-# a price on that line is a price actually PAID OR RECEIVED, which is what makes a $0.00 either a
-# fact or a missing figure.
+# Form 4 Table I transaction codes, mirroring _8K_ITEMS: a lookup that returns None rather than a
+# guess, because an unrecognised code has to reach the panel as a raw code the reader can look up.
 #
-# **Why the second field exists.** The panel showed "$0.00" for a share award and it read as a data
-# error, so the register (A2/I6) asked for the code to be surfaced. But a zero is only meaningful
-# once you know whether money was supposed to change hands: on a grant (A) or a gift (G) there is
-# no consideration and the zero is the correct, complete answer; on a purchase (P) a zero is
-# genuinely odd and must NOT be hidden. One boolean per code is what lets the panel tell those
-# apart instead of blanking every zero -- which would suppress the one case worth looking at.
+# The panel used to render the acquired/disposed flag alone as "Buy" or "Sell", which is wrong for
+# most of this table -- a grant, a gift and a tax withholding are all acquisitions or disposals and
+# none of them is a trade. That mislabelling sits in the column immediately beside the $0.00 price
+# the product review flagged, and it is the same failure: a figure the filing never claimed.
+_FORM4_CODES = {
+    "P": "Open-market purchase",
+    "S": "Open-market sale",
+    "A": "Grant or award",
+    "D": "Disposition to the issuer",
+    "F": "Shares withheld for tax",
+    "M": "Option exercise",
+    "X": "Option exercise (in the money)",
+    "C": "Conversion of a derivative",
+    "G": "Gift",
+    "W": "Acquired by will or descent",
+    "Z": "Voting-trust transfer",
+    "E": "Short derivative expired",
+    "H": "Long derivative expired",
+    "O": "Option exercise (out of the money)",
+    "L": "Small acquisition",
+    "I": "Discretionary plan transaction",
+    "U": "Tendered in a change of control",
+    "J": "Other (see filing footnote)",
+    "K": "Equity swap",
+    "V": "Early-reported transaction",
+}
+
+# Whether the price column on this code records consideration actually exchanged.
 #
-# `None` means the code is real but the answer depends on the specific transaction. Nothing may
-# guess for those: an unrecognised or ambiguous code renders the code itself, never a direction.
-_FORM4_CODES: dict[str, tuple[str, bool | None]] = {
-    # General
-    "P": ("Open-market or private purchase", True),
-    "S": ("Open-market or private sale", True),
-    "V": ("Voluntarily reported early", None),
-    # Rule 16b-3
-    "A": ("Grant, award or other acquisition", False),
-    "D": ("Disposition to the issuer", True),
-    "F": ("Shares withheld for tax or exercise price", False),
-    "I": ("Discretionary transaction", None),
-    "M": ("Exercise or conversion of a derivative", False),
-    # Derivative securities
-    "C": ("Conversion of a derivative", False),
-    "E": ("Expiration of a short derivative position", False),
-    "H": ("Expiration of a long derivative position", False),
-    "O": ("Exercise of an out-of-the-money derivative", None),
-    "X": ("Exercise of an in- or at-the-money derivative", True),
-    # Other
-    "G": ("Bona fide gift", False),
-    "J": ("Other acquisition or disposition", None),
-    "K": ("Equity swap or similar instrument", None),
-    "L": ("Small acquisition", None),
-    "U": ("Disposition in a change-of-control tender", True),
-    "W": ("Acquisition or disposition by will or intestate succession", False),
-    "Z": ("Deposit into or withdrawal from a voting trust", False),
+# The distinction is the whole point of A2, and it runs BOTH ways. On a code that implies
+# consideration, a 0.00 is not a price -- it is an absent one, and printing it asserts a sale that
+# happened for nothing. On a code that does not, a 0.00 is the filing being CORRECT: a gift has no
+# price, and the honest render is the label, not a figure. Neither case should ever reach a reader
+# as a bare zero.
+#
+# Deliberately three-valued. `F` sits on the False side even though issuers often do state the
+# market value used to compute the withholding: no cash reaches the insider, so presenting that
+# figure beside an open-market trade would read as a sale it is not. `J` and `K` are None because
+# the answer genuinely depends on a footnote this parser does not read -- and an unknown code is
+# None for the same reason a missing tag is, rather than being defaulted either way.
+_FORM4_CONSIDERATION = {
+    **{c: True for c in ("P", "S", "M", "X", "L", "I", "U")},
+    **{c: False for c in ("A", "D", "F", "G", "W", "Z", "E", "H", "O", "C")},
 }
 
 
-def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
+def _form4_num(text: str | None) -> float | None:
+    """A number the filing actually states, or None.
+
+    Named for its table rather than generically: `_num` above is the SEGMENT parser's cell
+    reader, which strips commas, currency and parenthesised negatives out of scraped HTML. These
+    are XBRL element values, which are plain. Two different jobs, and giving them one name meant
+    the segment parser silently started using this one.
+
+    Form 4 elements routinely carry a `footnoteId` INSTEAD of a `value` -- an exercise price
+    "as described in footnote 1" is extremely common on option and RSU rows. findtext returns
+    None for those, and None is the honest answer: the figure is in prose this parser does not
+    read, and a 0 in its place would be a price the filing never stated.
+    """
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def _parse_form4_document(xml_text: str, filing_date: str) -> dict:
+    """Both Form 4 tables from ONE parse of one document.
+
+    Table I (non-derivative) is shares. Table II (derivative) is options, RSUs, warrants and
+    convertibles -- everything whose value derives from the stock rather than being the stock.
+    The panel showed Table I only, so an option exercise appeared as shares arriving from
+    nowhere and an RSU grant did not appear at all.
+
+    Returned as two lists rather than one, and that separation is a correctness requirement
+    rather than presentation. A single RSU vesting files BOTH: Table II disposes 30,104 units
+    and Table I acquires 30,104 shares. They are one event. Concatenating the tables and summing
+    shares would report 60,208 -- twice the insider activity that happened -- which is exactly
+    the class of plausible-looking wrong number this panel already had one of.
+    """
     try:
         root = ElementTree.fromstring(xml_text)
     except Exception:
-        return []
+        return {"nonDerivative": [], "derivative": []}
     owner = (root.findtext("reportingOwner/reportingOwnerId/rptOwnerName") or "").strip()
-    out = []
-    for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+
+    def common(tx):
+        """The fields both tables share, in the same shape, so the panel renders them alike."""
         code = (tx.findtext("transactionCoding/transactionCode") or "").strip()
         amts = tx.find("transactionAmounts")
         if amts is None:
-            continue
-        shares = amts.findtext("transactionShares/value")
-        price = amts.findtext("transactionPricePerShare/value")
-        ad = (amts.findtext("transactionAcquiredDisposedCode/value") or "").strip()
-        date = (tx.findtext("transactionDate/value") or filing_date or "").strip()
-        try:
-            shares_f = float(shares) if shares is not None else None
-        except ValueError:
-            shares_f = None
-        try:
-            price_f = float(price) if price else None
-        except ValueError:
-            price_f = None
-        label, implies_price = _FORM4_CODES.get(code, (None, None))
-        out.append({
+            return None
+        return {
             "owner": owner or "—",
-            "date": date,
+            "date": (tx.findtext("transactionDate/value") or filing_date or "").strip(),
             "code": code,
-            "ad": ad,
-            # `label: None` for a code the map does not carry, exactly as `_8K_ITEMS.get` does for
-            # an unmapped 8-K item. The panel then shows the raw code rather than inventing a
-            # reading for it.
-            "label": label,
-            "impliesPrice": implies_price,
-            "shares": shares_f,
-            "price": price_f,
+            "label": _FORM4_CODES.get(code),
+            "ad": (amts.findtext("transactionAcquiredDisposedCode/value") or "").strip(),
+            "priceIsConsideration": _FORM4_CONSIDERATION.get(code),
+            "shares": _form4_num(amts.findtext("transactionShares/value")),
+            "price": _form4_num(amts.findtext("transactionPricePerShare/value")),
+        }
+
+    non_derivative = []
+    for tx in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+        row = common(tx)
+        if row is not None:
+            non_derivative.append(row)
+
+    derivative = []
+    for tx in root.findall("derivativeTable/derivativeTransaction"):
+        row = common(tx)
+        if row is None:
+            continue
+        underlying = tx.find("underlyingSecurity")
+        row.update({
+            # "Employee Stock Option (Right to Buy)", "Restricted Stock Unit" -- what the
+            # instrument IS. Without it a derivative row is a share count with no subject.
+            "security": (tx.findtext("securityTitle/value") or "").strip() or None,
+            "exercisePrice": _form4_num(tx.findtext("conversionOrExercisePrice/value")),
+            "expires": (tx.findtext("expirationDate/value") or "").strip() or None,
+            "underlying": ((underlying.findtext("underlyingSecurityTitle/value") or "").strip()
+                           or None) if underlying is not None else None,
+            "underlyingShares": (_form4_num(underlying.findtext("underlyingSecurityShares/value"))
+                                 if underlying is not None else None),
         })
+        derivative.append(row)
+
+    return {"nonDerivative": non_derivative, "derivative": derivative}
+
+
+def _parse_form4(xml_text: str, filing_date: str) -> list[dict]:
+    """Table I only. Kept because every existing caller wants exactly that."""
+    return _parse_form4_document(xml_text, filing_date)["nonDerivative"]
+
+
+def fetch_insider_tables(ticker: str, limit: int) -> dict:
+    """Both Form 4 tables for a ticker, from a single pass over each filing.
+
+    One pass matters here specifically: each document costs an SEC request plus a deliberate
+    0.12s pause, so parsing the tables separately would double the request count against a
+    rate-limited source to read bytes already in hand.
+    """
+    cik = _cik(ticker)
+    if not cik:
+        return {"nonDerivative": [], "derivative": []}
+    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
+
+    out: dict[str, list[dict]] = {"nonDerivative": [], "derivative": []}
+    for f in form4s:
+        xml_text = _form4_xml(cik, f["accn"], f.get("primaryDocument") or "")
+        if xml_text:
+            tables = _parse_form4_document(xml_text, f.get("filingDate", ""))
+            for key, rows in tables.items():
+                for row in rows:
+                    row["link"] = f["url"]
+                    out[key].append(row)
+        time.sleep(0.12)
     return out
 
 
 def fetch_insider_form4(ticker: str, limit: int) -> list[dict]:
-    cik = _cik(ticker)
-    if not cik:
-        return []
-    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
-
-    out = []
-    for f in form4s:
-        xml_text = _form4_xml(cik, f["accn"], f.get("primaryDocument") or "")
-        if xml_text:
-            for row in _parse_form4(xml_text, f.get("filingDate", "")):
-                row["link"] = f["url"]
-                out.append(row)
-        time.sleep(0.12)
-    return out
+    """Table I only -- the existing contract, unchanged for its existing callers."""
+    return fetch_insider_tables(ticker, limit)["nonDerivative"]
 
 
 def memoized(key: str, ticker: str, fetch):

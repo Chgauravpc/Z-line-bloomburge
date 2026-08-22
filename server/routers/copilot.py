@@ -111,27 +111,10 @@ class AskBody(BaseModel):
     context: str | None = None
 
 
-def _basis_note(src: dict | None) -> str | None:
-    """The period a figure covers -- 'quarterly to 2026-09-30' -- or None when it is not stated.
-
-    The two EPS figures are on different bases and read as a data error side by side without one:
-    2.02 as-filed quarterly beside 8.71 trailing twelve months looks like one of them is wrong.
-    The panel states this now (`sec-panel.tsx`); handing the model a bare pair of numbers instead
-    invites it to reconcile them, and the free model in particular will invent a reason.
-    """
-    basis, end = (src or {}).get("basis"), (src or {}).get("end")
-    if not basis:
-        return None
-    return f"{basis} to {end}" if end else basis
-
-
 def get_quote(ticker: str) -> str:
     """Get live market data for a ticker symbol, e.g. AAPL. Returns price, change, volume,
     market cap, P/E ratio, dividend yield, 52-week high and low, beta, EPS, and the next
-    earnings date where available. The two EPS figures are on different bases -- `eps` is as
-    filed, `epsTTM` is trailing where the filer's quarters support one and the latest fiscal
-    year otherwise -- so each is accompanied by the period it covers where known. State that
-    basis when you quote either; they are not two attempts at the same number."""
+    earnings date where available."""
     t = ticker.upper()
     q = (stream_client.merged_quotes() or {}).get(t) or {}
     f = (cache.get("fundamentals") or {}).get(t) or {}
@@ -156,17 +139,58 @@ def get_quote(ticker: str) -> str:
         "low52w": f.get("lo52"),
         "beta": f.get("beta"),
         "eps": sf.get("eps") if sf.get("eps") is not None else e.get("eps"),
-        # Only when the figure actually came from the filings -- the fallback is yfinance's, and
-        # the SEC provenance does not describe it.
-        "epsPeriod": (_basis_note((sf.get("sources") or {}).get("eps"))
-                      if sf.get("eps") is not None else None),
         "epsTTM": sf.get("epsTTM"),
-        "epsTTMPeriod": _basis_note((sf.get("sources") or {}).get("epsTTM")),
         "revenueUSD": sf.get("rev"),
-        "revenuePeriod": _basis_note((sf.get("sources") or {}).get("rev")),
         "nextEarningsDate": e.get("eDate"),
     }
+    out.update(_eps_basis_note(sf, out))
     return str({k: v for k, v in out.items() if v is not None})
+
+
+def _eps_basis_note(sf: dict, out: dict) -> dict:
+    """Tell the model what period each EPS figure covers, in words, beside the figures.
+
+    The panel handed 2.02 and 8.71 to the model as two bare numbers, which is the same confusion
+    the product review raised about the human-facing panel -- aimed at a reader that will restate
+    it confidently and cite nothing. The free model is already documented as inventing plausible
+    detail beside real tool data; two unlabelled earnings figures is an invitation.
+
+    Prose rather than a nested provenance object on purpose. This return value is stringified
+    into a tool result the model reads as text, so a `{"basis": "ltm"}` buried in a dict is
+    another token to be paraphrased. A sentence naming the period cannot be misread as a third
+    figure.
+
+    Says nothing it does not know: a basis absent from the payload -- which since the flow-basis
+    fix means a duration this system cannot name -- produces no note for that figure rather than
+    a guessed one.
+    """
+    src = sf.get("sources") or {}
+    notes = {}
+
+    eps_basis = (src.get("eps") or {}).get("basis")
+    eps_end = (src.get("eps") or {}).get("end")
+    if out.get("eps") is not None and eps_basis:
+        period = {"quarterly": "one fiscal quarter", "annual": "one fiscal year"}.get(
+            eps_basis, eps_basis)
+        notes["epsBasis"] = (f"as-filed, covering {period}"
+                             + (f", ended {eps_end}" if eps_end else ""))
+
+    ttm = src.get("epsTTM") or {}
+    if out.get("epsTTM") is not None and ttm.get("basis"):
+        if ttm["basis"] == "ltm":
+            notes["epsTTMBasis"] = ("four contiguous quarters summed"
+                                    + (f", ended {ttm['end']}" if ttm.get("end") else ""))
+        else:
+            notes["epsTTMBasis"] = (
+                "NOT a trailing twelve months -- the filer's quarters do not support one, so "
+                "this is the latest fiscal year"
+                + (f", ended {ttm['end']}" if ttm.get("end") else ""))
+
+    if "epsBasis" in notes and "epsTTMBasis" in notes:
+        notes["epsComparability"] = (
+            "eps and epsTTM cover DIFFERENT periods and are not a beat/miss pair; do not "
+            "subtract or compare them without saying which period each covers")
+    return notes
 
 
 def get_macro() -> str:
@@ -467,11 +491,7 @@ TOOL_SCHEMAS = [
             "description": (
                 "Get live market data for a ticker symbol, e.g. AAPL. Returns price, "
                 "change, volume, market cap, P/E ratio, dividend yield, 52-week high and "
-                "low, beta, EPS, and the next earnings date where available. The two EPS "
-                "figures are on different bases -- `eps` is as filed, `epsTTM` is trailing "
-                "where the filer's quarters support one and the latest fiscal year otherwise "
-                "-- so each is accompanied by the period it covers where known. State that "
-                "basis when you quote either; they are not two attempts at the same number."
+                "low, beta, EPS, and the next earnings date where available."
             ),
             "parameters": {
                 "type": "object",
