@@ -68,12 +68,35 @@ def _iso(value) -> str:
     return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
 
 
+def _utc(label: str, value: str) -> str:
+    """Parse a caller-supplied boundary and re-serialise it in UTC.
+
+    Both steps matter, and neither is decoration:
+
+    - `auth_events.at` is an ISO string compared LEXICOGRAPHICALLY, so an offset the caller
+      supplies is taken at face value. `2026-08-22T00:00:00+05:30` is really 18:30 the previous
+      day, but sorts as if it were midnight -- silently dropping five and a half hours of
+      events from the window the header claims to cover.
+    - An unparseable string is worse still. `since=banana` would compare against every real
+      timestamp and return nothing, and an empty export is a finding-shaped answer. Refusing is
+      the only honest response to a window nobody can state.
+    """
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise HTTPException(400, f"{label} must be an ISO-8601 date or timestamp") from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
 def _window(since: str | None, until: str | None) -> tuple[str, str]:
-    """Default to the last 90 days. Both ends are normalised to UTC ISO-8601 because
-    `auth_events.at` is stored as an ISO string and compared lexicographically."""
+    """Default to the last 90 days. Both ends are normalised to UTC because `auth_events.at`
+    is stored as an ISO string and compared lexicographically."""
     now = datetime.now(timezone.utc)
-    start = since or (now - timedelta(days=config.COMPLIANCE_EXPORT_DEFAULT_DAYS)).isoformat()
-    end = until or now.isoformat()
+    start = (_utc("since", since) if since
+             else (now - timedelta(days=config.COMPLIANCE_EXPORT_DEFAULT_DAYS)).isoformat())
+    end = _utc("until", until) if until else now.isoformat()
     if start > end:
         raise HTTPException(400, "since must be earlier than until")
     return start, end
@@ -177,10 +200,13 @@ def export_ai_audit(
     user_id, subject = _resolve_subject(user, username)
     rows = audit.in_range(user_id=user_id, events=AI_EVENTS, since=start, until=end,
                           limit=config.COMPLIANCE_EXPORT_MAX_ROWS)
-    earliest = audit.earliest_at()
+    # Scoped to the AI events: the auth trail is older, and answering with its
+    # start date would hide that AI recording began much later.
+    earliest = audit.earliest_at(AI_EVENTS)
 
     # The export is itself an administrative action on someone's record, so it leaves a mark.
-    audit.record("compliance_exported", user_id=user["id"], username=user["username"],
+    actor_id, actor_name = audit.identity(user)
+    audit.record("compliance_exported", user_id=actor_id, username=actor_name,
                  detail=f"subject={subject}; window={start}..{end}; rows={len(rows)}")
 
     if fmt == "json":

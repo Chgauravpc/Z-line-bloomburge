@@ -155,16 +155,27 @@ def in_range(*, user_id: UUID | None = None, events: frozenset[str] | None = Non
     return [dict(r) for r in rows]
 
 
-def earliest_at() -> str | None:
-    """When recording actually began.
+def earliest_at(events: frozenset[str] | None = None) -> str | None:
+    """When recording of THESE events actually began.
 
     The export needs this to tell "nothing happened in this window" apart from "the terminal
     was not recording yet", which are the same empty table to a reader and very different
     answers to a compliance officer.
+
+    The `events` filter is the whole point and not a convenience. Different event families
+    started being recorded at different times: A10 added the auth trail, A7 added the AI ones
+    much later. Answering with the minimum across ALL events would tell a deployment with a
+    year of login history that AI recording began a year ago too -- suppressing the warning in
+    exactly the case that needs it, which is a feature reporting silence as coverage.
     """
+    query = "SELECT MIN(at) AS first FROM auth_events"
+    params: list = []
+    if events:
+        query += " WHERE event = ANY(%s)"
+        params.append(sorted(events))
     try:
         with get_db() as db:
-            row = db.execute("SELECT MIN(at) AS first FROM auth_events").fetchone()
+            row = db.execute(query, params).fetchone()
     except Exception:                                    # noqa: BLE001 -- see record()
         log.warning("could not read the earliest audit event", exc_info=True)
         return None

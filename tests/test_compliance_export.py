@@ -13,6 +13,7 @@ Everything else here is scope: a non-admin must not be able to export somebody e
 
 import csv
 import io
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -391,3 +392,73 @@ def test_the_filing_diff_records_an_unavailable_comparison_as_unavailable():
     assert captured["event"] == "filing_diff_viewed"
     assert "unavailable=" in captured["detail"]
     assert "0 10-K on file" in captured["detail"]
+
+
+# --- what the A7 review found ----------------------------------------------------------------
+
+def test_an_unparseable_window_is_refused_not_silently_empty(user_client):
+    """`since=banana` compares lexicographically against every real timestamp and matches
+    nothing. An empty export is a finding-shaped answer, so a window nobody can state has to
+    be refused rather than answered."""
+    # Each of these sorts BEFORE a real timestamp, so it slips past the since>until ordering
+    # check and reaches the comparison as a window nobody can state. Values that sort AFTER
+    # (like "banana") are refused by the ordering guard whether parsing exists or not, so
+    # testing only those would pass against a route that never parsed anything.
+    for bad in ("1999-99-99", "0000-not-a-date", "1999-13-45T99:99", "1970-02-30"):
+        r = user_client.get("/api/compliance/export", params={"since": bad})
+        assert r.status_code in (400, 422), f"{bad!r} produced {r.status_code}"
+
+    # An EMPTY value is not unparseable, it is absent -- the default window applies.
+    assert user_client.get("/api/compliance/export",
+                           params={"since": ""}).status_code == 200
+
+
+def test_a_non_utc_offset_is_normalised_before_it_is_compared(user_client):
+    """`at` is an ISO string compared lexicographically, so an offset taken at face value
+    silently narrows the window the header claims to cover. 00:00+05:30 is really 18:30 the
+    previous day, and an event at 20:00 UTC on that previous day is inside the window."""
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="edge-case-event")
+
+    now = datetime.now(timezone.utc)
+    # A boundary that is BEFORE the event in real time, but sorts AFTER it as a raw string.
+    shifted = (now + timedelta(hours=2)).replace(tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    body = user_client.get("/api/compliance/export",
+                           params={"since": shifted.isoformat()}).text
+    head = header_map(body)
+    assert head["window start (UTC)"].endswith("+00:00"), "the window must be stated in UTC"
+    assert "edge-case-event" in body, (
+        "an event inside the real window was dropped because the offset was compared as text")
+
+
+def test_a_date_without_a_time_is_accepted(user_client):
+    """The form a human types. Treated as UTC midnight rather than refused."""
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="dated-event")
+    r = user_client.get("/api/compliance/export", params={"since": "2026-01-01"})
+    assert r.status_code == 200
+    assert "dated-event" in r.text
+
+
+def test_recording_start_is_measured_for_the_AI_events_not_the_whole_trail(user_client):
+    """The auth trail is older than the AI events -- A10 shipped long before A7. Answering
+    with the trail's overall start date would tell a deployment with a year of login history
+    that AI recording began a year ago too, suppressing the warning in the one case that
+    needs it: a feature reporting its own silence as coverage.
+    """
+    old = (datetime.now(timezone.utc) - timedelta(days=400)).isoformat()
+    with db.get_db() as conn:
+        conn.execute(
+            "INSERT INTO auth_events (at, event, user_id, username) VALUES (%s, %s, %s, %s)",
+            (old, "login_ok", user_client.user_id, "analyst"))
+    audit.record("copilot_answered", user_id=user_client.user_id, username="analyst",
+                 detail="recent-ai-event")
+
+    body = user_client.get("/api/compliance/export",
+                           params={"since": (datetime.now(timezone.utc)
+                                             - timedelta(days=200)).isoformat()}).text
+    head = header_map(body)
+    assert head["audit recording began"] > old, (
+        "the header reported the auth trail's start, not the AI events'")
+    assert "WARNING" in body
+    assert "nothing was being recorded" in body
