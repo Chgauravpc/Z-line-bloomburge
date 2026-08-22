@@ -191,6 +191,26 @@ export type SecInsiderTx = {
   link: string;
 };
 
+/**
+ * A Form 4 Table II row: options, RSUs, warrants, convertibles -- anything whose value derives
+ * from the stock rather than being the stock.
+ *
+ * Kept in its own list, never concatenated with `insider`. A single RSU vesting files BOTH
+ * tables for one event (Table II disposes the units, Table I acquires the shares), so summing
+ * across them reports twice the activity that happened.
+ *
+ * `exercisePrice`, `price` and `expires` are frequently null: Form 4 elements routinely carry a
+ * footnote reference instead of a value, and a footnote is prose this parser does not read.
+ */
+export type SecInsiderDerivative = SecInsiderTx & {
+  /** What the instrument is -- "Employee Stock Option (Right to Buy)", "Restricted Stock Unit". */
+  security: string | null;
+  exercisePrice: number | null;
+  expires: string | null;
+  underlying: string | null;
+  underlyingShares: number | null;
+};
+
 export type SecSegments = {
   periods: string[];
   rows: { segment: string; values: (number | null)[] }[];
@@ -208,6 +228,7 @@ export type SecResponse = {
   keyForms: Record<string, SecFiling>;
   meta: SecMeta;
   insider: SecInsiderTx[];
+  insiderDerivative: SecInsiderDerivative[];
   segments: SecSegments | Record<string, never>;
   exhibit21: SecSubsidiary[];
 };
@@ -337,6 +358,8 @@ export type RatioMetric = {
   value: number | null;
   unit: string | null;
   group: RatioGroup;
+  /** Which filing lines produced this ratio, and which of its inputs were computed. */
+  provenance?: RatioProvenance;
 };
 
 export type ScenarioCase = "bear" | "base" | "bull";
@@ -365,8 +388,113 @@ export type AnalysisRequest = {
   horizonMonths: number;
 };
 
+/** One input a ratio consumed, and the filing line it was read from. */
+export type RatioDriver = {
+  driver: string;
+  tag?: string;
+  form?: string;
+  end?: string;
+  accn?: string;
+  url?: string;
+  basis?: string;
+  /** Present when the SERVER computed this input rather than reading it (EBITDA, epsTTM). */
+  derived?: string;
+};
+
+export type RatioProvenance = {
+  /** Only the drivers this ratio actually used -- listing the rest would be a false citation. */
+  drivers: RatioDriver[];
+  /**
+   * Inputs that were computed rather than read, from either side of the boundary. An empty
+   * array is the strong case: every input is a filing line the reader can open.
+   */
+  derived: string[];
+  /**
+   * Flow inputs to this ratio that are as at DIFFERENT period ends -- e.g. a gross profit
+   * tagged for a fiscal year divided by a trailing-twelve-month revenue ending three quarters
+   * later. Both figures are individually correct as filed; the ratio between them is not
+   * comparable. Non-empty means the displayed value should carry a visible caveat.
+   *
+   * Balance-sheet inputs are excluded: a trailing-twelve-month profit over a period-end equity
+   * is the correct construction, not a mismatch.
+   */
+  mixedPeriods: { driver: string; basis: string; end: string }[];
+};
+
+/**
+ * Where the report's numbers came from, counted PER CATEGORY.
+ *
+ * There is deliberately no global "92% primary-sourced" figure, and adding one would undo the
+ * point: filing-sourced ratios, price-derived risk measures and an unofficial market feed have
+ * three different relationships to a source document, and averaging them yields a plausible
+ * number with no defensible basis.
+ *
+ * This is NOT the AI Confidence score, which lives in `scores` and answers a different question
+ * -- how much data was available, rather than where it came from. Render them so a reader can
+ * tell those apart.
+ */
+export type ReportProvenance = {
+  fundamentalRatios: {
+    total: number;
+    everyInputTracedToAFiling: number;
+    restingOnADerivedInput: number;
+    untraced: (string | null)[];
+    /** Labels of ratios whose flow inputs are as at different period ends. */
+    builtOnMixedPeriods: (string | null)[];
+    /**
+     * Coverage against the DECLARED driver set rather than against whatever the payload
+     * happened to carry. `sources` drops falsy entries, so "no provenance" and "no figure" are
+     * the same absence there -- a denominator taken from it would score a filer supplying three
+     * drivers as well as one supplying twenty.
+     *
+     * `suppliedButUntraced` is the interesting one: the figure is on the page and nothing can
+     * say where it came from (a derived EBITDA, typically).
+     */
+    drivers: {
+      declared: number;
+      supplied: number;
+      traced: number;
+      notSupplied: string[];
+      suppliedButUntraced: string[];
+    };
+    asOf: string | null;
+    basis: string;
+  };
+  quantitativeRisk: { total: number; everyInputTracedToAFiling: number; basis: string };
+  marketData: { basis: string };
+  note: string;
+};
+
+/**
+ * One argument against one of the system's own SCORES (A4) -- not against the company.
+ *
+ * `riskFactors` describes the company; a counter-point disputes a score this system computed.
+ * Keeping them separate is what stops the counter-case being a second list of risk factors.
+ *
+ * Every point that reaches here has had its `evidence.ref` checked SERVER-SIDE against the
+ * material the model was shown: a ratio label, a quant measure label, a filing passage source,
+ * or a headline index. A point citing anything else was discarded before render, however well
+ * argued -- an instruction to cite only real evidence is not a control.
+ */
+export type CounterPoint = {
+  id: string;
+  /** A score key: "financial_strength" | "valuation" | "risk" | "momentum". */
+  target: string;
+  claim: string;
+  evidence: { kind: "quant" | "ratio" | "filing" | "news"; ref: string };
+  strength: "weak" | "moderate" | "strong";
+};
+
 export type AnalysisReport = {
   ticker: string;
+  provenance: ReportProvenance;
+  counterPoints: CounterPoint[];
+  /**
+   * Score keys the reviewer could not mount an evidence-backed case against. A feature, not a
+   * fallback: a model asked to argue the other side will always produce something, so naming
+   * what survived scrutiny is information and an invented objection is worse than none.
+   */
+  cannotChallenge: string[];
   companyName: string | null;
   asOf: string | null;
   capital: number;

@@ -660,6 +660,89 @@ def test_a_full_year_is_not_treated_as_a_year_to_date():
     assert sec_client._ltm_from_ytd(points) is None
 
 
+# --- _latest_flow: the basis is DETECTED, not asserted -------------------------------------
+#
+# This function had zero test coverage. Its two callers disagreed about what it returns: `_pick`
+# inferred the basis from whether an annual point existed, while fetch_company_facts hardcoded
+# `basis="quarterly"` for rev, netIncome and eps. So for any filer who tags no quarters -- a 20-F
+# filer, say -- an ANNUAL point shipped labelled quarterly, in the same payload where `revAnnual`
+# said `annual` off the same points. The dict contradicted itself.
+#
+# `_pick` had already been forced to fix this once: its own comment records a Caterpillar figure
+# whose wrong basis produced "a 4% gross margin against a real ~34%". The fix never propagated.
+
+def _flow_pt(val, start, end, form="10-Q", fp="Q2", fy=2026):
+    return {"val": val, "start": start, "end": end, "form": form, "fp": fp, "fy": fy,
+            "accn": "0001234567-26-000001", "filed": end}
+
+
+def test_an_annual_only_filer_is_not_labelled_quarterly():
+    """The headline case. A 20-F filer tags no quarters, so _latest_flow falls through to its
+    second arm and returns a 365-day point -- which used to be labelled `quarterly` by the
+    caller regardless."""
+    points = [_flow_pt(7.90, "2024-04-01", "2025-03-31", form="20-F", fp="FY", fy=2024),
+              _flow_pt(8.71, "2025-04-01", "2026-03-31", form="20-F", fp="FY", fy=2025)]
+    point, basis = sec_client._latest_flow(points)
+    assert point["val"] == 8.71
+    assert basis == "annual"
+
+
+def test_a_quarterly_filer_still_reads_quarterly():
+    """The positive control. Without it, a detector that returned 'annual' for everything would
+    pass the assertion above and silently relabel every 10-Q filer in the universe."""
+    points = [_flow_pt(1.90, "2026-01-01", "2026-03-31"),
+              _flow_pt(2.02, "2026-04-01", "2026-06-30")]
+    point, basis = sec_client._latest_flow(points)
+    assert point["val"] == 2.02
+    assert basis == "quarterly"
+
+
+def test_a_half_year_point_is_named_as_neither_rather_than_guessed():
+    """Why the detection is three-way. A 6-K H1 figure is not a quarter, and calling it one
+    claims it covers a quarter of the year it actually covers half of. There is no honest
+    two-way answer here, so the honest answer is no answer."""
+    points = [_flow_pt(4.10, "2025-01-01", "2025-06-30", form="6-K", fp="H1", fy=2025)]
+    point, basis = sec_client._latest_flow(points)
+    assert point is not None, "the FIGURE is still usable -- it is the LABEL that is unknown"
+    assert basis is None
+
+
+def test_an_unnameable_basis_produces_no_basis_key_at_all():
+    """An absent basis is a question the renderer can ask; a wrong one is a claim it repeats.
+    _prov already omits a falsy basis, so the honest-absence behaviour needs no new branch."""
+    point, basis = sec_client._latest_flow(
+        [_flow_pt(4.10, "2025-01-01", "2025-06-30", form="6-K", fp="H1", fy=2025)])
+    prov = sec_client._prov(point, "EarningsPerShareDiluted", basis=basis)
+    assert "basis" not in prov
+    assert prov["tag"] == "EarningsPerShareDiluted", "the rest of the provenance still ships"
+
+
+def test_no_points_at_all_is_not_an_error():
+    assert sec_client._latest_flow([]) == (None, None)
+
+
+def test_the_payload_cannot_disagree_with_itself_about_one_set_of_points():
+    """The contradiction that made this a correctness bug rather than a cosmetic one: the same
+    annual points reached `sources.eps` as 'quarterly' and `sources.revAnnual` as 'annual'."""
+    annual = [_flow_pt(8.71, "2025-04-01", "2026-03-31", form="20-F", fp="FY", fy=2025)]
+    _, flow_basis = sec_client._latest_flow(annual)
+    assert flow_basis == "annual"
+    assert sec_client._flow_basis(annual[0]) == "annual"
+
+
+def test_pick_emits_no_basis_for_a_duration_it_cannot_name():
+    """_pick's own sort key used `basis != "quarterly"` to prefer annual figures. With a third
+    value that expression treats an unnameable duration as if it were annual, so the key now
+    tests `== "annual"` instead -- identical while there were two values, correct now there are
+    three. The reachable consequence is here: a lone half-year point keeps its VALUE and loses
+    its false label."""
+    facts = _facts(Revenues=[
+        {"val": 180.0, "start": "2026-01-01", "end": "2026-06-30", "form": "6-K",
+         "fy": 2026, "fp": "H1", "accn": "b", "filed": "2026-07-30"},
+    ])
+    val, prov = sec_client._pick(facts, ("Revenues",), instant=False, unit="USD")
+    assert val == 180.0
+    assert "basis" not in prov, "an unnameable duration must not be reported as quarterly"
 # --- Form 4 transaction codes (A2) ---------------------------------------------------------
 #
 # The product review flagged a 65,000-share sale printing at $0.00 and asked for missing prices to
@@ -796,3 +879,122 @@ def test_no_eps_at_all_produces_no_provenance_rather_than_an_empty_claim():
     'derived from eps' when there is no eps would point an auditor at nothing."""
     assert sec_client._eps_ttm([]) is None
     assert sec_client._eps_ttm_prov(None) is None
+
+
+# --- the instant basis is detected too -----------------------------------------------------
+
+def test_a_balance_sheet_point_is_named_an_instant():
+    """assets/liabilities/equity were labelled basis="instant" unconditionally. True in practice
+    -- filers tag them as instants -- but asserted, not checked."""
+    assert sec_client._instant_basis(
+        {"val": 1.0, "end": "2026-06-30", "accn": "a"}) == "instant"
+
+
+def test_a_point_with_a_duration_is_not_an_instant_whatever_its_tag_says():
+    """The day a duration-bearing point appears under a balance-sheet tag, the old assertion
+    would have called a three-month span a measurement at a date."""
+    assert sec_client._instant_basis(
+        {"val": 1.0, "start": "2026-04-01", "end": "2026-06-30"}) is None
+
+
+def test_an_unusable_point_gets_no_instant_label_either():
+    assert sec_client._instant_basis(None) is None
+    assert sec_client._instant_basis({"val": 1.0}) is None
+
+
+# --- Form 4 Table II: the derivative side the panel never showed ---------------------------
+
+def _both_tables_xml():
+    """One RSU vesting, as filers actually report it: Table II disposes the units and Table I
+    acquires the shares. The SAME 30,104 shares, in both tables, for one event."""
+    return """<?xml version="1.0"?>
+<ownershipDocument>
+  <reportingOwner><reportingOwnerId><rptOwnerName>Cook Timothy</rptOwnerName></reportingOwnerId></reportingOwner>
+  <nonDerivativeTable>
+    <nonDerivativeTransaction>
+      <transactionDate><value>2026-06-15</value></transactionDate>
+      <transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>30104</value></transactionShares>
+        <transactionPricePerShare><footnoteId id="F1"/></transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+    </nonDerivativeTransaction>
+  </nonDerivativeTable>
+  <derivativeTable>
+    <derivativeTransaction>
+      <securityTitle><value>Restricted Stock Unit</value></securityTitle>
+      <conversionOrExercisePrice><footnoteId id="F1"/></conversionOrExercisePrice>
+      <transactionDate><value>2026-06-15</value></transactionDate>
+      <transactionCoding><transactionCode>M</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>30104</value></transactionShares>
+        <transactionPricePerShare><footnoteId id="F1"/></transactionPricePerShare>
+        <transactionAcquiredDisposedCode><value>D</value></transactionAcquiredDisposedCode>
+      </transactionAmounts>
+      <expirationDate><footnoteId id="F3"/></expirationDate>
+      <underlyingSecurity>
+        <underlyingSecurityTitle><value>Common Stock</value></underlyingSecurityTitle>
+        <underlyingSecurityShares><value>30104</value></underlyingSecurityShares>
+      </underlyingSecurity>
+    </derivativeTransaction>
+  </derivativeTable>
+</ownershipDocument>"""
+
+
+def test_the_derivative_table_is_parsed_at_all():
+    """It never was. An option exercise showed up in the panel as shares arriving from nowhere,
+    and an RSU grant did not appear at all."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    row = doc["derivative"][0]
+    assert row["security"] == "Restricted Stock Unit"
+    assert row["underlying"] == "Common Stock"
+    assert row["underlyingShares"] == 30104
+    assert row["code"] == "M"
+    assert row["label"] == "Option exercise"
+
+
+def test_the_two_tables_stay_separate_because_one_event_files_both():
+    """The correctness reason for two lists rather than one. Concatenating them and summing
+    shares reports 60,208 for a vesting of 30,104 -- twice the insider activity that happened."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    assert len(doc["nonDerivative"]) == 1
+    assert len(doc["derivative"]) == 1
+    assert doc["nonDerivative"][0]["shares"] == doc["derivative"][0]["shares"] == 30104
+
+
+def test_a_footnoted_price_is_absent_rather_than_zero():
+    """Form 4 elements routinely carry a footnoteId INSTEAD of a value -- an exercise price "as
+    described in footnote 1" is the norm on option and RSU rows. A 0 there would be a price the
+    filing never stated, which is the defect this panel already had one of."""
+    doc = sec_client._parse_form4_document(_both_tables_xml(), "2026-06-16")
+    row = doc["derivative"][0]
+    assert row["exercisePrice"] is None
+    assert row["price"] is None
+    assert row["expires"] is None
+
+
+def test_a_real_exercise_price_still_comes_through():
+    """The positive control -- without it, a parser returning None for everything would pass the
+    assertion above and silently blank every genuine option strike."""
+    xml = _both_tables_xml().replace(
+        '<conversionOrExercisePrice><footnoteId id="F1"/></conversionOrExercisePrice>',
+        "<conversionOrExercisePrice><value>142.50</value></conversionOrExercisePrice>")
+    xml = xml.replace('<expirationDate><footnoteId id="F3"/></expirationDate>',
+                      "<expirationDate><value>2032-04-01</value></expirationDate>")
+    row = sec_client._parse_form4_document(xml, "2026-06-16")["derivative"][0]
+    assert row["exercisePrice"] == 142.50
+    assert row["expires"] == "2032-04-01"
+
+
+def test_the_existing_table_one_contract_is_unchanged():
+    """_parse_form4 is what every existing caller uses, and it must still return Table I only."""
+    rows = sec_client._parse_form4(_both_tables_xml(), "2026-06-16")
+    assert len(rows) == 1
+    assert "security" not in rows[0], "Table I rows gain no derivative fields"
+
+
+def test_a_document_with_no_derivative_table_is_not_an_error():
+    doc = sec_client._parse_form4_document(_form4_xml("S", "212.34"), "2026-05-15")
+    assert doc["derivative"] == []
+    assert len(doc["nonDerivative"]) == 1

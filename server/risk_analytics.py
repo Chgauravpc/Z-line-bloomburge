@@ -37,42 +37,106 @@ def _mm(x) -> float | None:
     return round(x / 1e6, 1) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
 
 
-def _ratio_drivers(ticker: str) -> tuple[dict, str | None]:
+# Driver name -> the key it is read from in sec:facts. One mapping rather than a literal dict
+# inside _ratio_drivers, because A3 needs the same correspondence a second time to look each
+# driver's provenance up in facts["sources"] -- and two hand-maintained copies of it would drift.
+#
+# The two renames are load-bearing: `revenue` and `netIncome` read the ANNUAL figures, because a
+# margin that divided a quarter by a year would be wrong by roughly four.
+_DRIVER_FACT = {
+    "revenue": "revAnnual",
+    "cogs": "cogs",
+    "grossProfit": "grossProfit",
+    "ebitda": "ebitda",
+    "operatingIncome": "operatingIncome",
+    "netIncome": "netIncomeAnnual",
+    "interestExpense": "interestExpense",
+    "taxExpense": "taxExpense",
+    "pretaxIncome": "pretaxIncome",
+    "assets": "assets",
+    "currentAssets": "currentAssets",
+    "inventory": "inventory",
+    "receivables": "receivables",
+    "payables": "payables",
+    "currentLiabilities": "currentLiabilities",
+    "equity": "equity",
+    "totalDebt": "totalDebt",
+    "cash": "cash",
+    "assetsPrior": "assetsPrior",
+    "equityPrior": "equityPrior",
+}
+
+
+def _ratio_drivers(ticker: str) -> tuple[dict, str | None, dict]:
     """Same driver set and the same annual-figures-only rule as
     routers/model_copilot.py::_build_ratios -- so the Analyser and the Ratio Analysis
     model can never disagree about what a company's margin or leverage is.
+
+    Returns the drivers, the period they are as at, and the FILING PROVENANCE for each one.
+
+    That third value used to be thrown away. This function already read `facts["sources"]` --
+    it used it for exactly one thing, pulling a period date off `revAnnual` -- and dropped every
+    per-driver entry on the floor. So a ratio on the Analyser was untraceable even though the
+    fact underneath it carried its XBRL tag, its form, its accession number and a link to the
+    filing index. A3 stops discarding it.
     """
     facts = _sec_facts(ticker)
     if not facts:
-        return {}, None
+        return {}, None, {}
 
     src = facts.get("sources") or {}
-    drivers = {k: v for k, v in {
-        "revenue": _mm(facts.get("revAnnual")),
-        "cogs": _mm(facts.get("cogs")),
-        "grossProfit": _mm(facts.get("grossProfit")),
-        "ebitda": _mm(facts.get("ebitda")),
-        "operatingIncome": _mm(facts.get("operatingIncome")),
-        "netIncome": _mm(facts.get("netIncomeAnnual")),
-        "interestExpense": _mm(facts.get("interestExpense")),
-        "taxExpense": _mm(facts.get("taxExpense")),
-        "pretaxIncome": _mm(facts.get("pretaxIncome")),
-        "assets": _mm(facts.get("assets")),
-        "currentAssets": _mm(facts.get("currentAssets")),
-        "inventory": _mm(facts.get("inventory")),
-        "receivables": _mm(facts.get("receivables")),
-        "payables": _mm(facts.get("payables")),
-        "currentLiabilities": _mm(facts.get("currentLiabilities")),
-        "equity": _mm(facts.get("equity")),
-        "totalDebt": _mm(facts.get("totalDebt")),
-        "cash": _mm(facts.get("cash")),
-        "assetsPrior": _mm(facts.get("assetsPrior")),
-        "equityPrior": _mm(facts.get("equityPrior")),
-    }.items() if v is not None}
+    drivers = {}
+    driver_src = {}
+    for name, fact_key in _DRIVER_FACT.items():
+        value = _mm(facts.get(fact_key))
+        if value is None:
+            continue
+        drivers[name] = value
+        driver_src[name] = src.get(fact_key) or {}
 
     annual_src = src.get("revAnnual") or src.get("netIncomeAnnual") or {}
     period = annual_src.get("end") or facts.get("asOf")
-    return drivers, period
+    return drivers, period, driver_src
+
+
+def driver_coverage(ticker: str) -> dict:
+    """How much of the driver set this filer actually supplies, and how much of that is traceable.
+
+    The denominator is DECLARED -- `_DRIVER_FACT`, the drivers the Analyser's ratios are built
+    from -- rather than counted from whatever happened to arrive. That distinction is the whole
+    point. `sources` drops falsy entries, so "no provenance" and "no figure" are the same absence
+    in the payload; a coverage figure whose denominator came from `len(sources)` would score a
+    filer that supplied three drivers exactly as well as one that supplied twenty.
+
+    Declared here rather than borrowed from `schema.RATIO_DRIVERS`, which is the same pattern for
+    the Ratio Analysis model: that tuple adds capex and two prior balances the Analyser's ratios
+    never consume, and counting drivers nobody wanted as "missing" would understate coverage for
+    every filer.
+    """
+    facts = _sec_facts(ticker)
+    if not facts:
+        return {"declared": len(_DRIVER_FACT), "supplied": 0, "traced": 0,
+                "notSupplied": sorted(_DRIVER_FACT)}
+
+    src = facts.get("sources") or {}
+    supplied, traced, missing = [], [], []
+    for name, fact_key in _DRIVER_FACT.items():
+        if facts.get(fact_key) is None:
+            missing.append(name)
+            continue
+        supplied.append(name)
+        entry = src.get(fact_key) or {}
+        if entry.get("tag") or entry.get("accn"):
+            traced.append(name)
+
+    return {
+        "declared": len(_DRIVER_FACT),
+        "supplied": len(supplied),
+        "traced": len(traced),
+        "notSupplied": sorted(missing),
+        # Supplied but with no filing reference -- a figure the payload carries and cannot source.
+        "suppliedButUntraced": sorted(set(supplied) - set(traced)),
+    }
 
 
 def _avg(a, b):
@@ -98,7 +162,7 @@ def compute_ratios(ticker: str) -> tuple[list[dict], str | None]:
     as zero -- a bank's missing cost-of-revenue means its gross margin is genuinely
     uncomputable, not 0%.
     """
-    d, period = _ratio_drivers(ticker)
+    d, period, driver_src = _ratio_drivers(ticker)
     if not d:
         return [], None
 
@@ -125,37 +189,146 @@ def compute_ratios(ticker: str) -> tuple[list[dict], str | None]:
     current_assets = d.get("currentAssets")
     quick_assets = None if current_assets is None else current_assets - (d.get("inventory") or 0)
 
+    # The fourth element is the drivers the ratio actually consumed, declared rather than
+    # inferred from the expression beside it. Gross Margin's list depends on which road it took:
+    # a filed gross-profit line, or revenue minus cost of revenue computed here.
+    gross_margin_drivers = (("grossProfit", "revenue") if d.get("grossProfit") is not None
+                            else ("revenue", "cogs"))
     rows = [
-        ("Gross Margin", _pct(_safe_div(gross_profit, revenue)), "profitability"),
-        ("EBITDA Margin", _pct(_safe_div(d.get("ebitda"), revenue)), "profitability"),
-        ("Net Margin", _pct(_safe_div(d.get("netIncome"), revenue)), "profitability"),
-        ("Return on Equity", _pct(_safe_div(d.get("netIncome"), avg_equity)), "profitability"),
-        ("Return on Assets", _pct(_safe_div(d.get("netIncome"), avg_assets)), "profitability"),
-        ("Return on Invested Capital", _pct(_safe_div(nopat, invested_capital)), "profitability"),
-        ("Current Ratio", _mult(_safe_div(d.get("currentAssets"), d.get("currentLiabilities"))), "liquidity"),
-        ("Quick Ratio", _mult(_safe_div(quick_assets, d.get("currentLiabilities"))), "liquidity"),
-        ("Debt / EBITDA", _mult(_safe_div(d.get("totalDebt"), d.get("ebitda"))), "leverage"),
-        ("Debt / Equity", _mult(_safe_div(d.get("totalDebt"), d.get("equity"))), "leverage"),
-        ("Interest Coverage", _mult(_safe_div(d.get("operatingIncome"), d.get("interestExpense"))), "leverage"),
-        ("Days Sales Outstanding", _days(_safe_div(d.get("receivables"), revenue)), "efficiency"),
-        ("Days Inventory Outstanding", _days(_safe_div(d.get("inventory"), d.get("cogs"))), "efficiency"),
-        ("Days Payables Outstanding", _days(_safe_div(d.get("payables"), d.get("cogs"))), "efficiency"),
+        ("Gross Margin", _pct(_safe_div(gross_profit, revenue)), "profitability",
+         gross_margin_drivers),
+        ("EBITDA Margin", _pct(_safe_div(d.get("ebitda"), revenue)), "profitability",
+         ("ebitda", "revenue")),
+        ("Net Margin", _pct(_safe_div(d.get("netIncome"), revenue)), "profitability",
+         ("netIncome", "revenue")),
+        ("Return on Equity", _pct(_safe_div(d.get("netIncome"), avg_equity)), "profitability",
+         ("netIncome", "equity", "equityPrior")),
+        ("Return on Assets", _pct(_safe_div(d.get("netIncome"), avg_assets)), "profitability",
+         ("netIncome", "assets", "assetsPrior")),
+        ("Return on Invested Capital", _pct(_safe_div(nopat, invested_capital)), "profitability",
+         ("operatingIncome", "taxExpense", "pretaxIncome", "totalDebt", "equity", "cash")),
+        ("Current Ratio", _mult(_safe_div(d.get("currentAssets"), d.get("currentLiabilities"))),
+         "liquidity", ("currentAssets", "currentLiabilities")),
+        ("Quick Ratio", _mult(_safe_div(quick_assets, d.get("currentLiabilities"))),
+         "liquidity", ("currentAssets", "inventory", "currentLiabilities")),
+        ("Debt / EBITDA", _mult(_safe_div(d.get("totalDebt"), d.get("ebitda"))), "leverage",
+         ("totalDebt", "ebitda")),
+        ("Debt / Equity", _mult(_safe_div(d.get("totalDebt"), d.get("equity"))), "leverage",
+         ("totalDebt", "equity")),
+        ("Interest Coverage",
+         _mult(_safe_div(d.get("operatingIncome"), d.get("interestExpense"))), "leverage",
+         ("operatingIncome", "interestExpense")),
+        ("Days Sales Outstanding", _days(_safe_div(d.get("receivables"), revenue)), "efficiency",
+         ("receivables", "revenue")),
+        ("Days Inventory Outstanding", _days(_safe_div(d.get("inventory"), d.get("cogs"))),
+         "efficiency", ("inventory", "cogs")),
+        ("Days Payables Outstanding", _days(_safe_div(d.get("payables"), d.get("cogs"))),
+         "efficiency", ("payables", "cogs")),
     ]
 
+    # Inputs this module computed rather than read off a filing line. Named per ratio so the
+    # disclosure is specific -- "rests on a gross profit we derived" is actionable, "some inputs
+    # are derived" is not.
+    local_derivations = {}
+    if d.get("grossProfit") is None and gross_profit is not None:
+        local_derivations["Gross Margin"] = ["gross profit, computed as revenue - cost of revenue"]
+    if nopat is not None and invested_capital is not None:
+        local_derivations["Return on Invested Capital"] = [
+            "NOPAT, computed as operating income x (1 - tax expense / pretax income)",
+            "invested capital, computed as total debt + equity - cash",
+        ]
+    if quick_assets is not None:
+        local_derivations["Quick Ratio"] = ["quick assets, computed as current assets - inventory"]
+
     metrics = []
-    dio = next((v for label, v, _ in rows if label == "Days Inventory Outstanding"), None)
-    dso = next((v for label, v, _ in rows if label == "Days Sales Outstanding"), None)
-    dpo = next((v for label, v, _ in rows if label == "Days Payables Outstanding"), None)
-    for label, value, group in rows:
+    dio = next((v for label, v, _, _ in rows if label == "Days Inventory Outstanding"), None)
+    dso = next((v for label, v, _, _ in rows if label == "Days Sales Outstanding"), None)
+    dpo = next((v for label, v, _, _ in rows if label == "Days Payables Outstanding"), None)
+    for label, value, group, driver_names in rows:
         if value is None:
             continue
-        metrics.append({"label": label, "value": round(value["v"], 2), "unit": value["u"], "group": group})
+        metrics.append({
+            "label": label, "value": round(value["v"], 2), "unit": value["u"], "group": group,
+            "provenance": _ratio_provenance(driver_names, driver_src,
+                                            local_derivations.get(label, [])),
+        })
 
     if dio is not None and dso is not None and dpo is not None:
         ccc = dio["v"] + dso["v"] - dpo["v"]
-        metrics.append({"label": "Cash Conversion Cycle", "value": round(ccc, 1), "unit": " days", "group": "efficiency"})
+        metrics.append({
+            "label": "Cash Conversion Cycle", "value": round(ccc, 1), "unit": " days",
+            "group": "efficiency",
+            "provenance": _ratio_provenance(
+                ("inventory", "cogs", "receivables", "revenue", "payables"), driver_src,
+                ["the cycle itself, computed as DIO + DSO - DPO"]),
+        })
 
     return metrics, period
+
+
+def _ratio_provenance(driver_names, driver_src: dict, local_derivations: list[str]) -> dict:
+    """Where one ratio's inputs came from.
+
+    `drivers` lists only the inputs the ratio actually used -- a driver absent from the filing
+    was never in the arithmetic, so listing it would overstate what was consulted. Each entry
+    carries the XBRL tag, the form, the period end and a link to the filing index, which is what
+    turns "sourced" from an assertion into something a reader can click.
+
+    `derived` names the inputs that were COMPUTED rather than read, from either side of the
+    boundary: sec_client marks its own (EBITDA is operating income + D&A, and since A1 an
+    `epsTTM` on an `annual` basis says so), and `local_derivations` carries the ones this module
+    performs. An empty list is the strong case -- every input is a line an auditor can open.
+
+    It deliberately does NOT emit a percentage. A ratio is arithmetic by definition, so "how
+    computed is it" has no honest scalar; what a reader can act on is which inputs were read and
+    which were built.
+    """
+    drivers = []
+    derived = list(local_derivations)
+    for name in driver_names:
+        src = driver_src.get(name)
+        if src is None:
+            continue
+        entry = {"driver": name}
+        for key in ("tag", "form", "end", "accn", "url", "basis"):
+            if src.get(key):
+                entry[key] = src[key]
+        if src.get("derived"):
+            entry["derived"] = src["derived"]
+            derived.append(f"{name}, {src['derived']}")
+        drivers.append(entry)
+    return {"drivers": drivers, "derived": derived,
+            "mixedPeriods": _mixed_periods(drivers)}
+
+
+# A flow is measured OVER a period; an instant is measured AT one. Only flows can disagree about
+# which period they cover, so only flows are compared.
+_FLOW_BASES = ("annual", "ltm", "quarterly")
+
+
+def _mixed_periods(drivers: list[dict]) -> list[dict]:
+    """Flow inputs to one ratio that are as at DIFFERENT period ends.
+
+    Found by this function on its first run against real data, which is the argument for it
+    existing: Apple's Gross Margin divides a gross profit tagged for fiscal 2025 (ending
+    2025-09-27) by a revenue built on a trailing twelve months ending 2026-06-27 -- three
+    quarters later. It reads 41.8%; on a consistent fiscal-2025 basis it is nearer 46.9%. The
+    number was never flagged because nothing compared the two ends, and both inputs are
+    individually correct as-filed figures.
+
+    Deliberately reports rather than repairs. Choosing which basis wins is a data-correctness
+    decision with a visible effect on a displayed figure, and it belongs to whoever owns that
+    ratio -- not to a provenance pass. What this can honestly do is stop the mismatch being
+    invisible.
+
+    Balance-sheet inputs are excluded on purpose. Return on Equity pairing a trailing-twelve-month
+    profit with a period-end equity is the correct construction, not a mismatch, and flagging it
+    would train the reader to ignore the flag.
+    """
+    flows = [d for d in drivers if d.get("basis") in _FLOW_BASES and d.get("end")]
+    if len({d["end"] for d in flows}) < 2:
+        return []
+    return [{"driver": d["driver"], "basis": d["basis"], "end": d["end"]} for d in flows]
 
 
 def _pct(x):
