@@ -568,3 +568,59 @@ def test_no_warning_when_the_window_sits_inside_the_retained_period():
         "analyst", "2026-06-01T00:00:00+00:00", "2026-08-22T00:00:00+00:00", [{"at": "x"}],
         "2026-05-24T00:00:00+00:00") for c in row)
     assert "EITHER nothing was recorded then OR" not in flat
+
+
+# --- the filing diff's internal payload ------------------------------------------------------
+
+def _raw_section(marker):
+    """A `raw` section with the full shape `_summary_material` reads -- an abbreviated stub
+    crashes there, which is itself a reminder that `raw` is an internal contract."""
+    return {"key": "Part I Item 1A", "title": "Risk Factors", "status": "changed",
+            "added": [marker], "removed": [], "edits": [], "moved": [],
+            "addedSentences": 1, "removedSentences": 0, "editedSentences": 0,
+            "movedSentences": 0, "numericEdits": 0, "numericOnly": [],
+            "oldSentences": 1, "newSentences": 2, "pairingSkipped": False}
+
+
+def _stub_diff(monkeypatch, store):
+    """Point the route at a built comparison we control, keeping the real cache semantics."""
+    from server import filing_diff as core
+    from server.routers import filing_diff as diff_router
+
+    monkeypatch.setattr(diff_router.sec_client, "available", lambda: True)
+    monkeypatch.setattr(core, "build_diff", lambda t, f: store)
+    monkeypatch.setattr(diff_router, "_summarise", lambda *a, **k: None)
+    return diff_router
+
+
+def test_the_route_never_returns_the_internal_raw_payload(user_client, monkeypatch):
+    """`raw` carries every changed sentence uncapped -- 4.4x the public view on a real Apple
+    comparison, 243 KB against 55 KB. It exists for the summariser, not for the wire, and
+    shipping it would also contradict the `truncated` flag sitting beside it.
+    """
+    store = {"available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 1,
+             "sections": [], "raw": [_raw_section("secret internals")]}
+    _stub_diff(monkeypatch, store)
+
+    body = user_client.get("/api/sec/AAPL/diff").json()
+    assert "raw" not in body
+    assert "secret internals" not in str(body)
+
+
+def test_stripping_raw_does_not_strip_it_from_the_cache(user_client, monkeypatch):
+    """The subtle half, and the reason the route builds a COPY rather than popping.
+
+    `build_diff` caches the built comparison, and the summariser needs `raw` from it. Popping
+    would serve the first request correctly and leave the cached object mutilated for every
+    request after it -- a bug that only shows up on the second call.
+    """
+    store = {"available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 1,
+             "sections": [], "raw": [_raw_section("internals")]}
+    _stub_diff(monkeypatch, store)
+
+    user_client.get("/api/sec/AAPL/diff")
+    assert "raw" in store, "the first response mutated the cached comparison"
+
+    second = user_client.get("/api/sec/AAPL/diff").json()
+    assert "raw" not in second
+    assert "raw" in store, "the second response mutated the cached comparison"
