@@ -222,7 +222,15 @@ def export_ai_audit(
                           limit=config.COMPLIANCE_EXPORT_MAX_ROWS)
     # Scoped to the AI events: the auth trail is older, and answering with its
     # start date would hide that AI recording began much later.
-    earliest = audit.earliest_at(AI_EVENTS)
+    #
+    # Normalised through `_iso` because `auth_events.at` is TEXT *today* and DB2 is a planned
+    # migration of exactly these columns to `timestamptz` -- its own plan says it "kills the
+    # lexicographic string comparison", and the deployment-readiness sheet already records it
+    # breaking a wire contract elsewhere. After that migration this would be a datetime, and
+    # `_preamble` compares it against the window's ISO string: `'<' not supported between
+    # instances of 'str' and 'datetime.datetime'`, a 500 on every export. One call decouples
+    # this from the column type either way.
+    earliest = _iso(audit.earliest_at(AI_EVENTS)) or None
 
     # The export is itself an administrative action on someone's record, so it leaves a mark.
     actor_id, actor_name = audit.identity(user)

@@ -624,3 +624,25 @@ def test_stripping_raw_does_not_strip_it_from_the_cache(user_client, monkeypatch
     second = user_client.get("/api/sec/AAPL/diff").json()
     assert "raw" not in second
     assert "raw" in store, "the second response mutated the cached comparison"
+
+def test_the_export_survives_the_planned_timestamptz_migration(user_client, monkeypatch):
+    """DB2 migrates these TEXT timestamp columns to `timestamptz`. Its own plan says that
+    "kills the lexicographic string comparison", and the deployment-readiness sheet already
+    records DB2 breaking a wire contract elsewhere, so this is a scheduled change rather than
+    a hypothetical one.
+
+    After it, `earliest_at` returns a datetime while the window is an ISO string, and
+    `_preamble` compares the two: `'<' not supported between instances of 'str' and
+    'datetime.datetime'` -- a 500 on every export, on the day an unrelated migration lands.
+    """
+    from server import audit as audit_mod
+
+    monkeypatch.setattr(audit_mod, "earliest_at",
+                        lambda events=None: datetime(2026, 5, 24, tzinfo=timezone.utc))
+    r = user_client.get("/api/compliance/export",
+                        params={"since": "2020-01-01T00:00:00+00:00"})
+    assert r.status_code == 200
+    head = header_map(r.text)
+    assert head["oldest event retained"].startswith("2026-05-24")
+    assert "EITHER nothing was recorded then OR" in r.text, (
+        "the warning must still fire when the column type changes underneath it")
