@@ -138,6 +138,31 @@ export type SecFacts = {
   // Keyed by the field it describes -- "eps", "epsTTM", "revAnnual" and so on. Optional because a
   // company with no as-filed financials returns an empty facts object, not a populated one.
   sources?: Record<string, SecProvenance>;
+  sourcing?: SecSourcing;
+};
+
+/**
+ * Payload-level counts of how much of `facts` traces to a filing. Named `sourcing` rather than
+ * `provenance` because `SecProvenance` above is the per-figure record, and the two are different
+ * things: that one says where ONE number came from, this one says how many of them are traceable.
+ *
+ * Counts, not a confidence score. `reportedPct` is the share of served figures read from a filing
+ * rather than computed from other figures; it says nothing about whether the filer's number is
+ * right or how old it is. `derived` is arithmetic that names its own inputs -- not an estimate.
+ */
+export type SecSourcing = {
+  figuresServed: number;
+  reported: number;
+  derived: number;
+  /** Served with no provenance entry at all. Should be zero; non-zero is a server bug. */
+  untraced: number;
+  notReported: string[];
+  basisStated: number;
+  reportedPct: number | null;
+  /** Restatement history is built for these fields only -- an empty `restatedFigures` is not a
+   *  payload-wide all-clear. */
+  restatementCheckedFor: string[];
+  restatedFigures: string[];
 };
 
 export type SecFilingItem = { code: string; label: string | null };

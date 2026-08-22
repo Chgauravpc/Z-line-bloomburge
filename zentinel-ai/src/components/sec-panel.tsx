@@ -1,13 +1,34 @@
 import { useSec } from "@/hooks/use-sec";
 import { fmtCompact, fmtNum } from "@/lib/format";
 import { ExternalLink } from "lucide-react";
-import type { SecFacts } from "@/lib/repositories/types";
+import type { SecFacts, SecSourcing } from "@/lib/repositories/types";
 import { txPrice, txTitle, txTone, txType } from "@/lib/form4";
 import { epsLabel, epsTtmLabel, factTitle, netIncomeLabel, revenueLabel } from "@/lib/sec-labels";
 import { PanelLoading, PanelError } from "@/components/panel-state";
 
 function money(v: number | null | undefined): string {
   return v == null ? "N/A" : `$${fmtCompact(v)}`;
+}
+
+/**
+ * "34 of 37 figures read from filings (91.9%) · 3 derived" -- from counts the server did, not a
+ * claim the panel makes.
+ *
+ * Every row already carries its own provenance in a tooltip; this is the one-line version, so a
+ * reader can see how much of the block is as-filed without opening every row. Deliberately not
+ * called a confidence or accuracy score, and it does not say "estimated": a derived figure here is
+ * arithmetic over reported ones that names its inputs. `untraced` shows only when it is non-zero,
+ * because then it is a defect worth seeing rather than a property of the filing.
+ */
+function sourcingLine(s: SecSourcing): string {
+  const parts = [
+    `${s.reported} of ${s.figuresServed} figures read from filings` +
+      (s.reportedPct != null ? ` (${s.reportedPct}%)` : ""),
+  ];
+  if (s.derived > 0) parts.push(`${s.derived} derived`);
+  if (s.untraced > 0) parts.push(`${s.untraced} untraced`);
+  if (s.restatedFigures.length > 0) parts.push(`restated: ${s.restatedFigures.join(", ")}`);
+  return parts.join(" · ");
 }
 
 export function SecPanel({ symbol }: { symbol: string }) {
@@ -53,8 +74,15 @@ export function SecPanel({ symbol }: { symbol: string }) {
 
       <div className="grid grid-cols-1 gap-0 md:grid-cols-2">
         <div className="hairline-r p-4">
-          <div className="mb-2 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-            Financials {facts?.asOf ? `· as of ${facts.asOf}` : ""}
+          <div className="mb-2">
+            <div className="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+              Financials {facts?.asOf ? `· as of ${facts.asOf}` : ""}
+            </div>
+            {facts?.sourcing && (
+              <p className="mt-0.5 text-[10px] text-muted-foreground/70">
+                {sourcingLine(facts.sourcing)}
+              </p>
+            )}
           </div>
           {facts ? (
             <div className="space-y-1 text-[12px]">

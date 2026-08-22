@@ -875,6 +875,81 @@ def _assemble_debt(facts: dict):
     return total_debt, debt_src
 
 
+# Containers and metadata rather than measurements, so they are not part of any count.
+_NON_FIGURE_KEYS = frozenset({"asOf", "trend", "sources", "restated", "debtMaturities",
+                              "sourcing"})
+
+
+def _sourcing_summary(out: dict, sources: dict) -> dict:
+    """How much of this payload traces to a filing -- counted, not asserted.
+
+    Distinct from the per-ratio counts `analysis.py` reports: this one is about the `/api/sec`
+    payload the company page renders, so the panel can state its own sourcing rather than leaving
+    the reader to expand every row.
+
+    **The denominator is the whole difficulty.** `sources` drops falsy entries, so "we hold no
+    provenance for this figure" and "the filer does not report this figure" are the same absence
+    in it. A percentage over `len(sources)` would therefore score a filer that reports ten fewer
+    drivers HIGHER than one that reports them all -- coverage read as traceability, which is
+    exactly backwards. This counts over the payload's own fields instead: `fetch_company_facts`
+    returns every key whether or not the filer supplied it, so the set cannot drift as figures are
+    added, and a `None` is recorded as not reported rather than quietly leaving the count.
+
+    **`reported` and `derived`, never "estimated".** Nothing here is estimated. A derived figure is
+    arithmetic over reported ones -- EBITDA is operating income plus D&A -- and it names its
+    inputs. Calling that an estimate would overstate its uncertainty and imply a model that does
+    not exist.
+
+    **`reportedPct` is not a confidence score and must not be presented as one.** It says what
+    share of the figures served were read from a filing rather than computed here. It says nothing
+    about whether the filer's own number is right, whether the tag was the one an analyst would
+    have picked, or how old it is -- `asOf`, `basis` and `restated` carry those, separately.
+
+    `untraced` is the number worth watching: a figure served with NO provenance entry at all.
+    Writing this function is what found the last three (see the call site above); it should stay
+    zero, and a non-zero value is a bug here rather than a property of the filer.
+    """
+    reported = derived = untraced = with_basis = 0
+    not_reported = []
+    for key, val in out.items():
+        if key in _NON_FIGURE_KEYS:
+            continue
+        if val is None:
+            not_reported.append(key)
+            continue
+        if not isinstance(val, (int, float)) or isinstance(val, bool):
+            continue
+        src = sources.get(key)
+        if not src:
+            untraced += 1
+        elif src.get("derived"):
+            derived += 1
+        else:
+            reported += 1
+        if src and src.get("basis"):
+            with_basis += 1
+
+    served = reported + derived + untraced
+    restated = out.get("restated") or {}
+    return {
+        "figuresServed": served,
+        "reported": reported,
+        "derived": derived,
+        "untraced": untraced,
+        # Named, not counted, so a consumer can say WHICH figures the filing does not provide --
+        # the same answer `_build_ratios` gives as `driversTheFilingDoesNotProvide`.
+        "notReported": sorted(not_reported),
+        # A separate number from `reported`, and not a substitute for it: a figure can be read
+        # from a filing and still not identify the period it covers.
+        "basisStated": with_basis,
+        "reportedPct": round(100 * reported / served, 1) if served else None,
+        # Bounded on purpose. Restatement history is built for revenue and EPS only, so an empty
+        # `restatedFigures` must not be read as "nothing in this payload was ever restated".
+        "restatementCheckedFor": sorted(restated),
+        "restatedFigures": sorted(k for k, v in restated.items() if v),
+    }
+
+
 def fetch_company_facts(ticker: str) -> dict:
     cik = _cik(ticker)
     if not cik:
@@ -905,8 +980,8 @@ def fetch_company_facts(ticker: str) -> dict:
     # an AVERAGE rather than a point-in-time closing figure.
     equity_prior, equity_prior_src = _prior_instant(facts, ("StockholdersEquity",))
     assets_prior, assets_prior_src = _prior_instant(facts, ("Assets",))
-    debt_prior, _debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
-    cash_prior, _cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
+    debt_prior, debt_prior_src = _prior_instant(facts, _LTDEBT_TAGS, synonyms=False)
+    cash_prior, cash_prior_src = _prior_instant(facts, _CASH_TAGS, synonyms=False)
 
     rev, rev_basis = _latest_flow(rev_pts)
     ni, ni_basis = _latest_flow(ni_pts)
@@ -1006,12 +1081,21 @@ def fetch_company_facts(ticker: str) -> dict:
         "dilutedShares": diluted_src,
         "equityPrior": equity_prior_src,
         "assetsPrior": assets_prior_src,
+        # These two had their source computed at the call site and thrown away behind a leading
+        # underscore, so the payload served a prior-year debt and cash balance that traced to
+        # nothing. A return-ratio denominator with no provenance is the state the comment below
+        # says this block exists to prevent.
+        "totalDebtPrior": debt_prior_src,
+        "cashPrior": cash_prior_src,
         "assets": _prov(assets, "Assets", basis=_instant_basis(assets)),
         "liabilities": _prov(liab, "Liabilities", basis=_instant_basis(liab)),
         "equity": _prov(equity, "StockholdersEquity", basis=_instant_basis(equity)),
         "operatingIncome": op_inc_src,
         "da": da_src,
         "cash": cash_total_src,
+        # The component, distinct from the combined `cash` entry above: that one's `plus` block
+        # describes the sum, and `cashAndEquivalents` is served as its own figure.
+        "cashAndEquivalents": cash_src,
         "shortTermInvestments": sti_src,
         "minorityInterest": minority_src,
         "preferredStock": preferred_src,
@@ -1093,6 +1177,7 @@ def fetch_company_facts(ticker: str) -> dict:
     }
     if not any(out[k] is not None for k in ("rev", "netIncome", "eps", "shares")):
         return {}
+    out["sourcing"] = _sourcing_summary(out, sources)
     return out
 
 

@@ -5,6 +5,8 @@ request touches EDGAR. Covers the archive-CIK resolver that fixes the XOM 404 --
 company_tickers.json CIK is an alias entity that owns no /Archives folder.
 """
 
+from datetime import date, timedelta
+
 import pytest
 
 from server import config, sec_client
@@ -998,3 +1000,142 @@ def test_a_document_with_no_derivative_table_is_not_an_error():
     doc = sec_client._parse_form4_document(_form4_xml("S", "212.34"), "2026-05-15")
     assert doc["derivative"] == []
     assert len(doc["nonDerivative"]) == 1
+
+
+# --- the payload-level sourcing summary ----------------------------------------------------
+#
+# Distinct from the per-ratio provenance counts in `analysis.py`: this one is about the /api/sec
+# payload the company page renders, so the panel can state its own sourcing in one line instead of
+# leaving the reader to open every row.
+#
+# Two things make the headline number harder than it sounds, and both are pinned here. `sources`
+# drops falsy entries, so a percentage over `len(sources)` scores a filer that reports FEWER
+# drivers higher than one that reports them all -- coverage read as traceability. And "estimated"
+# is the wrong word for the other side of the split: a derived figure is arithmetic over reported
+# ones that names its inputs, so the count says `derived`.
+
+def test_the_sourcing_summary_counts_over_declared_fields_not_over_the_sources_dict():
+    """The denominator that matters. A filer reporting two figures with provenance and twenty
+    fields of nothing must not score the same as one reporting all twenty-two."""
+    out = {"rev": 10.0, "netIncome": 2.0, "assets": None, "inventory": None,
+           "asOf": "2026-09-30", "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues", "basis": "quarterly", "end": "2026-09-30"},
+               "netIncome": {"tag": "NetIncomeLoss", "basis": "quarterly"}}
+    got = sec_client._sourcing_summary(out, sources)
+    assert got["figuresServed"] == 2
+    assert got["reported"] == 2
+    assert got["reportedPct"] == 100.0
+    assert got["notReported"] == ["assets", "inventory"], "named, not silently dropped"
+
+
+def test_a_derived_figure_is_counted_as_derived_and_never_as_estimated():
+    out = {"rev": 10.0, "ebitda": 4.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues"},
+               "ebitda": {"derived": "operating income + D&A", "from": ["operatingIncome", "da"]}}
+    got = sec_client._sourcing_summary(out, sources)
+    assert (got["reported"], got["derived"], got["figuresServed"]) == (1, 1, 2)
+    assert got["reportedPct"] == 50.0
+    assert "estimated" not in got, "nothing here is estimated, and the key must not exist"
+
+
+def test_a_figure_served_with_no_provenance_is_reported_as_untraced():
+    """"Present in the payload, absent from the audit trail" is the state this exists to surface,
+    and it must not be folded into either side of the reported/derived split."""
+    out = {"rev": 10.0, "mystery": 3.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    got = sec_client._sourcing_summary(out, {"rev": {"tag": "Revenues"}})
+    assert got["untraced"] == 1
+    assert got["figuresServed"] == 2
+    assert got["reportedPct"] == 50.0, "an untraced figure must dilute the score, not vanish"
+
+
+def test_the_summary_says_which_fields_restatement_was_even_checked_for():
+    """Restatement history is built for revenue and EPS only. An empty `restatedFigures` is
+    therefore not a payload-wide all-clear, and the summary has to say so or it implies one."""
+    out = {"rev": 10.0, "asOf": None, "trend": [], "sources": {},
+           "restated": {"rev": [{"end": "2025-12-31"}], "eps": []}}
+    got = sec_client._sourcing_summary(out, {"rev": {"tag": "Revenues"}})
+    assert got["restatementCheckedFor"] == ["eps", "rev"]
+    assert got["restatedFigures"] == ["rev"]
+
+
+def test_the_basis_count_is_separate_from_the_sourcing_count():
+    """A figure can be read straight from a filing and still not identify the period it covers,
+    so these are two different numbers and conflating them would overstate one of them."""
+    out = {"rev": 10.0, "netIncome": 2.0, "asOf": None, "trend": [], "sources": {}, "restated": {}}
+    sources = {"rev": {"tag": "Revenues", "basis": "quarterly"},
+               "netIncome": {"tag": "NetIncomeLoss"}}
+    got = sec_client._sourcing_summary(out, sources)
+    assert got["reported"] == 2
+    assert got["basisStated"] == 1
+
+
+def _recent_annual(vals, *, form="10-K"):
+    """Annual points, newest last, anchored on TODAY rather than a fixed year -- `_pick` drops
+    anything more than _ABSOLUTE_STALE_MONTHS behind the calendar, so a fixture pinned to a
+    literal year passes now and fails later for a reason unrelated to what it tests."""
+    latest = date.today() - timedelta(days=150)
+    out = []
+    for i, val in enumerate(reversed(vals)):
+        end = latest - timedelta(days=365 * i)
+        start = end - timedelta(days=364)
+        out.append({"val": val, "start": start.isoformat(), "end": end.isoformat(),
+                    "fy": end.year, "fp": "FY", "form": form, "filed": end.isoformat(),
+                    "accn": "0000320193-26-000079"})
+    out.reverse()
+    return out
+
+
+def _recent_quarters(vals):
+    latest = date.today() - timedelta(days=60)
+    out = []
+    for i, val in enumerate(reversed(vals)):
+        end = latest - timedelta(days=91 * i)
+        start = end - timedelta(days=90)
+        out.append({"val": val, "start": start.isoformat(), "end": end.isoformat(),
+                    "fy": end.year, "fp": "Q3", "form": "10-Q", "filed": end.isoformat(),
+                    "accn": "0000320193-26-000080"})
+    out.reverse()
+    return out
+
+
+def _served_facts(monkeypatch, concepts):
+    """Drive the real fetch_company_facts with one companyfacts document and no network."""
+    payload = {"facts": {"us-gaap": concepts}}
+    monkeypatch.setattr(sec_client, "_cik", lambda t: "0000320193")
+    monkeypatch.setattr(sec_client, "_get",
+                        lambda url, json=True: payload if "companyfacts" in url else None)
+    return sec_client.fetch_company_facts("TEST")
+
+
+def test_a_real_payload_traces_every_figure_it_serves(monkeypatch):
+    """The assertion that earned this summary its keep. `cashAndEquivalents`, `totalDebtPrior` and
+    `cashPrior` were each served with no provenance entry -- two of them had a source computed at
+    the call site and discarded behind a leading underscore. Anything served must trace, and when
+    it does not this names it rather than reporting a bare count."""
+    facts = _served_facts(monkeypatch, {
+        "Revenues": {"units": {"USD": _recent_annual([900e9, 1_000e9])
+                               + _recent_quarters([260e9, 270e9, 280e9])}},
+        "NetIncomeLoss": {"units": {"USD": _recent_quarters([60e9, 62e9, 64e9])}},
+        "EarningsPerShareDiluted": {"units": {"USD/shares": _recent_quarters([2.10, 1.95, 2.02])}},
+        "Assets": {"units": {"USD": _recent_quarters([300e9, 310e9, 320e9])}},
+        "Liabilities": {"units": {"USD": _recent_quarters([200e9, 205e9, 210e9])}},
+        "StockholdersEquity": {"units": {"USD": _recent_quarters([100e9, 105e9, 110e9])}},
+        "CashAndCashEquivalentsAtCarryingValue": {
+            "units": {"USD": _recent_quarters([20e9, 22e9, 24e9])}},
+    })
+    got = facts["sourcing"]
+    assert got["untraced"] == 0, (
+        "served with no provenance entry: "
+        + ", ".join(sorted(k for k, v in facts.items()
+                           if k not in sec_client._NON_FIGURE_KEYS
+                           and isinstance(v, (int, float))
+                           and k not in facts["sources"])))
+    assert got["figuresServed"] == got["reported"] + got["derived"] + got["untraced"]
+    assert got["reportedPct"] is not None
+
+
+def test_an_empty_payload_carries_no_summary_to_argue_about(monkeypatch):
+    """`fetch_company_facts` returns {} when it found nothing worth serving. A summary reading
+    "0 of 0 figures, None%" on top of that would be a claim about nothing."""
+    facts = _served_facts(monkeypatch, {"Assets": {"units": {"USD": _recent_quarters([1.0])}}})
+    assert facts == {}
