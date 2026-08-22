@@ -458,3 +458,69 @@ def test_the_copilot_tool_caps_how_many_sections_it_returns(monkeypatch):
     out = copilot.get_filing_changes("AAPL", "10-K")
     assert out.count("'key':") == 2
     assert "'sectionsChanged': 6" in out, "the full count must still be reported"
+
+
+# --- what the A6 review found ----------------------------------------------------------------
+
+def test_a_transient_fetch_failure_is_not_cached(monkeypatch):
+    """EDGAR being briefly unreachable must not pin "unavailable" as the standing answer for
+    the next six hours. Only a durable fact -- this filer has one 10-K -- deserves the cache."""
+    filing_diff.diffs.set("TESTX:10-K", None)
+    calls = []
+
+    def flaky_series(t, f, n):
+        calls.append(1)
+        return [{"accession": f"0000-{i}", "filed": f"202{i}-01-01", "doc": "a.htm",
+                 "cik": "1", "form": f, "url": "http://x"} for i in (6, 5)]
+
+    monkeypatch.setattr(filing_diff.sec_client, "filing_series", flaky_series)
+    monkeypatch.setattr(filing_diff.sec_client, "rag_filing_text", lambda doc: "")
+
+    first = filing_diff.build_diff("TESTX", "10-K")
+    assert first["available"] is False and first["transient"] is True
+    filing_diff.build_diff("TESTX", "10-K")
+    assert len(calls) == 2, "a transient failure was cached and the retry never happened"
+
+
+def test_a_durable_unavailable_answer_is_cached(monkeypatch):
+    """The positive control. Without it the test above would pass against a build_diff that
+    simply never cached anything."""
+    filing_diff.diffs.set("TESTY:10-K", None)
+    calls = []
+
+    def one_filing(t, f, n):
+        calls.append(1)
+        return [{"accession": "0000-1", "filed": "2026-01-01", "doc": "a.htm",
+                 "cik": "1", "form": f, "url": "http://x"}]
+
+    monkeypatch.setattr(filing_diff.sec_client, "filing_series", one_filing)
+    filing_diff.build_diff("TESTY", "10-K")
+    filing_diff.build_diff("TESTY", "10-K")
+    assert len(calls) == 1, "a durable answer should be served from the cache"
+
+
+def test_a_rate_limited_edgar_is_an_unavailable_answer_not_an_exception(monkeypatch):
+    """Only main.py's sweeps catch SECRateLimitError. Uncaught here it 500s the route and
+    reaches the AI console as an exception string inside the tool loop."""
+    def boom(*a, **k):
+        raise filing_diff.sec_client.SECRateLimitError("https://sec.gov/whatever")
+
+    monkeypatch.setattr(filing_diff.sec_client, "filing_series", boom)
+    out = filing_diff._build("AAPL", "10-K")
+    assert out["available"] is False
+    assert out["transient"] is True
+    assert "rate-limiting" in out["reason"]
+
+
+def test_rate_limiting_during_the_text_fetch_is_also_handled(monkeypatch):
+    monkeypatch.setattr(filing_diff.sec_client, "filing_series",
+                        lambda t, f, n: [{"accession": f"0000-{i}", "filed": f"202{i}-01-01",
+                                          "doc": "a.htm", "cik": "1", "form": f,
+                                          "url": "http://x"} for i in (6, 5)])
+
+    def boom(doc):
+        raise filing_diff.sec_client.SECRateLimitError("https://sec.gov/whatever")
+
+    monkeypatch.setattr(filing_diff.sec_client, "rag_filing_text", boom)
+    out = filing_diff._build("AAPL", "10-K")
+    assert out["available"] is False and out["transient"] is True

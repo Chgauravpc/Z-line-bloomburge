@@ -1215,7 +1215,8 @@ def test_filing_series_falls_back_to_the_atom_feed_and_one_chunk(cik, monkeypatc
     chunk = {"accessionNumber": ["0000-old", "0000-other"],
              "primaryDocument": ["k25.htm", "x.htm"]}
     atom = ("<entry><accession-nunber>0000-old</accession-nunber>"
-            "<filing-date>2025-02-14</filing-date></entry>")
+            "<filing-date>2025-02-14</filing-date>"
+            "<filing-type>10-K</filing-type></entry>")
     fetched = []
 
     def fake_get(url, **kw):
@@ -1266,3 +1267,33 @@ def test_filing_series_excludes_amendments(cik, monkeypatch):
 def test_filing_series_is_empty_without_a_cik(monkeypatch):
     monkeypatch.setattr(sec_client, "_cik", lambda t: None)
     assert sec_client.filing_series("NOPE", "10-K", 2) == []
+
+
+def test_filing_series_rejects_an_amendment_the_atom_feed_slips_in(cik, monkeypatch):
+    """EDGAR's `type=` filter matches by PREFIX, so `type=10-K` returns 10-K/A as well --
+    verified live, and Tesla's most recent entry under that filter IS an amendment. Trusting
+    the filter hands back a restatement labelled as the original annual report, and diffing
+    those reports every unamended item as deleted.
+    """
+    payload = _submissions(
+        [("10-K", "2026-02-13", "0000-new", "k26.htm")],
+        files=[{"name": "CIK-002.json", "filingFrom": "2025-01-01", "filingTo": "2025-12-31"}])
+    chunk = {"accessionNumber": ["0000-amend", "0000-old"],
+             "primaryDocument": ["amend.htm", "k25.htm"]}
+    atom = (
+        "<entry><accession-nunber>0000-amend</accession-nunber>"
+        "<filing-date>2025-06-30</filing-date><filing-type>10-K/A</filing-type></entry>"
+        "<entry><accession-nunber>0000-old</accession-nunber>"
+        "<filing-date>2025-02-14</filing-date><filing-type>10-K</filing-type></entry>")
+
+    def fake_get(url, **kw):
+        if "browse-edgar" in url:
+            return atom
+        if "CIK-002.json" in url:
+            return chunk
+        return payload
+
+    monkeypatch.setattr(sec_client, "_get", fake_get)
+    rows = sec_client.filing_series("TEST", "10-K", 2)
+    assert [r["doc"] for r in rows] == ["k26.htm", "k25.htm"]
+    assert all("amend" not in r["accession"] for r in rows)

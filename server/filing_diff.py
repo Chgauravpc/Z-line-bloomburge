@@ -489,29 +489,49 @@ def _public_sections(sections: list[dict]) -> list[dict]:
     return out
 
 
-def _unavailable(ticker: str, form: str, found: list[dict], reason: str) -> dict:
+def _unavailable(ticker: str, form: str, found: list[dict], reason: str,
+                 *, transient: bool = False) -> dict:
+    """`transient` separates "EDGAR did not answer just now" from "this filer has one 10-K".
+
+    Both are honest unavailable answers, but only the second is durable. Caching the first for
+    six hours would pin a momentary rate-limit or timeout as the standing answer for the rest of
+    the afternoon, long after the outage that caused it had passed.
+    """
     return {
         "ticker": ticker, "form": form, "available": False, "reason": reason,
+        "transient": transient,
         "filingsFound": [{"filed": f["filed"], "accession": f["accession"]} for f in found],
         "sections": [], "summary": None,
     }
 
 
 def _build(ticker: str, form: str) -> dict:
-    series = sec_client.filing_series(ticker, form, 2)
+    try:
+        series = sec_client.filing_series(ticker, form, 2)
+    except sec_client.SECRateLimitError:
+        # Only main.py's sweeps catch this today, so without it a 429 leaves the route 500ing
+        # and the AI console's tool raising an exception string the model has to interpret.
+        return _unavailable(ticker, form, [],
+                            "EDGAR is rate-limiting this terminal right now; the filings could "
+                            "not be fetched.", transient=True)
     if len(series) < 2:
         return _unavailable(
             ticker, form, series,
             f"{ticker} has {len(series)} {form} on file through EDGAR; a comparison needs two.")
 
     new_doc, old_doc = series[0], series[1]
-    new_text = sec_client.rag_filing_text(new_doc)
-    old_text = sec_client.rag_filing_text(old_doc)
+    try:
+        new_text = sec_client.rag_filing_text(new_doc)
+        old_text = sec_client.rag_filing_text(old_doc)
+    except sec_client.SECRateLimitError:
+        return _unavailable(ticker, form, series,
+                            "EDGAR is rate-limiting this terminal right now; the filing text "
+                            "could not be fetched.", transient=True)
     if not new_text or not old_text:
         missing = new_doc if not new_text else old_doc
         return _unavailable(ticker, form, series,
                             f"could not fetch the text of the {form} filed "
-                            f"{missing['filed']}.")
+                            f"{missing['filed']}.", transient=True)
 
     result = compare(old_text, new_text)
     if not result["sectioned"]:
@@ -552,5 +572,7 @@ def build_diff(ticker: str, form: str, *, use_cache: bool = True) -> dict:
         if cached is not None:
             return cached
     built = _build(ticker.upper(), form)
-    diffs.set(key, built)
+    # A transient failure is not an answer worth keeping for six hours -- see _unavailable.
+    if not built.get("transient"):
+        diffs.set(key, built)
     return built

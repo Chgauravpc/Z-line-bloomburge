@@ -1404,7 +1404,8 @@ def _series_from_recent(data: dict, form: str, limit: int) -> list[dict]:
 
 
 _ATOM_ENTRY_RE = re.compile(
-    r"<accession-n\w*>([^<]+)</accession-n\w*>.*?<filing-date>([^<]+)</filing-date>",
+    r"<accession-n\w*>([^<]+)</accession-n\w*>.*?<filing-date>([^<]+)</filing-date>"
+    r".*?<filing-type>([^<]+)</filing-type>",
     re.IGNORECASE | re.DOTALL)
 
 
@@ -1414,15 +1415,22 @@ def _series_from_atom(cik: str, form: str, limit: int) -> list[tuple[str, str]]:
     The atom feed does not name the primary document, which is why the caller still has to find
     each filing's row -- but it turns "walk up to 69 chunk files looking for a 10-K" into "fetch
     the one chunk whose date range covers this filing".
+
+    **The type is re-checked against the response.** EDGAR's `type=` filter matches by PREFIX,
+    so `type=10-K` returns 10-K/A as well -- verified live, and Tesla's most recent entry under
+    that filter is an amendment. Trusting the filter would hand back a restatement labelled as
+    the original annual report, and diffing those reports every unamended item as deleted.
     """
     txt = _get(f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&CIK={cik}"
                f"&type={quote(form)}&dateb=&owner=include&count={_FORM_SERIES_ATOM_MAX}"
                "&output=atom", json=False)
     if not isinstance(txt, str):
         return []
-    seen = []
-    for accn, filed in _ATOM_ENTRY_RE.findall(txt):
-        accn, filed = accn.strip(), filed.strip()
+    seen: list[tuple[str, str]] = []
+    for accn, filed, kind in _ATOM_ENTRY_RE.findall(txt):
+        accn, filed, kind = accn.strip(), filed.strip(), kind.strip()
+        if kind != form:
+            continue
         if accn and filed and (accn, filed) not in seen:
             seen.append((accn, filed))
         if len(seen) >= limit:
