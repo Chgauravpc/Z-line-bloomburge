@@ -26,7 +26,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from server import audit, config, filing_diff, llm, sec_client
+from server import audit, config, filing_diff, llm, llm_budget, sec_client
 from server.auth import get_current_user
 from server.config import UNIVERSE
 
@@ -156,8 +156,21 @@ def _validated_points(raw: dict, material: list[dict]) -> list[dict]:
 def _summarise(ticker: str, form: str, material: list[dict], subject: str) -> dict | None:
     """One metered LLM request. Returns None on any failure -- offline, over budget,
     unparseable -- and the caller still serves the whole computed diff. The narrative layer
-    degrades; the comparison does not."""
-    if not material or not llm.available():
+    degrades; the comparison does not.
+
+    The `decline_reason` gate is what makes "over budget" true rather than merely claimed.
+    `llm_budget.note_request` counts a request but does NOT refuse one -- it ignores the
+    decision `ratelimit.take` hands back -- so the caller-side check is the only thing that
+    stops an exhausted budget from spending anyway. Every other LLM caller here has it
+    (`analysis._narrate`, `analysis._counter_case`, `copilot.ask`, `model_copilot.chat`); a new
+    metered consumer without it silently exempts itself from the ceiling A5 exists to enforce.
+
+    Caching caveat, the same one the analyser documents: the summary is attached to the cached
+    comparison, so the first reader of a (ticker, form) pays for it and every later reader gets
+    it free. Per-user accounting is therefore approximate by construction -- it charges whoever
+    happened to be first.
+    """
+    if not material or not llm.available() or llm_budget.decline_reason(subject):
         return None
     payload = {"ticker": ticker, "form": form, "sections": material}
     messages = [
@@ -232,7 +245,12 @@ def get_filing_diff(ticker: str, request: Request, form: str = Query("10-K"),
     # request. `raw` stays on the cached object and is stripped from the response below.
     if built["available"] and "summary" not in built:
         material, omitted = _summary_material(built["raw"])
-        built["summary"] = _summarise(t, form, material, subject=f"filing-diff:{t}")
+        # The caller, not the ticker. A per-TICKER subject keys the per-user bucket by
+        # the wrong thing entirely: one user viewing twelve tickers would get twelve
+        # separate allowances, and two users viewing the same one would share a single
+        # allowance -- defeating the ceiling in both directions at once.
+        subject = llm_budget.subject_for(user, request)
+        built["summary"] = _summarise(t, form, material, subject=subject)
         built["summaryCovered"] = [m["section"] for m in material]
         built["summaryOmitted"] = omitted
 

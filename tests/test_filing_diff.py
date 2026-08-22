@@ -12,8 +12,19 @@ a comparison that could not be made, every failure of this feature would present
 
 import pytest
 
-from server import config, filing_diff, llm
+from server import config, filing_diff, llm, llm_budget
 from server.routers import filing_diff as router
+
+
+@pytest.fixture(autouse=True)
+def _budget_allows(monkeypatch):
+    """Keep this file offline.
+
+    `_summarise` gates on `llm_budget.decline_reason`, which reads the rate-limit
+    counters out of Postgres. These tests are about the comparison and the model
+    degrading, not about the ceiling -- the tests that ARE about it override this.
+    """
+    monkeypatch.setattr(llm_budget, "decline_reason", lambda subject: None)
 
 
 def make_filing(items, toc=True, running_header=None, part_titles=True):
@@ -524,3 +535,71 @@ def test_rate_limiting_during_the_text_fetch_is_also_handled(monkeypatch):
     monkeypatch.setattr(filing_diff.sec_client, "rag_filing_text", boom)
     out = filing_diff._build("AAPL", "10-K")
     assert out["available"] is False and out["transient"] is True
+
+
+# --- the metered budget ----------------------------------------------------------------------
+
+def test_an_exhausted_budget_stops_the_summary_before_it_spends(monkeypatch):
+    """`llm_budget.note_request` COUNTS a request but does not refuse one -- it ignores the
+    decision `ratelimit.take` returns. The caller-side `decline_reason` check is the only thing
+    that stops an exhausted budget from spending anyway, which is why every other LLM caller
+    here has one. A new metered consumer without it exempts itself from the ceiling.
+    """
+    from server import llm_budget
+    from server.routers import filing_diff as diff_router
+
+    called = []
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "run_tools", lambda *a, **k: called.append(1) or "{}")
+    monkeypatch.setattr(llm_budget, "decline_reason", lambda subject: "over quota today")
+
+    material, _ = diff_router._summary_material(diff_sections())
+    assert material, "the fixture must have something to summarise or this proves nothing"
+    assert diff_router._summarise("AAPL", "10-K", material, subject="user:1") is None
+    assert called == [], "a request was sent despite the budget being spent"
+
+
+def test_an_available_budget_still_lets_the_summary_run(monkeypatch):
+    """The positive control. Without it the test above would pass against a _summarise that
+    never called the model at all."""
+    from server import llm_budget
+    from server.routers import filing_diff as diff_router
+
+    called = []
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm_budget, "decline_reason", lambda subject: None)
+    monkeypatch.setattr(
+        llm, "run_tools",
+        lambda *a, **k: called.append(1) or '{"headline": "h", "points": []}')
+
+    material, _ = diff_router._summary_material(diff_sections())
+    result = diff_router._summarise("AAPL", "10-K", material, subject="user:1")
+    assert called == [1]
+    assert result is not None and result["headline"] == "h"
+
+
+def test_the_summary_is_charged_to_the_caller_not_to_the_ticker(monkeypatch):
+    """A per-ticker subject keys the per-user bucket by the wrong thing in both directions:
+    one user viewing twelve tickers would get twelve separate allowances, and two users
+    viewing the same ticker would share one."""
+    from server import llm_budget
+    from server.routers import filing_diff as diff_router
+
+    seen = {}
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "run_tools", lambda *a, **k: '{"headline": "h", "points": []}')
+    monkeypatch.setattr(llm_budget, "decline_reason",
+                        lambda subject: seen.setdefault("subject", subject) and None)
+    monkeypatch.setattr(config, "FILING_DIFF_ENABLED", True)
+    monkeypatch.setattr(diff_router.sec_client, "available", lambda: True)
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
+        "available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 1,
+        "sections": [], "raw": diff_sections()})
+
+    class Req:
+        client = None
+
+    diff_router.get_filing_diff("AAPL", Req(), form="10-K",
+                                user={"id": "abc-123", "username": "analyst"})
+    assert seen["subject"] == "user:abc-123", (
+        f"charged to {seen['subject']!r} -- the per-user ceiling is keyed by the wrong thing")
