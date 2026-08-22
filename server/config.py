@@ -2063,6 +2063,19 @@ RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
 RL_PASSWORD_RESET_PER_IP = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_IP", 10), 60 * 60)
 RL_PASSWORD_RESET_PER_EMAIL = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_EMAIL", 4), 60 * 60)
 RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
+# A filing comparison is the most expensive UPSTREAM call this terminal makes on a cache miss:
+# a submissions payload (megabytes for a bank -- JPMorgan lists 25,763 filings), then two
+# complete filing documents at 220,000 to 1,400,000 characters each. The store holds 60
+# entries, so walking the 1,513-ticker universe evicts constantly and every request is a miss.
+#
+# The blast radius is what makes this a limit rather than a nicety. SEC's fair-access policy
+# throttles on the User-Agent, and nothing else in sec_client paces general requests -- the one
+# `time.sleep` in that module guards the Form 4 loop only. Getting the deployment's User-Agent
+# blocked takes out the grid, the panels and filing search for EVERY user, not just this route.
+RL_FILING_DIFF_PER_USER = (_env_int("ZLCG_RL_FILING_DIFF_PER_USER", 30), 60 * 60)
+# Bounded and local rather than upstream, so this is looser -- but an export still scans up to
+# COMPLIANCE_EXPORT_MAX_ROWS rows, and an admin can ask for every user at once.
+RL_COMPLIANCE_EXPORT_PER_USER = (_env_int("ZLCG_RL_COMPLIANCE_EXPORT_PER_USER", 60), 60 * 60)
 # D7 (2.8): ciphertext has no length bound today, so an authenticated account can fill the
 # disk arbitrarily cheaply. 64 KiB is generous for an Olm-encrypted chat message -- even a
 # long text run or an attachment reference stays well under a few KB; anything past this is

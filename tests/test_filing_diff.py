@@ -592,6 +592,11 @@ def test_the_summary_is_charged_to_the_caller_not_to_the_ticker(monkeypatch):
                         lambda subject: seen.setdefault("subject", subject) and None)
     monkeypatch.setattr(config, "FILING_DIFF_ENABLED", True)
     monkeypatch.setattr(diff_router.sec_client, "available", lambda: True)
+    # The route's rate limiter reads Postgres; this test is about WHO the summary is charged
+    # to, not about the ceiling, and this file is deliberately offline.
+    monkeypatch.setattr(diff_router.ratelimit, "take",
+                        lambda *a, **k: type("D", (), {"allowed": True,
+                                                       "retry_after_sec": 0})())
     monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
         "available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 1,
         "sections": [], "raw": diff_sections()})

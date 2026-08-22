@@ -462,3 +462,68 @@ def test_recording_start_is_measured_for_the_AI_events_not_the_whole_trail(user_
         "the header reported the auth trail's start, not the AI events'")
     assert "WARNING" in body
     assert "nothing was being recorded" in body
+
+
+# --- rate limiting ---------------------------------------------------------------------------
+
+def test_the_export_is_rate_limited_per_user(user_client, monkeypatch):
+    """An export scans up to COMPLIANCE_EXPORT_MAX_ROWS rows and an admin can ask for every
+    user at once, so it is bounded the way every other repeatable route here is."""
+    monkeypatch.setattr(config, "RL_COMPLIANCE_EXPORT_PER_USER", (2, 3600))
+    assert user_client.get("/api/compliance/export").status_code == 200
+    assert user_client.get("/api/compliance/export").status_code == 200
+    third = user_client.get("/api/compliance/export")
+    assert third.status_code == 429
+    assert "Retry-After" in third.headers
+
+
+def test_a_rate_limited_export_is_recorded(user_client, monkeypatch):
+    """`rate_limited` is an existing registered event -- a refusal nobody can see afterwards
+    is a refusal nobody can distinguish from an outage."""
+    monkeypatch.setattr(config, "RL_COMPLIANCE_EXPORT_PER_USER", (1, 3600))
+    user_client.get("/api/compliance/export")
+    user_client.get("/api/compliance/export")
+    events = audit.recent(limit=20, event="rate_limited")
+    assert any(e["detail"] == "compliance_export" for e in events)
+
+
+def test_the_filing_diff_is_rate_limited_per_user(user_client, monkeypatch):
+    """The most expensive UPSTREAM call the terminal makes on a cache miss -- a submissions
+    payload plus two complete filing documents. SEC throttles on the User-Agent, so being
+    blocked takes out the grid and filing search for every user, not just this route.
+    """
+    from server import filing_diff as core
+    from server.routers import filing_diff as diff_router
+
+    monkeypatch.setattr(config, "RL_FILING_DIFF_PER_USER", (1, 3600))
+    monkeypatch.setattr(diff_router.sec_client, "available", lambda: True)
+    monkeypatch.setattr(core, "build_diff", lambda t, f: {
+        "available": False, "reason": "stubbed", "sections": [], "summary": None,
+        "transient": False, "filingsFound": []})
+
+    first = user_client.get("/api/sec/AAPL/diff")
+    assert first.status_code == 200
+    second = user_client.get("/api/sec/AAPL/diff")
+    assert second.status_code == 429
+    assert "Retry-After" in second.headers
+
+
+def test_the_filing_diff_limit_counts_cache_hits_too(user_client, monkeypatch):
+    """Counted BEFORE the cache is consulted. A limit that only counted misses would let a
+    caller walk the 1,513-ticker universe at full speed -- the store holds 60 entries, so by
+    the time they came back round every one would be a miss again.
+    """
+    from server import filing_diff as core
+    from server.routers import filing_diff as diff_router
+
+    calls = []
+    monkeypatch.setattr(config, "RL_FILING_DIFF_PER_USER", (2, 3600))
+    monkeypatch.setattr(diff_router.sec_client, "available", lambda: True)
+    monkeypatch.setattr(core, "build_diff", lambda t, f: calls.append(1) or {
+        "available": False, "reason": "stubbed", "sections": [], "summary": None,
+        "transient": False, "filingsFound": []})
+
+    user_client.get("/api/sec/AAPL/diff")
+    user_client.get("/api/sec/AAPL/diff")
+    assert user_client.get("/api/sec/AAPL/diff").status_code == 429
+    assert len(calls) == 2, "the third request must be refused before any work is done"

@@ -26,7 +26,8 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
-from server import audit, config, filing_diff, llm, llm_budget, sec_client
+from server import (audit, config, filing_diff, llm, llm_budget, ratelimit,
+                    sec_client)
 from server.auth import get_current_user
 from server.config import UNIVERSE
 
@@ -237,6 +238,18 @@ def get_filing_diff(ticker: str, request: Request, form: str = Query("10-K"),
                             detail=f"form must be one of {list(config.FILING_DIFF_FORMS)}")
     if not sec_client.available():
         raise HTTPException(status_code=503, detail="SEC access is not configured")
+
+    # Charged per user, and BEFORE the cache is consulted on purpose. A limit that only counted
+    # misses would let a caller walk the universe at full speed: the store holds 60 entries, so
+    # by the time they came back round every one of those would be a miss again.
+    limit, window = config.RL_FILING_DIFF_PER_USER
+    actor_id, actor_name = audit.identity(user)
+    decision = ratelimit.take(f"filing_diff:user:{actor_id}", limit=limit, window_sec=window)
+    if not decision.allowed:
+        audit.record("rate_limited", user_id=actor_id, username=actor_name,
+                     detail="filing_diff")
+        raise HTTPException(429, "too many filing comparisons -- slow down",
+                            headers={"Retry-After": str(decision.retry_after_sec)})
 
     built = filing_diff.build_diff(t, form)
 

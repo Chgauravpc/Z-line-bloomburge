@@ -31,7 +31,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from server import audit, config
+from server import audit, config, ratelimit
 from server.auth import get_current_user
 from server.db import get_db
 
@@ -195,6 +195,16 @@ def export_ai_audit(
     """
     if not config.COMPLIANCE_EXPORT_ENABLED:
         raise HTTPException(404, "the compliance export is disabled on this deployment")
+
+    limit, window = config.RL_COMPLIANCE_EXPORT_PER_USER
+    actor_id, actor_name = audit.identity(user)
+    decision = ratelimit.take(f"compliance_export:user:{actor_id}", limit=limit,
+                              window_sec=window)
+    if not decision.allowed:
+        audit.record("rate_limited", user_id=actor_id, username=actor_name,
+                     detail="compliance_export")
+        raise HTTPException(429, "too many exports -- slow down",
+                            headers={"Retry-After": str(decision.retry_after_sec)})
 
     start, end = _window(since, until)
     user_id, subject = _resolve_subject(user, username)
