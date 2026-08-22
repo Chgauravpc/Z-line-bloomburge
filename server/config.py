@@ -1873,6 +1873,37 @@ ANALYSIS_ASK_HISTORY_MAX_MSGS = 20
 ANALYSIS_VALUATION_MAX_PEERS = 12
 ANALYSIS_VALUATION_MIN_PEERS = 3
 
+# Filing diff (server/filing_diff.py, server/routers/filing_diff.py)
+# Gated by a Python constant at router-registration time, the same way SEC/MODELING/ANALYSIS
+# are. One diff costs two full filing fetches -- a 10-K runs 220,000-670,000 characters of
+# converted text -- so the store below matters more than most: without it, every panel render
+# would re-fetch both documents from EDGAR.
+FILING_DIFF_ENABLED = _env_bool("ZLCG_FILING_DIFF_ENABLED", True)
+FILING_DIFF_FORMS = ("10-K", "10-Q")
+FILING_DIFF_CACHE_TTL_SEC = 6 * 60 * 60
+# Bounded and keyed on (ticker, form), which is user-supplied input -- so it lives in a
+# KeyedTTLStore rather than cache.py's TTLCache, for the reason analysis_store.py's docstring
+# spells out and rule 3.7 states.
+FILING_DIFF_STORE_MAX_ENTRIES = 60
+# What one API response may carry back per section. Coca-Cola's 10-K produces 413 added and 436
+# removed sentences in its financial statements alone; returning all of them would be a
+# multi-megabyte payload nobody reads.
+FILING_DIFF_MAX_PASSAGES_PER_SECTION = 12
+FILING_DIFF_MAX_PASSAGE_CHARS = 1200
+# What the summariser is shown. Measured against the sample: the four sections a reader cares
+# about (Business, Risk Factors, MD&A, Legal Proceedings) fit inside this comfortably, and the
+# financial-statement churn that would otherwise crowd them out does not.
+FILING_DIFF_SUMMARY_MAX_CHARS = 24_000
+FILING_DIFF_SUMMARY_MAX_SECTIONS = 6
+# The model returns as many points as it finds interesting -- twenty, on a real Apple 10-K
+# comparison, every one of them citing a real passage. That is not wrong, just unreadable, so
+# the response shows the first few and SAYS how many it held back rather than silently trimming.
+FILING_DIFF_SUMMARY_MAX_POINTS = 10
+# What the AI console's `get_filing_changes` hands back. Tool results go into the transcript on
+# every subsequent round (ARCHITECTURE.md section 7), so an uncapped diff would be re-sent with
+# every follow-up question until the context filled.
+FILING_DIFF_COPILOT_MAX_SECTIONS = 5
+
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.

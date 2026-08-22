@@ -94,6 +94,7 @@ PROTECTED = [
     ("GET", "/api/puc/{state}/search", "/api/puc/CA/search", {}),
     ("GET", "/api/puc/{state}/{docket_id}", "/api/puc/CA/DOCKET-1", {}),
     ("GET", "/api/sec/{ticker}", "/api/sec/AAPL", {}),
+    ("GET", "/api/sec/{ticker}/diff", "/api/sec/AAPL/diff", {}),
     ("GET", "/api/stream/health", "/api/stream/health", {}),
     ("GET", "/api/universe", "/api/universe", {}),
     ("GET", "/api/users", "/api/users", {}),

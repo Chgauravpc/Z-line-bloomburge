@@ -105,15 +105,6 @@ class AskBody(BaseModel):
     history: list[AnalysisTurn] = []
 
 
-def _strip_code_fence(text: str) -> str:
-    t = text.strip()
-    if t.startswith("```"):
-        t = t.strip("`")
-        if t.lower().startswith("json"):
-            t = t[4:]
-    return t.strip()
-
-
 def _news_for(ticker: str) -> list[dict]:
     t = ticker.upper()
     items = [n for n in (cache.get("news:ticker") or []) if t in (n.get("tickers") or [])]
@@ -180,11 +171,10 @@ def _narrate(ticker, quant, ratios, news, filings, subject: str) -> dict | None:
         return None
     if not raw:
         return None
-    try:
-        return json.loads(_strip_code_fence(raw))
-    except (ValueError, TypeError):
+    parsed = llm.json_object(raw)
+    if parsed is None:
         log.warning("analysis narration returned unparseable JSON: %s", raw[:300])
-        return None
+    return parsed
 
 
 def _ai_confidence(quant: list[dict], ratios: list[dict], narration_ok: bool) -> dict:
@@ -251,11 +241,10 @@ def _counter_case(ticker, quant, ratios, scores, narrative, filings, news, subje
         return None
     if not raw:
         return None
-    try:
-        return json.loads(_strip_code_fence(raw))
-    except (ValueError, TypeError):
+    parsed = llm.json_object(raw)
+    if parsed is None:
         log.warning("counter-case returned unparseable JSON: %s", raw[:300])
-        return None
+    return parsed
 
 
 _EVIDENCE_KINDS = ("quant", "ratio", "filing", "news")

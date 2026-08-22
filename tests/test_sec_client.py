@@ -1139,3 +1139,130 @@ def test_an_empty_payload_carries_no_summary_to_argue_about(monkeypatch):
     "0 of 0 figures, None%" on top of that would be a claim about nothing."""
     facts = _served_facts(monkeypatch, {"Assets": {"units": {"USD": _recent_quarters([1.0])}}})
     assert facts == {}
+
+
+# --- filing_series: the corpus a comparison needs (A6) ---------------------------------------
+#
+# Offline: every _get is monkeypatched. The three cases below are the three filer shapes
+# measured against live EDGAR, and they are genuinely different code paths:
+#
+#   Apple    four consecutive 10-Ks sit in `recent`            -> no extra request
+#   JPMorgan `recent` spans one year and holds ONE 10-K; the   -> atom feed + one chunk fetch
+#            prior one is in one of 69 paginated chunk files
+#   XOM      the ticker resolves to a holding company with     -> fewer than two, and saying so
+#            28 filings and no 10-K at all
+
+def _submissions(forms, files=None):
+    n = len(forms)
+    return {
+        "filings": {
+            "recent": {
+                "form": [f[0] for f in forms],
+                "filingDate": [f[1] for f in forms],
+                "accessionNumber": [f[2] for f in forms],
+                "primaryDocument": [f[3] for f in forms],
+                "reportDate": [""] * n, "acceptanceDateTime": [""] * n,
+                "items": [""] * n, "primaryDocDescription": [""] * n,
+            },
+            "files": files or [],
+        },
+        "tickers": ["TEST"],
+    }
+
+
+@pytest.fixture
+def cik(monkeypatch):
+    monkeypatch.setattr(sec_client, "_cik", lambda t: "0000000123")
+    monkeypatch.setattr(sec_client, "_archive_cik", lambda t, c, a: c)
+
+
+def test_filing_series_reads_two_filings_out_of_recent(cik, monkeypatch):
+    payload = _submissions([
+        ("10-Q", "2026-05-01", "0000-4", "q2.htm"),
+        ("10-K", "2026-02-01", "0000-3", "k26.htm"),
+        ("8-K", "2025-06-01", "0000-2", "e.htm"),
+        ("10-K", "2025-02-01", "0000-1", "k25.htm"),
+    ])
+    monkeypatch.setattr(sec_client, "_get", lambda url, **kw: payload)
+    rows = sec_client.filing_series("TEST", "10-K", 2)
+    assert [r["filed"] for r in rows] == ["2026-02-01", "2025-02-01"]
+    assert [r["doc"] for r in rows] == ["k26.htm", "k25.htm"]
+    assert rows[0]["url"].endswith("/00003/k26.htm")
+
+
+def test_filing_series_ignores_the_forty_row_display_cap(cik, monkeypatch):
+    """`filings` is truncated to _RECENT_MAX for display. Measured against live EDGAR those 40
+    rows contained ZERO 10-Ks for AAPL, NVDA, JPM and XOM alike -- JPMorgan files so heavily
+    that 40 rows spans a single day -- so a series built from them would always come up empty.
+    """
+    rows = ([("4", f"2026-08-{d:02d}", f"0000-f{d}", "f.htm") for d in range(1, 46)]
+            + [("10-K", "2026-02-01", "0000-3", "k26.htm"),
+               ("10-K", "2025-02-01", "0000-1", "k25.htm")])
+    assert len(rows) > sec_client._RECENT_MAX
+    payload = _submissions(rows)
+    monkeypatch.setattr(sec_client, "_get", lambda url, **kw: payload)
+    assert len(sec_client.filing_series("TEST", "10-K", 2)) == 2
+
+
+def test_filing_series_falls_back_to_the_atom_feed_and_one_chunk(cik, monkeypatch):
+    """JPMorgan's shape: one 10-K in `recent`, the prior one in a paginated chunk. The atom
+    feed names it in one request; the chunk whose date range covers it supplies the primary
+    document, so this is two extra fetches rather than a walk through 69 files."""
+    payload = _submissions(
+        [("10-K", "2026-02-13", "0000-new", "k26.htm")],
+        files=[{"name": "CIK-001.json", "filingFrom": "2025-06-01", "filingTo": "2025-12-31"},
+               {"name": "CIK-002.json", "filingFrom": "2025-01-01", "filingTo": "2025-05-31"}])
+    chunk = {"accessionNumber": ["0000-old", "0000-other"],
+             "primaryDocument": ["k25.htm", "x.htm"]}
+    atom = ("<entry><accession-nunber>0000-old</accession-nunber>"
+            "<filing-date>2025-02-14</filing-date></entry>")
+    fetched = []
+
+    def fake_get(url, **kw):
+        fetched.append(url)
+        if "browse-edgar" in url:
+            return atom
+        if "CIK-002.json" in url:
+            return chunk
+        if "CIK-001.json" in url:
+            raise AssertionError("fetched a chunk whose date range does not cover the filing")
+        return payload
+
+    monkeypatch.setattr(sec_client, "_get", fake_get)
+    rows = sec_client.filing_series("TEST", "10-K", 2)
+    assert [r["filed"] for r in rows] == ["2026-02-13", "2025-02-14"]
+    assert rows[1]["doc"] == "k25.htm"
+    assert sum(1 for u in fetched if "CIK-00" in u) == 1
+
+
+def test_filing_series_returns_what_it_has_when_the_filer_has_only_one(cik, monkeypatch):
+    payload = _submissions([("10-K", "2026-02-01", "0000-3", "k26.htm")])
+    monkeypatch.setattr(sec_client, "_get",
+                        lambda url, **kw: "" if "browse-edgar" in url else payload)
+    assert len(sec_client.filing_series("TEST", "10-K", 2)) == 1
+
+
+def test_filing_series_returns_nothing_for_a_filer_with_no_such_form(cik, monkeypatch):
+    """ExxonMobil's ticker now resolves to ExxonMobil Holdings Corp: 28 filings, no 10-K."""
+    payload = _submissions([("8-K", "2026-07-01", "0000-1", "e.htm")])
+    monkeypatch.setattr(sec_client, "_get",
+                        lambda url, **kw: "" if "browse-edgar" in url else payload)
+    assert sec_client.filing_series("TEST", "10-K", 2) == []
+
+
+def test_filing_series_excludes_amendments(cik, monkeypatch):
+    """A 10-K/A restates part of the original. Comparing one against the previous annual
+    report reports every unamended item as deleted."""
+    payload = _submissions([
+        ("10-K/A", "2026-03-01", "0000-a", "amend.htm"),
+        ("10-K", "2026-02-01", "0000-3", "k26.htm"),
+        ("10-K", "2025-02-01", "0000-1", "k25.htm"),
+    ])
+    monkeypatch.setattr(sec_client, "_get", lambda url, **kw: payload)
+    rows = sec_client.filing_series("TEST", "10-K", 2)
+    assert [r["doc"] for r in rows] == ["k26.htm", "k25.htm"]
+
+
+def test_filing_series_is_empty_without_a_cik(monkeypatch):
+    monkeypatch.setattr(sec_client, "_cik", lambda t: None)
+    assert sec_client.filing_series("NOPE", "10-K", 2) == []

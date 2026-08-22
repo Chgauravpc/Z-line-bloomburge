@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
 from server import (
-    config, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
+    config, ferc_sql, ferc_store, filing_diff, llm, llm_budget, rag_index, sec_client,
     stream_client, yf_client,
 )
 from server.routers import news as news_router
@@ -483,6 +483,46 @@ def search_filings(ticker: str, query: str) -> str:
     })
 
 
+def get_filing_changes(ticker: str, form: str = "10-K") -> str:
+    """Compare a company's two most recent filings of the same form and report what changed
+    between them, section by section (Business, Risk Factors, MD&A and the rest). Returns the
+    sentences that were added, removed or reworded, computed by a text diff rather than by a
+    model. Call this for 'what changed', 'what is new in the latest 10-K', 'did they add a
+    risk factor' questions. It says plainly when a filer has only one filing of that form,
+    which is NOT the same as nothing having changed."""
+    t = ticker.upper().strip()
+    if t not in _UNIVERSE_BY_TICKER:
+        return f"{t} is not in this terminal's universe, so its filings are not fetched here"
+    if form not in config.FILING_DIFF_FORMS:
+        return f"form must be one of {list(config.FILING_DIFF_FORMS)}"
+
+    result = filing_diff.build_diff(t, form)
+    if not result["available"]:
+        # Spelled out for the model because this is the one answer it is most likely to soften
+        # into "no material changes", which would turn every outage into a reassuring finding.
+        return str({
+            "available": False,
+            "reason": result["reason"],
+            "note": "a comparison could NOT be made. Say so plainly. This is not a finding "
+                    "that the filing is unchanged and must not be reported as one.",
+        })
+
+    changed = [s for s in result["sections"]
+               if s["status"] not in ("unchanged", "reordered")]
+    changed.sort(key=lambda s: -(s["counts"]["added"] + s["counts"]["removed"]
+                                 + s["counts"]["edited"]))
+    return str({
+        "available": True,
+        "comparing": result["comparing"],
+        "sectionsChanged": result["sectionsChanged"],
+        "sectionsCompared": result["sectionsCompared"],
+        "sections": changed[:config.FILING_DIFF_COPILOT_MAX_SECTIONS],
+        "note": "every passage here is as-filed text produced by a text diff -- quote it and "
+                "cite the section and both filing dates, do not endorse it or explain the "
+                "company's motive. A section marked truncated has more changes than are listed.",
+    })
+
+
 TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -714,12 +754,44 @@ SEC_FILING_TOOL_SCHEMAS = [
     },
 ]
 
+# Its own list, gated by its own flag, because the roster test asserts every DECLARED tool has
+# an implementation -- advertising this one while ZLCG_FILING_DIFF_ENABLED is off would offer
+# the model a tool that fails inside the loop as a string it has to interpret.
+FILING_DIFF_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_filing_changes",
+            "description": (
+                "Compare a company's two most recent filings of the same form and report "
+                "what changed between them, section by section (Business, Risk Factors, "
+                "MD&A and the rest). Returns the sentences that were added, removed or "
+                "reworded, computed by a text diff rather than by a model. Call this for "
+                "'what changed', 'what is new in the latest 10-K', 'did they add a risk "
+                "factor' questions. It says plainly when a filer has only one filing of "
+                "that form, which is NOT the same as nothing having changed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. NVDA"},
+                    "form": {"type": "string", "enum": ["10-K", "10-Q"],
+                             "description": "Which form to compare. Defaults to 10-K."},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+]
+
 _FILINGS_TOOL_ENABLED = sec_client.available()
 
 if config.FERC_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + FERC_TOOL_SCHEMAS
 if _FILINGS_TOOL_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + SEC_FILING_TOOL_SCHEMAS
+    if config.FILING_DIFF_ENABLED:
+        TOOL_SCHEMAS = TOOL_SCHEMAS + FILING_DIFF_TOOL_SCHEMAS
 
 TOOL_FNS = {
     "get_quote": get_quote,
@@ -736,6 +808,8 @@ if config.FERC_ENABLED:
     TOOL_FNS["query_ferc_sql"] = query_ferc_sql
 if _FILINGS_TOOL_ENABLED:
     TOOL_FNS["search_filings"] = search_filings
+    if config.FILING_DIFF_ENABLED:
+        TOOL_FNS["get_filing_changes"] = get_filing_changes
 
 
 @router.post("/api/copilot")

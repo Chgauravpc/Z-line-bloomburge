@@ -203,3 +203,68 @@ def run_tools(messages: list, tools: list, tool_fns: dict, *, subject: str,
 
     log.warning("tool loop hit max_rounds=%d without a final answer", max_rounds)
     return None
+
+
+def json_object(text: str | None) -> dict | None:
+    """Parse the JSON object out of a model response, or return None.
+
+    Every caller that asks a model for JSON needs this, and each one used to carry its own
+    fence-stripper. There is one here now because the naive version is not enough in practice:
+    models in this chain wrap the object in a code fence, and they also narrate before it.
+    Measured against the real model on a real filing diff, an answer whose twenty citations were
+    every one of them valid was thrown away because a sentence of preamble preceded the brace.
+
+    So: try the whole string, then the fenced body, then the first balanced object in it. The
+    brace matching is string-aware, because filing text is full of braces and quotation marks.
+    """
+    if not text:
+        return None
+    candidates = [text.strip()]
+
+    fenced = text.strip()
+    if fenced.startswith("```"):
+        fenced = fenced.strip("`")
+        if fenced.lower().startswith("json"):
+            fenced = fenced[4:]
+        candidates.append(fenced.strip())
+
+    extracted = _first_json_object(text)
+    if extracted:
+        candidates.append(extracted)
+
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _first_json_object(text: str) -> str | None:
+    start = text.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escaped = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i + 1]
+    return None

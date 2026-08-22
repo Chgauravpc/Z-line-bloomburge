@@ -1366,6 +1366,122 @@ def rag_filing_text(doc: dict) -> str:
     return _filing_to_text(html)
 
 
+# --- Consecutive filings of one form (the corpus a diff needs) ------------------------------
+#
+# `rag_filing_docs` above returns `keyForms`, which holds exactly ONE row per form slot. That is
+# right for search -- one representative 10-K is what a passage lookup wants -- and structurally
+# useless for a comparison, which needs two. Nor does the cached `filings` list help: it is
+# capped at _RECENT_MAX (40) rows, and measured against live EDGAR, 40 rows contained ZERO 10-Ks
+# for AAPL, NVDA, JPM and XOM alike. JPMorgan files so heavily that 40 rows spans a single day.
+#
+# So this reads the FULL `recent` list, and falls back to EDGAR's form-filtered browse endpoint
+# for filers whose `recent` window is shorter than their filing cycle. Measured: `recent` holds
+# four consecutive 10-Ks for Apple (no extra request), and exactly one for JPMorgan, whose prior
+# 10-K sits in one of 69 paginated chunk files.
+_FORM_SERIES_ATOM_MAX = 10
+
+
+def _series_from_recent(data: dict, form: str, limit: int) -> list[dict]:
+    recent = ((data.get("filings") or {}).get("recent")) or {}
+    forms = recent.get("form") or []
+
+    def col(name):
+        vals = recent.get(name) or []
+        return list(vals) + [""] * (len(forms) - len(vals))
+
+    out = []
+    for f, filed, accn, doc in zip(forms, col("filingDate"), col("accessionNumber"),
+                                   col("primaryDocument")):
+        # Amendments are excluded deliberately. A 10-K/A restates part of the original, so
+        # diffing one against the previous annual report compares an amendment to a full
+        # filing and reports the unamended items as deleted.
+        if f != form or not doc:
+            continue
+        out.append({"accession": accn, "form": f, "filed": filed, "doc": doc})
+        if len(out) >= limit:
+            break
+    return out
+
+
+_ATOM_ENTRY_RE = re.compile(
+    r"<accession-n\w*>([^<]+)</accession-n\w*>.*?<filing-date>([^<]+)</filing-date>",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _series_from_atom(cik: str, form: str, limit: int) -> list[tuple[str, str]]:
+    """Accession numbers and dates for one form, newest first. One request, no pagination.
+
+    The atom feed does not name the primary document, which is why the caller still has to find
+    each filing's row -- but it turns "walk up to 69 chunk files looking for a 10-K" into "fetch
+    the one chunk whose date range covers this filing".
+    """
+    txt = _get(f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&CIK={cik}"
+               f"&type={quote(form)}&dateb=&owner=include&count={_FORM_SERIES_ATOM_MAX}"
+               "&output=atom", json=False)
+    if not isinstance(txt, str):
+        return []
+    seen = []
+    for accn, filed in _ATOM_ENTRY_RE.findall(txt):
+        accn, filed = accn.strip(), filed.strip()
+        if accn and filed and (accn, filed) not in seen:
+            seen.append((accn, filed))
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+def _primary_document(data: dict, cik: str, accn: str, filed: str) -> str | None:
+    """The primary document for one filing, from the paginated submissions chunk covering its
+    filing date. Chunk metadata carries filingFrom/filingTo, so this is a single targeted fetch
+    rather than a walk."""
+    for chunk in ((data.get("filings") or {}).get("files") or []):
+        if not ((chunk.get("filingFrom") or "") <= filed <= (chunk.get("filingTo") or "")):
+            continue
+        payload = _get(f"{_SEC}/submissions/{chunk.get('name')}")
+        if not isinstance(payload, dict):
+            return None
+        for a, doc in zip(payload.get("accessionNumber") or [],
+                          payload.get("primaryDocument") or []):
+            if a == accn:
+                return doc or None
+        return None
+    return None
+
+
+def filing_series(ticker: str, form: str, limit: int = 2) -> list[dict]:
+    """The most recent `limit` filings of one form type, newest first.
+
+    Returns fewer than `limit` -- possibly zero -- when the filer has not filed that many. That
+    is a real and common answer, not an error: ExxonMobil's ticker now resolves to a holding
+    company with 28 filings and no 10-K at all. A caller must report the shortfall rather than
+    comparing whatever it happened to get.
+    """
+    cik = _cik(ticker)
+    if not cik:
+        return []
+    data = _get(f"{_SEC}/submissions/CIK{cik}.json")
+    if not isinstance(data, dict):
+        return []
+
+    rows = _series_from_recent(data, form, limit)
+    if len(rows) < limit:
+        have = {r["accession"] for r in rows}
+        for accn, filed in _series_from_atom(cik, form, limit):
+            if len(rows) >= limit or accn in have:
+                continue
+            doc = _primary_document(data, cik, accn, filed)
+            if doc:
+                rows.append({"accession": accn, "form": form, "filed": filed, "doc": doc})
+        rows.sort(key=lambda r: r["filed"], reverse=True)
+        rows = rows[:limit]
+
+    archive_cik = _archive_cik(ticker, cik, [r["accession"] for r in rows])
+    for r in rows:
+        r["cik"] = archive_cik
+        r["url"] = _archive_url(archive_cik, r["accession"], r["doc"])
+    return rows
+
+
 _SEG_REPORT_RE = re.compile(r"disaggregat|segment|geograph", re.I)
 
 # Filers name an R-file "<NOTE TITLE> - <the specific table> (Details)", so the part after the
