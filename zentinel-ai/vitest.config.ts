@@ -7,7 +7,10 @@ import tsconfigPaths from "vite-tsconfig-paths";
 export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
+    // Stays "node" for everything. The one suite that needs a DOM declares
+    // `// @vitest-environment jsdom` in its own docblock, so component tests do not put every
+    // other file on a different runtime.
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });
