@@ -130,7 +130,7 @@ These are not style preferences. Each one is a bug this repo already shipped and
 
 ### 5.1 Why it was chosen, and what it fixed
 
-Issue #37 (Modeling Agent v2) is **delivered**: fifteen model types, all reachable, all building
+Issue #37 (Modeling Agent v2) is **delivered**: nineteen model types, all reachable, all building
 workbooks of live formulas, and green throughout. What follows was not a continuation of that
 roadmap — it was the gaps that survived it, each re-verified by grep at `f1efec5`:
 
@@ -656,8 +656,8 @@ helps (C). Revisit after both.
 
 | Item | State | Notes |
 | --- | --- | --- |
-| Issue #37 — Modeling Agent v2 | ✅ Delivered | 15 types, all reachable |
-| P0-a land `feat/statements-reachable-and-ebitda` | ⏳ PR #58 | Down to ONE commit (`619b5f2`) -- #53/#55/#56 landed the rest. Conflicts with `main` resolved, mergeable, CI green. Merging is a human's call |
+| Issue #37 — Modeling Agent v2 | ✅ Delivered, issue CLOSED 2026-08-22 | **19** types, all reachable -- 17 advertised in `_spec_doc()`, `comps` and `ratios` through their own tools. Closed after re-verifying every claim in the issue against the code rather than against this ledger; the closing comment records the two things from it that are still true (seven Excel functions on its §3 list are unused by any template, and options pricing is excluded on the merits, not pending) |
+| P0-a land `feat/statements-reachable-and-ebitda` | ✅ Done | **PR #58 merged 2026-07-26**, carrying the last commit (`619b5f2`, sweep waterfall reconciliation and the lost-revolver report) after #53/#55/#56 landed the rest. The row sat on `⏳ PR #58` for a month after the merge -- a pending marker on finished work sends the next reader to redo it, which is the one failure a ledger exists to prevent |
 | P0-b interest decision written into `MODELING.md` | ✅ Done | `MODELING.md` §3b — the chain drawn edge by edge, plus the two cycle traps and the pre-interest trap |
 | P0-c interest-vs-tranches conflict rule | ✅ Done | Resolved by construction: the interest ROW is driven by the schedule rather than competing with it, so there are never two sources |
 | P0-e three-statement forecast column | ✅ Done | Totals stop where the drivers do; links still project; omission names the blocking rows. Reopened by sub-plan A, which supplied the missing liability driver |
