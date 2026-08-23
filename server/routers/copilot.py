@@ -534,9 +534,16 @@ def get_filing_changes(ticker: str, form: str = "10-K") -> str:
         "sectionsChanged": result["sectionsChanged"],
         "sectionsCompared": result["sectionsCompared"],
         "sections": changed[:config.FILING_DIFF_COPILOT_MAX_SECTIONS],
-        "note": "every passage here is as-filed text produced by a text diff -- quote it and "
-                "cite the section and both filing dates, do not endorse it or explain the "
-                "company's motive. A section marked truncated has more changes than are listed.",
+        # ONE terse clause, matching search_filings above, and that is a correctness
+        # requirement rather than tidiness. Driven against the real model, the previous
+        # three-sentence version was echoed VERBATIM as the closing line of the user's answer
+        # -- so the reader was told to "quote it and cite the section and both filing dates",
+        # which is an instruction to the model and nonsense addressed to a person. The longer
+        # and more imperative a note, the more it reads to the model like prose worth
+        # reproducing. The truncation caveat moved out entirely: every section already carries
+        # a `truncated` boolean, so explaining it in prose was both redundant and echo-bait.
+        "note": "as-filed text from a text diff; attribute to the filing and both dates, "
+                "never endorse it",
     })
 
 

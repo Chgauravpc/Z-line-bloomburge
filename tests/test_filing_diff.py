@@ -10,6 +10,8 @@ An empty diff reads as a finding -- a reassuring one -- and if it were allowed t
 a comparison that could not be made, every failure of this feature would present as good news.
 """
 
+import ast
+
 import pytest
 
 from server import config, filing_diff, llm, llm_budget
@@ -608,3 +610,54 @@ def test_the_summary_is_charged_to_the_caller_not_to_the_ticker(monkeypatch):
                                 user={"id": "abc-123", "username": "analyst"})
     assert seen["subject"] == "user:abc-123", (
         f"charged to {seen['subject']!r} -- the per-user ceiling is keyed by the wrong thing")
+
+
+# --- the tool result's own prose -------------------------------------------------------------
+
+def test_the_copilot_notes_are_terse_enough_not_to_be_echoed(monkeypatch):
+    """A tool-result `note` is guidance for the MODEL, and a long imperative one gets
+    reproduced as prose for the user.
+
+    Found by driving the real model rather than by reading the code: the first version of this
+    note closed the user's answer verbatim -- "quote it and cite the section and both filing
+    dates, do not endorse it or explain the company's motive" -- which is an instruction to the
+    model and nonsense addressed to a person. Pinned against the old text the way the roster
+    pins from the tool-description fixes are, because nothing else here would catch it: the
+    unit tests all stub `build_diff` and never see a model at all.
+    """
+    from server.routers import copilot
+
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
+        "available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 1,
+        "sections": [{"key": "Part I Item 1A", "title": "Risk Factors", "status": "changed",
+                      "counts": {"added": 1, "removed": 0, "edited": 0}}]})
+    out = copilot.get_filing_changes("AAPL", "10-K")
+
+    # The tool returns a stringified dict by design; literal_eval reads it back
+    # without the hazards of eval.
+    note = ast.literal_eval(out)["note"]
+    assert "quote it and cite the section" not in note
+    assert "explain the company" not in note
+    assert "marked truncated" not in note, (
+        "every section already carries a `truncated` boolean; explaining it in prose is both "
+        "redundant and something the model reproduces")
+    assert note.count(".") <= 1, f"a multi-sentence note reads as prose to copy: {note!r}"
+    assert len(note) <= 120, f"note is {len(note)} chars -- the house style is one clause"
+
+
+def test_the_unavailable_note_keeps_its_force():
+    """The counterweight to the test above. This note is deliberately emphatic and must stay
+    that way: its job is to stop the model softening "we could not fetch the prior filing" into
+    "no material changes", which is the single worst answer this feature can give.
+    """
+    from server.routers import copilot
+
+    original = filing_diff.build_diff
+    try:
+        filing_diff.build_diff = lambda t, f: {
+            "available": False, "reason": "AAPL has 1 10-K on file", "sections": []}
+        note = ast.literal_eval(copilot.get_filing_changes("AAPL", "10-K"))["note"]
+    finally:
+        filing_diff.build_diff = original
+    assert "could NOT be made" in note
+    assert "must not be reported as one" in note
