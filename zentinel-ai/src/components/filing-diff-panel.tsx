@@ -165,7 +165,20 @@ export function FilingDiffPanel({ symbol }: { symbol: string }) {
 
   // Past this point `data` is the available shape -- narrowed by the view state above, which
   // TypeScript cannot see through, so this reasserts it rather than re-deriving it.
-  if (!data || !data.available) return shell(null);
+  //
+  // Unreachable today: every remaining view state is derived from an available response. It
+  // says something rather than rendering an empty panel because a blank panel asserts "nothing
+  // here", which is the silent fourth state rule 3.3 exists to forbid -- and if a later edit to
+  // viewStateFor ever made this reachable, a wrong answer is far cheaper to notice than a
+  // convincing empty one.
+  if (!data || !data.available) {
+    return shell(
+      <p className="p-4 text-[11px] text-muted-foreground">
+        This comparison could not be displayed. Reload the page; if it persists, the response shape
+        and this panel have diverged.
+      </p>,
+    );
+  }
   const changed = view.kind === "changes" ? view.changed : [];
 
   return shell(
