@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { AppShell } from "@/components/app-shell";
 import { ChartPanel } from "@/components/chart-panel";
 import { SecPanel } from "@/components/sec-panel";
+import { FilingDiffPanel } from "@/components/filing-diff-panel";
 import { OptionsPanel } from "@/components/options-panel";
 import { OrderTicket } from "@/components/order-ticket";
 import { useUniverse } from "@/hooks/use-universe";
@@ -72,6 +73,7 @@ function CompanyPage() {
         <div className="col-span-12 xl:col-span-8 flex flex-col gap-4">
           <ChartPanel symbol={sym} />
           <SecPanel symbol={sym} />
+          <FilingDiffPanel symbol={sym} />
 
           {relevantNews.length > 0 && (
             <section className="rounded-lg border border-hairline bg-card">

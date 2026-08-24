@@ -1873,6 +1873,56 @@ ANALYSIS_ASK_HISTORY_MAX_MSGS = 20
 ANALYSIS_VALUATION_MAX_PEERS = 12
 ANALYSIS_VALUATION_MIN_PEERS = 3
 
+# Filing diff (server/filing_diff.py, server/routers/filing_diff.py)
+# Gated by a Python constant at router-registration time, the same way SEC/MODELING/ANALYSIS
+# are. One diff costs two full filing fetches -- a 10-K runs 220,000-670,000 characters of
+# converted text -- so the store below matters more than most: without it, every panel render
+# would re-fetch both documents from EDGAR.
+FILING_DIFF_ENABLED = _env_bool("ZLCG_FILING_DIFF_ENABLED", True)
+FILING_DIFF_FORMS = ("10-K", "10-Q")
+FILING_DIFF_CACHE_TTL_SEC = 6 * 60 * 60
+# Bounded and keyed on (ticker, form), which is user-supplied input -- so it lives in a
+# KeyedTTLStore rather than cache.py's TTLCache, for the reason analysis_store.py's docstring
+# spells out and rule 3.7 states.
+FILING_DIFF_STORE_MAX_ENTRIES = 60
+# What one API response may carry back per section. Coca-Cola's 10-K produces 413 added and 436
+# removed sentences in its financial statements alone; returning all of them would be a
+# multi-megabyte payload nobody reads.
+FILING_DIFF_MAX_PASSAGES_PER_SECTION = 12
+FILING_DIFF_MAX_PASSAGE_CHARS = 1200
+# What the summariser is shown. Measured against the sample: the four sections a reader cares
+# about (Business, Risk Factors, MD&A, Legal Proceedings) fit inside this comfortably, and the
+# financial-statement churn that would otherwise crowd them out does not.
+FILING_DIFF_SUMMARY_MAX_CHARS = 24_000
+FILING_DIFF_SUMMARY_MAX_SECTIONS = 6
+# The model returns as many points as it finds interesting -- twenty, on a real Apple 10-K
+# comparison, every one of them citing a real passage. That is not wrong, just unreadable, so
+# the response shows the first few and SAYS how many it held back rather than silently trimming.
+FILING_DIFF_SUMMARY_MAX_POINTS = 10
+# What the AI console's `get_filing_changes` hands back. Tool results go into the transcript on
+# every subsequent round (ARCHITECTURE.md section 7), so an uncapped diff would be re-sent with
+# every follow-up question until the context filled.
+FILING_DIFF_COPILOT_MAX_SECTIONS = 5
+
+# ...and a ceiling on the VOLUME behind those sections, which the section count alone does not
+# give. Each section can carry 12 added + 12 removed passages of up to
+# FILING_DIFF_MAX_PASSAGE_CHARS plus 12 edit PAIRS, so five sections is comfortably 250 KB --
+# appended to `messages` and re-sent on every subsequent round, which is precisely the
+# "re-sent with every follow-up question until the context filled" failure the section cap was
+# introduced to stop. The HTTP route has budgeted its summariser at 24,000 chars since it was
+# written; the tool path had no equivalent.
+FILING_DIFF_COPILOT_MAX_CHARS = _env_int("ZLCG_FILING_DIFF_COPILOT_MAX_CHARS", 24_000)
+
+# Compliance audit export (A7, server/routers/compliance.py)
+# A record of who used the AI surfaces, when and on what basis -- never the questions asked or
+# the answers given, which is server/audit.py's standing doctrine rather than a choice made
+# here. Gated the same way ANALYSIS and MODELING are.
+COMPLIANCE_EXPORT_ENABLED = _env_bool("ZLCG_COMPLIANCE_EXPORT_ENABLED", True)
+COMPLIANCE_EXPORT_DEFAULT_DAYS = 90
+# A hard row cap, and the export SAYS when it hits one. A truncated compliance record that does
+# not admit to being truncated is worse than no export: it reads as the complete answer.
+COMPLIANCE_EXPORT_MAX_ROWS = 5000
+
 # Modeling copilot (server/modeling/, server/routers/model_copilot.py)
 # Uploads are parsed in memory and never written to disk, so the caps below are the only
 # thing bounding what one request can allocate.
@@ -2022,6 +2072,37 @@ RL_KEYS_CLAIM_PER_USER = (60, 60 * 60)
 RL_PASSWORD_RESET_PER_IP = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_IP", 10), 60 * 60)
 RL_PASSWORD_RESET_PER_EMAIL = (_env_int("ZLCG_RL_PASSWORD_RESET_PER_EMAIL", 4), 60 * 60)
 RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
+# A filing comparison is the most expensive UPSTREAM call this terminal makes on a cache miss:
+# a submissions payload (megabytes for a bank -- JPMorgan lists 25,763 filings), then two
+# complete filing documents at 220,000 to 1,400,000 characters each. The store holds 60
+# entries, so walking the 1,513-ticker universe evicts constantly and every request is a miss.
+#
+# The blast radius is what makes this a limit rather than a nicety. SEC's fair-access policy
+# throttles on the User-Agent, and nothing else in sec_client paces general requests -- the one
+# `time.sleep` in that module guards the Form 4 loop only. Getting the deployment's User-Agent
+# blocked takes out the grid, the panels and filing search for EVERY user, not just this route.
+#
+# 120/hour, raised from an initial 30 once the cost was MEASURED against SEC's actual limit
+# rather than guessed at. Fair access is 10 requests/second; a comparison costs 3 SEC requests
+# in the ordinary case (submissions JSON plus two filing documents) and 5 in the worst
+# (JPMorgan-shaped: plus the browse-edgar atom and one paginated chunk). So:
+#
+#      30/hr ->  90-150 SEC requests/hr = 0.03-0.04 req/s (0.4% of fair access)
+#     120/hr -> 360-600 SEC requests/hr = 0.10-0.17 req/s (1.7% of fair access)
+#
+# 30 sat two orders of magnitude below the constraint it was protecting, and it cut across a
+# real use: a sector sweep is 30-60 tickers, so anyone comparing an industry group hit the
+# limit mid-sweep. 120 allows two full sweeps an hour and still leaves the User-Agent nowhere
+# near being throttled.
+#
+# What this still does NOT bound is the AGGREGATE -- it is per user, so ten people sweeping at
+# once is 1,200 comparisons an hour. Closing that needs an account-wide ceiling beside this one
+# (the two-bucket shape llm_budget already uses). Deliberately absent: there is no measurement
+# to size it with yet, and an unmeasured global limit is how an outage gets mistaken for a bug.
+RL_FILING_DIFF_PER_USER = (_env_int("ZLCG_RL_FILING_DIFF_PER_USER", 120), 60 * 60)
+# Bounded and local rather than upstream, so this is looser -- but an export still scans up to
+# COMPLIANCE_EXPORT_MAX_ROWS rows, and an admin can ask for every user at once.
+RL_COMPLIANCE_EXPORT_PER_USER = (_env_int("ZLCG_RL_COMPLIANCE_EXPORT_PER_USER", 60), 60 * 60)
 # D7 (2.8): ciphertext has no length bound today, so an authenticated account can fill the
 # disk arbitrarily cheaply. 64 KiB is generous for an Olm-encrypted chat message -- even a
 # long text run or an attachment reference stays well under a few KB; anything past this is

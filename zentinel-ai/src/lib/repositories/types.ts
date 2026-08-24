@@ -552,3 +552,91 @@ export type AnalysisAskRequest = {
 export type AnalysisAskResponse = {
   answer: string;
 };
+
+/* --- A6: filing comparison ---------------------------------------------------------------
+ *
+ * `available` is a SEPARATE field from whether any section changed, and the panel must keep
+ * them separate too. An empty diff reads as a reassuring finding; "we could not fetch the
+ * prior filing" is not a finding at all, and rendering both as an empty list would make every
+ * outage look like good news.
+ */
+
+export type FilingDiffCounts = {
+  added: number;
+  removed: number;
+  edited: number;
+  moved: number;
+  numbersOnly: number;
+  sentencesNow: number;
+  sentencesBefore: number;
+};
+
+export type FilingDiffEdit = {
+  before: string;
+  after: string;
+  similarity: number;
+};
+
+export type FilingDiffSection = {
+  key: string;
+  title: string;
+  /** "changed" | "added" | "removed" | "numbers only" | "reordered" | "unchanged" */
+  status: string;
+  counts: FilingDiffCounts;
+  added: string[];
+  removed: string[];
+  edits: FilingDiffEdit[];
+  /** The lists above are capped; true means there are more changes than are shown. */
+  truncated: boolean;
+  pairingSkipped: boolean;
+};
+
+export type FilingDiffSide = {
+  filed: string;
+  accession: string;
+  url: string;
+};
+
+/** A point the summariser made. `quote` is the SERVER's copy of the passage, never the
+ *  model's -- the model cites a passage id and does not write the text. */
+export type FilingDiffPoint = {
+  section: string;
+  title: string;
+  change: string;
+  quote: string;
+  note: string;
+};
+
+export type FilingDiffSummary = {
+  headline: string;
+  points: FilingDiffPoint[];
+  proposed: number;
+  discarded: number;
+  withheld: number;
+};
+
+export type FilingDiffUnavailable = {
+  ticker: string;
+  form: string;
+  available: false;
+  reason: string;
+  transient?: boolean;
+  filingsFound: { filed: string; accession: string }[];
+  sections: [];
+  summary: null;
+};
+
+export type FilingDiffAvailable = {
+  ticker: string;
+  form: string;
+  available: true;
+  comparing: { new: FilingDiffSide; old: FilingDiffSide };
+  sectionsCompared: number;
+  sectionsChanged: number;
+  sections: FilingDiffSection[];
+  summary: FilingDiffSummary | null;
+  summaryCovered?: string[];
+  summaryOmitted?: string[];
+};
+
+export type FilingDiffResponse = FilingDiffAvailable | FilingDiffUnavailable;

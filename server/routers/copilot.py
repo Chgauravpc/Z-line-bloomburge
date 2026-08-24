@@ -5,8 +5,8 @@ from pydantic import BaseModel
 
 from server.auth import get_current_user_optional
 from server import (
-    config, ferc_sql, ferc_store, llm, llm_budget, rag_index, sec_client,
-    stream_client, yf_client,
+    audit, config, ferc_sql, ferc_store, filing_diff, llm, llm_budget, rag_index,
+    ratelimit, sec_client, stream_client, yf_client,
 )
 from server.routers import news as news_router
 from server.routers import profile as profile_router
@@ -483,6 +483,95 @@ def search_filings(ticker: str, query: str) -> str:
     })
 
 
+def _record_answer(user, request, context: str | None, tools_used: list[str]) -> None:
+    """One audit row per answered question (A7).
+
+    Records what was asked ABOUT -- the panel in view and the tools that ran -- and never the
+    question or the answer. `context` is a short panel name the frontend sends, not free text
+    the user typed, so it is safe to store as-is; it is truncated regardless.
+    """
+    user_id, username = audit.identity(user)
+    audit.record(
+        "copilot_answered",
+        user_id=user_id,
+        username=username,
+        ip=ratelimit.client_ip(request),
+        detail=f"context={(context or 'none')[:60]}; tools={','.join(tools_used) or 'none'}",
+    )
+
+
+def _fit_sections(sections: list[dict]) -> tuple[list[dict], int]:
+    """Sections that fit the tool-result budget, and how many were left out.
+
+    Greedy over the already-significance-sorted list, so what survives is what changed most. The
+    first section is always kept even if it alone exceeds the budget -- returning nothing at all
+    would read as "no sections changed", which is the one thing this tool must never imply.
+    """
+    kept: list[dict] = []
+    used = 0
+    for s in sections:
+        size = len(str(s))
+        if kept and used + size > config.FILING_DIFF_COPILOT_MAX_CHARS:
+            break
+        kept.append(s)
+        used += size
+    return kept, len(sections) - len(kept)
+
+
+def get_filing_changes(ticker: str, form: str = "10-K") -> str:
+    """Compare a company's two most recent filings of the same form and report what changed
+    between them, section by section (Business, Risk Factors, MD&A and the rest). Returns the
+    sentences that were added, removed or reworded, computed by a text diff rather than by a
+    model. Call this for 'what changed', 'what is new in the latest 10-K', 'did they add a
+    risk factor' questions. It says plainly when a filer has only one filing of that form,
+    which is NOT the same as nothing having changed."""
+    t = ticker.upper().strip()
+    if t not in _UNIVERSE_BY_TICKER:
+        return f"{t} is not in this terminal's universe, so its filings are not fetched here"
+    if form not in config.FILING_DIFF_FORMS:
+        return f"form must be one of {list(config.FILING_DIFF_FORMS)}"
+
+    result = filing_diff.build_diff(t, form)
+    if not result["available"]:
+        # Spelled out for the model because this is the one answer it is most likely to soften
+        # into "no material changes", which would turn every outage into a reassuring finding.
+        return str({
+            "available": False,
+            "reason": result["reason"],
+            "note": "a comparison could NOT be made. Say so plainly. This is not a finding "
+                    "that the filing is unchanged and must not be reported as one.",
+        })
+
+    changed = [s for s in result["sections"]
+               if s["status"] not in ("unchanged", "reordered")]
+    changed.sort(key=lambda s: -(s["counts"]["added"] + s["counts"]["removed"]
+                                 + s["counts"]["edited"]))
+    sections, dropped = _fit_sections(changed[:config.FILING_DIFF_COPILOT_MAX_SECTIONS])
+    out = {
+        "available": True,
+        "comparing": result["comparing"],
+        "sectionsChanged": result["sectionsChanged"],
+        "sectionsCompared": result["sectionsCompared"],
+        "sections": sections,
+        # ONE terse clause, matching search_filings above, and that is a correctness
+        # requirement rather than tidiness. Driven against the real model, the previous
+        # three-sentence version was echoed VERBATIM as the closing line of the user's answer
+        # -- so the reader was told to "quote it and cite the section and both filing dates",
+        # which is an instruction to the model and nonsense addressed to a person. The longer
+        # and more imperative a note, the more it reads to the model like prose worth
+        # reproducing. The truncation caveat moved out entirely: every section already carries
+        # a `truncated` boolean, so explaining it in prose was both redundant and echo-bait.
+        "note": "as-filed text from a text diff; attribute to the filing and both dates, "
+                "never endorse it",
+    }
+    if dropped:
+        # Named rather than silent: a list capped for size that does not say so reads to the
+        # model as the complete set of changed sections. One key, no prose -- the note above
+        # stays one clause for the echo-bait reason it documents.
+        out["sectionsOmittedForSize"] = dropped
+    return str(out)
+
+
 TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -714,12 +803,44 @@ SEC_FILING_TOOL_SCHEMAS = [
     },
 ]
 
+# Its own list, gated by its own flag, because the roster test asserts every DECLARED tool has
+# an implementation -- advertising this one while ZLCG_FILING_DIFF_ENABLED is off would offer
+# the model a tool that fails inside the loop as a string it has to interpret.
+FILING_DIFF_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_filing_changes",
+            "description": (
+                "Compare a company's two most recent filings of the same form and report "
+                "what changed between them, section by section (Business, Risk Factors, "
+                "MD&A and the rest). Returns the sentences that were added, removed or "
+                "reworded, computed by a text diff rather than by a model. Call this for "
+                "'what changed', 'what is new in the latest 10-K', 'did they add a risk "
+                "factor' questions. It says plainly when a filer has only one filing of "
+                "that form, which is NOT the same as nothing having changed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticker": {"type": "string", "description": "Ticker symbol, e.g. NVDA"},
+                    "form": {"type": "string", "enum": ["10-K", "10-Q"],
+                             "description": "Which form to compare. Defaults to 10-K."},
+                },
+                "required": ["ticker"],
+            },
+        },
+    },
+]
+
 _FILINGS_TOOL_ENABLED = sec_client.available()
 
 if config.FERC_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + FERC_TOOL_SCHEMAS
 if _FILINGS_TOOL_ENABLED:
     TOOL_SCHEMAS = TOOL_SCHEMAS + SEC_FILING_TOOL_SCHEMAS
+    if config.FILING_DIFF_ENABLED:
+        TOOL_SCHEMAS = TOOL_SCHEMAS + FILING_DIFF_TOOL_SCHEMAS
 
 TOOL_FNS = {
     "get_quote": get_quote,
@@ -736,6 +857,52 @@ if config.FERC_ENABLED:
     TOOL_FNS["query_ferc_sql"] = query_ferc_sql
 if _FILINGS_TOOL_ENABLED:
     TOOL_FNS["search_filings"] = search_filings
+    if config.FILING_DIFF_ENABLED:
+        TOOL_FNS["get_filing_changes"] = get_filing_changes
+
+
+def _bound_tools(user) -> dict:
+    """`TOOL_FNS` with the caller's identity bound into the tools that need it.
+
+    `TOOL_FNS` holds bare functions, so a tool cannot see who is asking -- which is why the
+    filing diff went unmetered through this path. Binding per request rather than threading a
+    context through `run_tools` keeps the change to this router, and mirrors what
+    `model_copilot._tools(session)` already does.
+
+    The key is built from `audit.identity`, NOT `llm_budget.subject_for`: the HTTP route spells
+    its bucket `filing_diff:user:<uuid>` and a `user:<uuid>` subject would spell a DIFFERENT
+    bucket, which is two half-limits rather than one shared one.
+    """
+    fns = dict(TOOL_FNS)
+    if "get_filing_changes" in fns:
+        actor_id, _ = audit.identity(user)
+        fns["get_filing_changes"] = _metered_filing_changes(actor_id)
+    return fns
+
+
+def _metered_filing_changes(actor_id):
+    """`get_filing_changes`, with the caller's share of the EDGAR budget charged first.
+
+    Metering sits HERE rather than inside the tool for two reasons. The tool is a pure function
+    of (ticker, form) and stays testable without a database -- putting `ratelimit.take` inside it
+    gave four existing tests a Postgres dependency they had no reason to want. And this is the
+    only layer that knows who is asking, which is the thing being metered.
+
+    The bucket is spelled exactly as `routers/filing_diff.py` spells it, `filing_diff:user:<id>`,
+    because the point is that the two entry points share ONE allowance. Charged before the cache
+    is consulted, matching the route: a miss is what costs EDGAR two complete filings, and a
+    caller walking fresh (ticker, form) pairs misses every time.
+    """
+    def call(ticker: str, form: str = "10-K") -> str:
+        limit, window = config.RL_FILING_DIFF_PER_USER
+        decision = ratelimit.take(f"filing_diff:user:{actor_id}",
+                                  limit=limit, window_sec=window)
+        if not decision.allowed:
+            # Phrased for the model, which will otherwise soften a refusal into a finding.
+            return ("filing comparisons are rate-limited for this account right now; try again "
+                    f"in {decision.retry_after_sec}s. This is NOT a finding about the filing.")
+        return get_filing_changes(ticker, form)
+    return call
 
 
 @router.post("/api/copilot")
@@ -785,11 +952,21 @@ def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)
         {"role": "user", "content": body.question},
     ]
 
+    # A7: which tools ran is the only server-side evidence of what the answer was grounded in.
+    # The question and the answer are deliberately NOT recorded -- see audit.EVENTS.
+    tools_used: list[str] = []
+
+    def note_tool(name):
+        if name and name not in tools_used:
+            tools_used.append(name)
+
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject)
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, _bound_tools(user), subject=subject,
+                               on_tool_call=note_tool)
     except llm.LLMRateLimitError:
         return {"answer": "COPILOT BUSY: rate limited upstream. Try again shortly."}
 
     if answer is None:
         return {"answer": "COPILOT ERROR: the model call failed. Check server logs."}
+    _record_answer(user, request, body.context, tools_used)
     return {"answer": answer}

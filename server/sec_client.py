@@ -33,6 +33,16 @@ def available() -> bool:
     return bool(config.SEC_ENABLED and config.SEC_USER_AGENT)
 
 
+class SECUnavailableError(Exception):
+    """EDGAR could not be reached or did not answer usefully -- as distinct from answering.
+
+    `_get` returns None for a timeout, a connection error, a 403 and every non-200 except 429,
+    so a caller that only sees an empty list cannot tell "this filer has no 10-K" from "EDGAR
+    was down for thirty seconds". That distinction decides whether an unavailable answer is safe
+    to CACHE for six hours, which is why it needs a type of its own rather than a falsy return.
+    """
+
+
 class SECRateLimitError(Exception):
     pass
 
@@ -1364,6 +1374,138 @@ def rag_filing_text(doc: dict) -> str:
     if not html:
         return ""
     return _filing_to_text(html)
+
+
+# --- Consecutive filings of one form (the corpus a diff needs) ------------------------------
+#
+# `rag_filing_docs` above returns `keyForms`, which holds exactly ONE row per form slot. That is
+# right for search -- one representative 10-K is what a passage lookup wants -- and structurally
+# useless for a comparison, which needs two. Nor does the cached `filings` list help: it is
+# capped at _RECENT_MAX (40) rows, and measured against live EDGAR, 40 rows contained ZERO 10-Ks
+# for AAPL, NVDA, JPM and XOM alike. JPMorgan files so heavily that 40 rows spans a single day.
+#
+# So this reads the FULL `recent` list, and falls back to EDGAR's form-filtered browse endpoint
+# for filers whose `recent` window is shorter than their filing cycle. Measured: `recent` holds
+# four consecutive 10-Ks for Apple (no extra request), and exactly one for JPMorgan, whose prior
+# 10-K sits in one of 69 paginated chunk files.
+_FORM_SERIES_ATOM_MAX = 10
+
+
+def _series_from_recent(data: dict, form: str, limit: int) -> list[dict]:
+    recent = ((data.get("filings") or {}).get("recent")) or {}
+    forms = recent.get("form") or []
+
+    def col(name):
+        vals = recent.get(name) or []
+        return list(vals) + [""] * (len(forms) - len(vals))
+
+    out = []
+    for f, filed, accn, doc in zip(forms, col("filingDate"), col("accessionNumber"),
+                                   col("primaryDocument")):
+        # Amendments are excluded deliberately. A 10-K/A restates part of the original, so
+        # diffing one against the previous annual report compares an amendment to a full
+        # filing and reports the unamended items as deleted.
+        if f != form or not doc:
+            continue
+        out.append({"accession": accn, "form": f, "filed": filed, "doc": doc})
+        if len(out) >= limit:
+            break
+    return out
+
+
+_ATOM_ENTRY_RE = re.compile(
+    r"<accession-n\w*>([^<]+)</accession-n\w*>.*?<filing-date>([^<]+)</filing-date>"
+    r".*?<filing-type>([^<]+)</filing-type>",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _series_from_atom(cik: str, form: str, limit: int) -> list[tuple[str, str]]:
+    """Accession numbers and dates for one form, newest first. One request, no pagination.
+
+    The atom feed does not name the primary document, which is why the caller still has to find
+    each filing's row -- but it turns "walk up to 69 chunk files looking for a 10-K" into "fetch
+    the one chunk whose date range covers this filing".
+
+    **The type is re-checked against the response.** EDGAR's `type=` filter matches by PREFIX,
+    so `type=10-K` returns 10-K/A as well -- verified live, and Tesla's most recent entry under
+    that filter is an amendment. Trusting the filter would hand back a restatement labelled as
+    the original annual report, and diffing those reports every unamended item as deleted.
+    """
+    txt = _get(f"{_WWW}/cgi-bin/browse-edgar?action=getcompany&CIK={cik}"
+               f"&type={quote(form)}&dateb=&owner=include&count={_FORM_SERIES_ATOM_MAX}"
+               "&output=atom", json=False)
+    if not isinstance(txt, str):
+        return []
+    seen: list[tuple[str, str]] = []
+    for accn, filed, kind in _ATOM_ENTRY_RE.findall(txt):
+        accn, filed, kind = accn.strip(), filed.strip(), kind.strip()
+        if kind != form:
+            continue
+        if accn and filed and (accn, filed) not in seen:
+            seen.append((accn, filed))
+        if len(seen) >= limit:
+            break
+    return seen
+
+
+def _primary_document(data: dict, cik: str, accn: str, filed: str) -> str | None:
+    """The primary document for one filing, from the paginated submissions chunk covering its
+    filing date. Chunk metadata carries filingFrom/filingTo, so this is a single targeted fetch
+    rather than a walk."""
+    for chunk in ((data.get("filings") or {}).get("files") or []):
+        if not ((chunk.get("filingFrom") or "") <= filed <= (chunk.get("filingTo") or "")):
+            continue
+        payload = _get(f"{_SEC}/submissions/{chunk.get('name')}")
+        if not isinstance(payload, dict):
+            return None
+        for a, doc in zip(payload.get("accessionNumber") or [],
+                          payload.get("primaryDocument") or []):
+            if a == accn:
+                return doc or None
+        return None
+    return None
+
+
+def filing_series(ticker: str, form: str, limit: int = 2) -> list[dict]:
+    """The most recent `limit` filings of one form type, newest first.
+
+    Returns fewer than `limit` -- possibly zero -- when the filer has not filed that many. That
+    is a real and common answer, not an error: ExxonMobil's ticker now resolves to a holding
+    company with 28 filings and no 10-K at all. A caller must report the shortfall rather than
+    comparing whatever it happened to get.
+
+    **Raises `SECUnavailableError` when EDGAR did not answer**, rather than returning that as an
+    empty list. The two are indistinguishable to a caller otherwise, and one of them is a durable
+    fact about the filer while the other is a thirty-second outage -- and the diff cache keeps
+    whatever it is told for six hours. A blip was being pinned as "this filer has 0 10-K on file".
+    """
+    cik = _cik(ticker)
+    if not cik:
+        # Still an empty list, not an error: an unresolvable ticker is a durable answer, and
+        # `test_filing_series_is_empty_without_a_cik` pins that on purpose. Only EDGAR failing
+        # to ANSWER is transient, below.
+        return []
+    data = _get(f"{_SEC}/submissions/CIK{cik}.json")
+    if not isinstance(data, dict):
+        raise SECUnavailableError(f"EDGAR did not return a submissions document for {ticker}")
+
+    rows = _series_from_recent(data, form, limit)
+    if len(rows) < limit:
+        have = {r["accession"] for r in rows}
+        for accn, filed in _series_from_atom(cik, form, limit):
+            if len(rows) >= limit or accn in have:
+                continue
+            doc = _primary_document(data, cik, accn, filed)
+            if doc:
+                rows.append({"accession": accn, "form": form, "filed": filed, "doc": doc})
+        rows.sort(key=lambda r: r["filed"], reverse=True)
+        rows = rows[:limit]
+
+    archive_cik = _archive_cik(ticker, cik, [r["accession"] for r in rows])
+    for r in rows:
+        r["cik"] = archive_cik
+        r["url"] = _archive_url(archive_cik, r["accession"], r["doc"])
+    return rows
 
 
 _SEG_REPORT_RE = re.compile(r"disaggregat|segment|geograph", re.I)
