@@ -646,3 +646,51 @@ def test_the_export_survives_the_planned_timestamptz_migration(user_client, monk
     assert head["oldest event retained"].startswith("2026-05-24")
     assert "EITHER nothing was recorded then OR" in r.text, (
         "the warning must still fire when the column type changes underneath it")
+
+
+# --- review findings ------------------------------------------------------------------------
+
+def test_a_truncated_export_keeps_the_most_recent_activity(_db, monkeypatch):
+    """`in_range` was `ORDER BY at ASC ... LIMIT`, so hitting the row cap kept the OLDEST rows
+    and silently dropped the newest. On the default 90-day window that is the end an auditor is
+    looking for, and the WARNING said only "narrow it and export again"."""
+    for i in range(6):
+        audit.record("copilot_answered", user_id=None, username="reviewer",
+                     detail=f"seq={i}")
+
+    rows = audit.in_range(user_id=None, events=frozenset({"copilot_answered"}),
+                          since=None, until=None, limit=3)
+    details = [r["detail"] for r in rows]
+    assert details == ["seq=3", "seq=4", "seq=5"], (
+        "kept %r -- a truncated export must keep the newest, and still return them "
+        "oldest-first" % details)
+
+
+def test_the_console_and_the_route_share_one_filing_diff_allowance(_db, monkeypatch):
+    """Only the HTTP route charged `RL_FILING_DIFF_PER_USER`; the console tool called
+    `build_diff` directly. Two entry points to two complete filing fetches, against one shared
+    SEC User-Agent, and one of them was free."""
+    from server import config, filing_diff, ratelimit
+    from server.routers import copilot
+
+    monkeypatch.setattr(config, "RL_FILING_DIFF_PER_USER", (1, 3600))
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
+        "available": True, "comparing": {}, "sectionsChanged": 0, "sectionsCompared": 3,
+        "sections": []})
+
+    user = {"id": "00000000-0000-0000-0000-0000000000aa", "username": "reviewer"}
+    actor_id, _ = audit.identity(user)
+
+    # Spend the single allowance the way the ROUTE spends it.
+    first = ratelimit.take(f"filing_diff:user:{actor_id}", limit=1, window_sec=3600)
+    assert first.allowed
+
+    # Registration is gated on the filings tool being enabled, which it is not in the test
+    # environment -- so put it in the roster explicitly and exercise the real binding.
+    monkeypatch.setitem(copilot.TOOL_FNS, "get_filing_changes", copilot.get_filing_changes)
+
+    # The console must now be refused off the same bucket, not handed a second allowance.
+    tool = copilot._bound_tools(user)["get_filing_changes"]
+    out = tool("AAPL", "10-K")
+    assert "rate-limited" in out
+    assert "NOT a finding" in out, "a refusal the model could soften into a finding"

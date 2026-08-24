@@ -33,6 +33,16 @@ def available() -> bool:
     return bool(config.SEC_ENABLED and config.SEC_USER_AGENT)
 
 
+class SECUnavailableError(Exception):
+    """EDGAR could not be reached or did not answer usefully -- as distinct from answering.
+
+    `_get` returns None for a timeout, a connection error, a 403 and every non-200 except 429,
+    so a caller that only sees an empty list cannot tell "this filer has no 10-K" from "EDGAR
+    was down for thirty seconds". That distinction decides whether an unavailable answer is safe
+    to CACHE for six hours, which is why it needs a type of its own rather than a falsy return.
+    """
+
+
 class SECRateLimitError(Exception):
     pass
 
@@ -1463,13 +1473,21 @@ def filing_series(ticker: str, form: str, limit: int = 2) -> list[dict]:
     is a real and common answer, not an error: ExxonMobil's ticker now resolves to a holding
     company with 28 filings and no 10-K at all. A caller must report the shortfall rather than
     comparing whatever it happened to get.
+
+    **Raises `SECUnavailableError` when EDGAR did not answer**, rather than returning that as an
+    empty list. The two are indistinguishable to a caller otherwise, and one of them is a durable
+    fact about the filer while the other is a thirty-second outage -- and the diff cache keeps
+    whatever it is told for six hours. A blip was being pinned as "this filer has 0 10-K on file".
     """
     cik = _cik(ticker)
     if not cik:
+        # Still an empty list, not an error: an unresolvable ticker is a durable answer, and
+        # `test_filing_series_is_empty_without_a_cik` pins that on purpose. Only EDGAR failing
+        # to ANSWER is transient, below.
         return []
     data = _get(f"{_SEC}/submissions/CIK{cik}.json")
     if not isinstance(data, dict):
-        return []
+        raise SECUnavailableError(f"EDGAR did not return a submissions document for {ticker}")
 
     rows = _series_from_recent(data, form, limit)
     if len(rows) < limit:

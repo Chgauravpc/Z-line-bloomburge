@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from server import (analysis_store, audit, config, llm, llm_budget, rag_index,
-                    risk_analytics)
+                    ratelimit, risk_analytics)
 from server.auth import get_current_user
 from server.cache import cache
 from server.config import UNIVERSE
@@ -487,7 +487,7 @@ def get_analysis(ticker: str, request: Request, capital: float = Query(..., gt=0
         "analysis_report_viewed",
         user_id=viewer_id,
         username=viewer_name,
-        ip=getattr(getattr(request, "client", None), "host", None),
+        ip=ratelimit.client_ip(request),
         detail=(f"ticker={t}; source={'cached' if cached else 'built'}; "
                 f"filingSourced={prov.get('filingSourced', '?')}; "
                 f"period={prov.get('period') or 'none'}"),

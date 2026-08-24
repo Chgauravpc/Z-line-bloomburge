@@ -138,6 +138,30 @@ def _headings(text: str) -> list[dict]:
     return [m for m in marks if m["kind"] == "item"]
 
 
+def furniture_across(*texts: str) -> set[str]:
+    """The union of what each document considers furniture.
+
+    **Why the union, and why it must be computed once.** `_furniture` counts repeats inside ONE
+    document against a fixed threshold, so a short line sitting either side of that threshold is
+    furniture in one filing and content in the other -- and then it is stripped from one side
+    only and surfaces as an added or removed sentence in every section that contains it.
+    Measured: a filing with four `"Not applicable."` against one with three (because a single
+    item's body genuinely changed) reported Items 4, 5 and 6 as changed off that one real edit.
+    `"Not applicable."` and `"None."` are everywhere in a 10-K and their counts move year to
+    year, so this was not a corner case.
+
+    The union rather than the intersection: a line that either year treats as furniture is
+    dropped from BOTH, so it can never be the difference between them. That can hide a real
+    change to a line one year happened to repeat four times, which is the trade this rule
+    already makes within a single document -- but it cannot manufacture one, and a false change
+    is the worse failure for a diff.
+    """
+    out: set[str] = set()
+    for t in texts:
+        out |= _furniture(t)
+    return out
+
+
 def _drop_untitled_duplicates(marks: list[dict]) -> list[dict]:
     """Keep an untitled heading only for items that are untitled everywhere in the document.
 
@@ -162,7 +186,7 @@ def _choose(candidates: list[dict]) -> dict:
     return candidates[-1]
 
 
-def split_sections(text: str) -> list[dict]:
+def split_sections(text: str, *, furniture: set[str] | None = None) -> list[dict]:
     """Split a converted filing into (part, item) sections with their body text.
 
     Returns [] when the document has no recognisable item headings -- some exhibits and older
@@ -181,7 +205,9 @@ def split_sections(text: str) -> list[dict]:
         grouped.setdefault((mark["part"], mark["value"]), []).append(mark)
     chosen = sorted((_choose(v) for v in grouped.values()), key=lambda x: x["pos"])
 
-    furniture = _furniture(text)
+    # Caller-supplied when two filings are being compared, so both sides strip the same lines.
+    # Falls back to this document alone, which is right for a single-document call.
+    furniture = _furniture(text) if furniture is None else furniture
     sections = []
     for i, mark in enumerate(chosen):
         stop = chosen[i + 1]["pos"] if i + 1 < len(chosen) else len(text)
@@ -393,6 +419,38 @@ def _align(old_secs: list[dict], new_secs: list[dict]) -> list[tuple[str, dict |
     return pairs
 
 
+# A single section holding this much of the document, with most others empty, is not a filing
+# whose Item 7 is long -- it is a document whose headings were never found in the body.
+_COLLAPSE_SHARE = 0.9
+
+
+def _collapsed(sections: list[dict]) -> bool:
+    """Did sectioning silently fail, leaving one bucket holding the whole filing?
+
+    `_drop_untitled_duplicates` prefers a titled mark over an untitled one, which is right when
+    both are real headings. When a filing's ToC lines carry titles and its BODY headings do not
+    -- the ordinary result of flattening table- or div-based headings to text -- every real body
+    heading loses to its ToC entry, so the marks all land in the table of contents and one
+    trailing section absorbs the rest of the document.
+
+    Nothing caught this: `split_sections` returns marks, so `sectioned` reads True, and the
+    "same section count in both years" property holds whenever both years share the shape. The
+    result is an available-looking diff in which one pseudo-section swallows the filing.
+
+    Both conditions are required, so a filing that genuinely is mostly Item 8 is not refused: one
+    section holds nearly everything AND half or more of the rest are completely empty.
+    """
+    if len(sections) < 3:
+        return False
+    total = sum(s["chars"] for s in sections)
+    if total <= 0:
+        return True
+    if max(s["chars"] for s in sections) / total < _COLLAPSE_SHARE:
+        return False
+    empty = sum(1 for s in sections if s["chars"] == 0)
+    return empty >= (len(sections) - 1) / 2
+
+
 def compare(old_text: str, new_text: str) -> dict:
     """Compare two filings section by section. Pure computation -- no model involved.
 
@@ -400,11 +458,18 @@ def compare(old_text: str, new_text: str) -> dict:
     same as "nothing changed", and a caller must not render it as an empty diff: it means the
     comparison could not be made at all.
     """
-    old_secs = split_sections(old_text)
-    new_secs = split_sections(new_text)
+    # ONE furniture set for both documents -- see `furniture_across`. Computing it per document
+    # let a repeat-count crossing the threshold in one year masquerade as a changed sentence.
+    furniture = furniture_across(old_text, new_text)
+    old_secs = split_sections(old_text, furniture=furniture)
+    new_secs = split_sections(new_text, furniture=furniture)
     if not old_secs or not new_secs:
         return {"sectioned": False, "sections": [],
                 "reason": "one or both filings could not be split into numbered items"}
+    if _collapsed(old_secs) or _collapsed(new_secs):
+        return {"sectioned": False, "sections": [],
+                "reason": "the filing's item headings could not be located in its body, so the "
+                          "text could not be attributed to sections"}
 
     sections = []
     for key, o, n in _align(old_secs, new_secs):
@@ -449,12 +514,15 @@ diffs = KeyedTTLStore(config.FILING_DIFF_CACHE_TTL_SEC,
 # available/unchanged distinction to be got wrong, which is the one thing this feature cannot
 # afford (see the router's module docstring).
 
+def _cap_chars(s: str) -> str:
+    """One passage, capped. Factored out because the edit pairs need the same rule and were
+    going out uncapped -- two implementations of a length limit is two places to forget one."""
+    limit = config.FILING_DIFF_MAX_PASSAGE_CHARS
+    return s if len(s) <= limit else s[:limit].rstrip() + "..."
+
+
 def _passage_cap(items: list[str]) -> list[str]:
-    out = []
-    for s in items[:config.FILING_DIFF_MAX_PASSAGES_PER_SECTION]:
-        out.append(s if len(s) <= config.FILING_DIFF_MAX_PASSAGE_CHARS
-                   else s[:config.FILING_DIFF_MAX_PASSAGE_CHARS].rstrip() + "...")
-    return out
+    return [_cap_chars(s) for s in items[:config.FILING_DIFF_MAX_PASSAGES_PER_SECTION]]
 
 
 def _significance(section: dict) -> int:
@@ -471,6 +539,7 @@ def _public_sections(sections: list[dict]) -> list[dict]:
         added = _passage_cap(s["added"])
         removed = _passage_cap(s["removed"])
         edits = s["edits"][:config.FILING_DIFF_MAX_PASSAGES_PER_SECTION]
+        numeric_shown = min(s["numericEdits"], config.FILING_DIFF_MAX_PASSAGES_PER_SECTION)
         out.append({
             "key": s["key"],
             "title": s["title"],
@@ -486,13 +555,19 @@ def _public_sections(sections: list[dict]) -> list[dict]:
             },
             "added": added,
             "removed": removed,
-            "edits": [{"before": e["before"], "after": e["after"],
+            # `added`/`removed` go through `_passage_cap`; these did not, so one long
+            # sentence -- financial-statement footnotes routinely pass 2 KB -- went out in full
+            # over the wire and into the model's context, twice, per edit.
+            "edits": [{"before": _cap_chars(e["before"]), "after": _cap_chars(e["after"]),
                        "similarity": e["similarity"]} for e in edits],
             # Say when the lists are shorter than the counts, rather than letting a capped list
             # read as the complete set of changes.
+            # The numbers-only list obeys the same cap, so leaving it out of this reported
+            # `truncated: false` on a section with 200 numeric edits and 12 of them shown.
             "truncated": (len(added) < s["addedSentences"]
                           or len(removed) < s["removedSentences"]
-                          or len(edits) < s["editedSentences"]),
+                          or len(edits) < s["editedSentences"]
+                          or numeric_shown < s["numericEdits"]),
             "pairingSkipped": s["pairingSkipped"],
         })
     return out
@@ -517,6 +592,12 @@ def _unavailable(ticker: str, form: str, found: list[dict], reason: str,
 def _build(ticker: str, form: str) -> dict:
     try:
         series = sec_client.filing_series(ticker, form, 2)
+    except sec_client.SECUnavailableError as exc:
+        # NOT cached. An unreachable EDGAR says nothing about how many 10-Ks this filer has, and
+        # the branch below -- which does not set `transient` -- was answering as though it did.
+        return _unavailable(ticker, form, [],
+                            f"EDGAR could not be reached to list {ticker}'s {form} filings "
+                            f"({exc}).", transient=True)
     except sec_client.SECRateLimitError:
         # Only main.py's sweeps catch this today, so without it a 429 leaves the route 500ing
         # and the AI console's tool raising an exception string the model has to interpret.

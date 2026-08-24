@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from server.auth import get_current_user_optional
 from server import (
     audit, config, ferc_sql, ferc_store, filing_diff, llm, llm_budget, rag_index,
-    sec_client, stream_client, yf_client,
+    ratelimit, sec_client, stream_client, yf_client,
 )
 from server.routers import news as news_router
 from server.routers import profile as profile_router
@@ -495,9 +495,27 @@ def _record_answer(user, request, context: str | None, tools_used: list[str]) ->
         "copilot_answered",
         user_id=user_id,
         username=username,
-        ip=getattr(getattr(request, "client", None), "host", None),
+        ip=ratelimit.client_ip(request),
         detail=f"context={(context or 'none')[:60]}; tools={','.join(tools_used) or 'none'}",
     )
+
+
+def _fit_sections(sections: list[dict]) -> tuple[list[dict], int]:
+    """Sections that fit the tool-result budget, and how many were left out.
+
+    Greedy over the already-significance-sorted list, so what survives is what changed most. The
+    first section is always kept even if it alone exceeds the budget -- returning nothing at all
+    would read as "no sections changed", which is the one thing this tool must never imply.
+    """
+    kept: list[dict] = []
+    used = 0
+    for s in sections:
+        size = len(str(s))
+        if kept and used + size > config.FILING_DIFF_COPILOT_MAX_CHARS:
+            break
+        kept.append(s)
+        used += size
+    return kept, len(sections) - len(kept)
 
 
 def get_filing_changes(ticker: str, form: str = "10-K") -> str:
@@ -528,12 +546,13 @@ def get_filing_changes(ticker: str, form: str = "10-K") -> str:
                if s["status"] not in ("unchanged", "reordered")]
     changed.sort(key=lambda s: -(s["counts"]["added"] + s["counts"]["removed"]
                                  + s["counts"]["edited"]))
-    return str({
+    sections, dropped = _fit_sections(changed[:config.FILING_DIFF_COPILOT_MAX_SECTIONS])
+    out = {
         "available": True,
         "comparing": result["comparing"],
         "sectionsChanged": result["sectionsChanged"],
         "sectionsCompared": result["sectionsCompared"],
-        "sections": changed[:config.FILING_DIFF_COPILOT_MAX_SECTIONS],
+        "sections": sections,
         # ONE terse clause, matching search_filings above, and that is a correctness
         # requirement rather than tidiness. Driven against the real model, the previous
         # three-sentence version was echoed VERBATIM as the closing line of the user's answer
@@ -544,7 +563,13 @@ def get_filing_changes(ticker: str, form: str = "10-K") -> str:
         # a `truncated` boolean, so explaining it in prose was both redundant and echo-bait.
         "note": "as-filed text from a text diff; attribute to the filing and both dates, "
                 "never endorse it",
-    })
+    }
+    if dropped:
+        # Named rather than silent: a list capped for size that does not say so reads to the
+        # model as the complete set of changed sections. One key, no prose -- the note above
+        # stays one clause for the echo-bait reason it documents.
+        out["sectionsOmittedForSize"] = dropped
+    return str(out)
 
 
 TOOL_SCHEMAS = [
@@ -836,6 +861,50 @@ if _FILINGS_TOOL_ENABLED:
         TOOL_FNS["get_filing_changes"] = get_filing_changes
 
 
+def _bound_tools(user) -> dict:
+    """`TOOL_FNS` with the caller's identity bound into the tools that need it.
+
+    `TOOL_FNS` holds bare functions, so a tool cannot see who is asking -- which is why the
+    filing diff went unmetered through this path. Binding per request rather than threading a
+    context through `run_tools` keeps the change to this router, and mirrors what
+    `model_copilot._tools(session)` already does.
+
+    The key is built from `audit.identity`, NOT `llm_budget.subject_for`: the HTTP route spells
+    its bucket `filing_diff:user:<uuid>` and a `user:<uuid>` subject would spell a DIFFERENT
+    bucket, which is two half-limits rather than one shared one.
+    """
+    fns = dict(TOOL_FNS)
+    if "get_filing_changes" in fns:
+        actor_id, _ = audit.identity(user)
+        fns["get_filing_changes"] = _metered_filing_changes(actor_id)
+    return fns
+
+
+def _metered_filing_changes(actor_id):
+    """`get_filing_changes`, with the caller's share of the EDGAR budget charged first.
+
+    Metering sits HERE rather than inside the tool for two reasons. The tool is a pure function
+    of (ticker, form) and stays testable without a database -- putting `ratelimit.take` inside it
+    gave four existing tests a Postgres dependency they had no reason to want. And this is the
+    only layer that knows who is asking, which is the thing being metered.
+
+    The bucket is spelled exactly as `routers/filing_diff.py` spells it, `filing_diff:user:<id>`,
+    because the point is that the two entry points share ONE allowance. Charged before the cache
+    is consulted, matching the route: a miss is what costs EDGAR two complete filings, and a
+    caller walking fresh (ticker, form) pairs misses every time.
+    """
+    def call(ticker: str, form: str = "10-K") -> str:
+        limit, window = config.RL_FILING_DIFF_PER_USER
+        decision = ratelimit.take(f"filing_diff:user:{actor_id}",
+                                  limit=limit, window_sec=window)
+        if not decision.allowed:
+            # Phrased for the model, which will otherwise soften a refusal into a finding.
+            return ("filing comparisons are rate-limited for this account right now; try again "
+                    f"in {decision.retry_after_sec}s. This is NOT a finding about the filing.")
+        return get_filing_changes(ticker, form)
+    return call
+
+
 @router.post("/api/copilot")
 def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)):
     """One question, one answer.
@@ -892,7 +961,7 @@ def ask(body: AskBody, request: Request, user=Depends(get_current_user_optional)
             tools_used.append(name)
 
     try:
-        answer = llm.run_tools(messages, TOOL_SCHEMAS, TOOL_FNS, subject=subject,
+        answer = llm.run_tools(messages, TOOL_SCHEMAS, _bound_tools(user), subject=subject,
                                on_tool_call=note_tool)
     except llm.LLMRateLimitError:
         return {"answer": "COPILOT BUSY: rate limited upstream. Try again shortly."}

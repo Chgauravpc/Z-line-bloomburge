@@ -220,7 +220,7 @@ def _record_view(user, request, ticker: str, form: str, built: dict) -> None:
         "filing_diff_viewed",
         user_id=viewer_id,
         username=viewer_name,
-        ip=getattr(getattr(request, "client", None), "host", None),
+        ip=ratelimit.client_ip(request),
         detail=detail,
     )
 
@@ -263,11 +263,20 @@ def get_filing_diff(ticker: str, request: Request, form: str = Query("10-K"),
         # separate allowances, and two users viewing the same one would share a single
         # allowance -- defeating the ceiling in both directions at once.
         subject = llm_budget.subject_for(user, request)
-        built["summary"] = _summarise(t, form, material, subject=subject)
-        built["summaryCovered"] = [m["section"] for m in material]
-        built["summaryOmitted"] = omitted
+        summary = _summarise(t, form, material, subject=subject)
+        # Only a summary that EXISTS is cached. Writing None created the key, so the guard above
+        # never retried it -- one offline moment, or one over-budget caller, and the panel said
+        # "no written summary for this comparison" for the whole six-hour TTL, long after the
+        # LLM was answering again.
+        if summary is not None:
+            built["summary"] = summary
+            built["summaryCovered"] = [m["section"] for m in material]
+            built["summaryOmitted"] = omitted
 
     _record_view(user, request, t, form, built)
     # A copy, because `raw` must not be popped off the object still sitting in the cache -- the
     # next request would find the comparison already stripped of the passages it needs.
-    return {k: v for k, v in built.items() if k != "raw"}
+    response = {k: v for k, v in built.items() if k != "raw"}
+    # The wire contract always carries the key, even when the cache deliberately does not.
+    response.setdefault("summary", None)
+    return response

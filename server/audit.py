@@ -147,12 +147,15 @@ def in_range(*, user_id: UUID | None = None, events: frozenset[str] | None = Non
         params.append(until)
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
-    query += " ORDER BY at ASC, id ASC LIMIT %s"
+    # DESC to pick, then reversed to return. Ascending-with-LIMIT kept the OLDEST rows, so a
+    # truncated export silently dropped the most recent activity -- on the default 90-day window
+    # that is the end an auditor is looking for. The caller still receives them oldest-first.
+    query += " ORDER BY at DESC, id DESC LIMIT %s"
     params.append(limit)
 
     with get_db() as db:
         rows = db.execute(query, params).fetchall()
-    return [dict(r) for r in rows]
+    return [dict(r) for r in reversed(rows)]
 
 
 def earliest_at(events: frozenset[str] | None = None) -> str | None:
