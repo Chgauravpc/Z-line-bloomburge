@@ -661,3 +661,258 @@ def test_the_unavailable_note_keeps_its_force():
         filing_diff.build_diff = original
     assert "could NOT be made" in note
     assert "must not be reported as one" in note
+
+
+# --- review findings: the ones that made a wrong answer look like a right one ----------------
+
+def _titled_toc_untitled_body(items):
+    """A filing whose ToC carries titles and whose BODY headings do not.
+
+    The ordinary result of flattening table- or div-based headings to text: the number and the
+    title land on separate lines, so the body heading is untitled while the ToC entry is not.
+    """
+    out = ["TABLE OF CONTENTS"]
+    for item, title, _body in items:
+        out.append(f"Item {item}. {title}")
+    for item, _title, body in items:
+        out.append(f"Item {item}")
+        out.append(body)
+    return "\n\n".join(out)
+
+
+def test_a_filing_whose_headings_never_matched_its_body_is_not_served_as_a_diff():
+    """`_drop_untitled_duplicates` prefers a titled mark, which is right when both are real
+    headings -- but when only the ToC is titled, every body heading loses to its ToC entry, all
+    the marks land in the table of contents, and one trailing section absorbs the document.
+
+    Nothing caught it: marks exist, so `sectioned` read True, and the "same section count in both
+    years" property holds when both years share the shape. The result was an available-looking
+    comparison in which one pseudo-section swallowed the filing."""
+    items = [("1", "Business", "We sell things. " * 40),
+             ("1A", "Risk Factors", "Competition is intense. " * 40),
+             ("7", "MD&A", "Revenue rose. " * 400)]
+    text = _titled_toc_untitled_body(items)
+    secs = filing_diff.split_sections(text)
+    assert filing_diff._collapsed(secs), "this is the shape the guard exists for"
+
+    out = filing_diff.compare(text, text)
+    assert out["sectioned"] is False
+    assert "could not be located in its body" in out["reason"]
+
+
+def test_a_genuinely_lopsided_filing_is_still_compared():
+    """The guard needs both conditions, so a filer whose Item 8 dwarfs everything else -- which
+    is most of them -- is not refused. Only an actual collapse is."""
+    items = [("I", "1", "Business", "We sell things. We sell them widely."),
+             ("I", "1A", "Risk Factors", "Competition is intense. Supply may be disrupted."),
+             ("II", "8", "Financial Statements", "Cash moved. " * 4000)]
+    text = make_filing(items)
+    secs = filing_diff.split_sections(text)
+    assert not filing_diff._collapsed(secs)
+    assert filing_diff.compare(text, text)["sectioned"] is True
+
+
+_BOILERPLATE = [
+    ("I", "1", "Business", "We sell things. We sell them widely."),
+    ("I", "4", "Mine Safety", "Not applicable."),
+    ("I", "5", "Market for Stock", "Not applicable."),
+    ("I", "6", "Reserved", "Not applicable."),
+]
+
+
+def test_a_boilerplate_line_crossing_the_repeat_threshold_invents_no_changes():
+    """The furniture threshold is a count, so a short line either side of it is furniture in one
+    filing and content in the other -- stripped from one side only, and surfacing as a change in
+    every section that holds it.
+
+    Measured before the fix: four `"Not applicable."` against three (because ONE item's body
+    genuinely changed) reported Items 4, 5 and 6 as changed as well. `"Not applicable."` and
+    `"None."` are everywhere in a 10-K and their counts move year to year."""
+    old = make_filing(_BOILERPLATE + [("II", "7", "MD&A", "Not applicable.")])
+    # One real edit, which drops the count from four to three.
+    new = make_filing(_BOILERPLATE + [("II", "7", "MD&A", "Revenue rose sharply.")])
+
+    out = filing_diff.compare(old, new)
+    assert out["sectioned"] is True
+    by_key = {s["key"]: s for s in out["sections"]}
+    for key in ("Part I Item 4", "Part I Item 5", "Part I Item 6"):
+        assert by_key[key]["status"] == "unchanged", (
+            f"{key} did not change; only Item 7 did. Got {by_key[key]['status']!r} "
+            f"with added={by_key[key]['addedSentences']} "
+            f"removed={by_key[key]['removedSentences']}")
+    assert by_key["Part II Item 7"]["status"] != "unchanged", "the real edit must survive"
+
+
+def test_the_furniture_union_is_symmetric():
+    """Order must not matter: whichever filing is old and whichever is new, the same lines are
+    stripped. An asymmetric rule is how the one-sided deletion happened."""
+    old = make_filing(_BOILERPLATE + [("II", "7", "MD&A", "Not applicable.")])
+    new = make_filing(_BOILERPLATE + [("II", "7", "MD&A", "Revenue rose sharply.")])
+    assert filing_diff.furniture_across(old, new) == filing_diff.furniture_across(new, old)
+
+
+def test_an_edit_passage_is_capped_like_every_other_passage(monkeypatch):
+    """`added`/`removed` went through `_passage_cap`; the edit pairs did not, so one long
+    sentence -- footnotes routinely pass 2 KB -- went out in full, twice, per edit."""
+    monkeypatch.setattr(config, "FILING_DIFF_MAX_PASSAGE_CHARS", 60)
+    long_before = "The company reported " + "x" * 300 + " in revenue."
+    long_after = "The company reported " + "y" * 300 + " in revenue."
+    sections = [{
+        "key": "Part I Item 1", "title": "Business", "status": "changed",
+        "addedSentences": 0, "removedSentences": 0, "editedSentences": 1, "movedSentences": 0,
+        "numericEdits": 0, "newSentences": 1, "oldSentences": 1, "pairingSkipped": False,
+        "added": [], "removed": [],
+        "edits": [{"before": long_before, "after": long_after, "similarity": 0.9}],
+    }]
+    out = filing_diff._public_sections(sections)[0]
+    assert len(out["edits"][0]["before"]) <= 63, out["edits"][0]["before"]
+    assert len(out["edits"][0]["after"]) <= 63
+    assert out["edits"][0]["before"].endswith("...")
+
+
+def test_truncated_accounts_for_the_numbers_only_cap(monkeypatch):
+    """A section with 200 numeric edits and 12 shown reported `truncated: false`, which reads as
+    "this is the complete set"."""
+    monkeypatch.setattr(config, "FILING_DIFF_MAX_PASSAGES_PER_SECTION", 12)
+    sections = [{
+        "key": "Part II Item 8", "title": "Financial Statements", "status": "numbers only",
+        "addedSentences": 0, "removedSentences": 0, "editedSentences": 0, "movedSentences": 0,
+        "numericEdits": 200, "newSentences": 400, "oldSentences": 400, "pairingSkipped": False,
+        "added": [], "removed": [], "edits": [],
+    }]
+    assert filing_diff._public_sections(sections)[0]["truncated"] is True
+
+
+def test_an_unreachable_edgar_is_not_reported_as_a_filer_with_no_filings(monkeypatch):
+    """`_get` returns None for a timeout, a connection error, a 403 and every non-200 except 429,
+    so an empty series was indistinguishable from "this filer has no 10-K" -- and the branch that
+    handled it did NOT set `transient`, so `build_diff` cached the claim for six hours.
+
+    A thirty-second EDGAR blip pinned "AAPL has 0 10-K on file through EDGAR" as the standing
+    answer for the afternoon, and the console tool tells the model to say so plainly."""
+    from server import sec_client
+
+    monkeypatch.setattr(sec_client, "_CIK", {"AAPL": "0000320193"})
+    monkeypatch.setattr(sec_client, "_get", lambda *a, **k: None)
+
+    with pytest.raises(sec_client.SECUnavailableError):
+        sec_client.filing_series("AAPL", "10-K", 2)
+
+    built = filing_diff.build_diff("AAPL", "10-K", use_cache=False)
+    assert built["available"] is False
+    assert built["transient"] is True, "an outage must not be cached as a fact about the filer"
+    assert "could not be reached" in built["reason"]
+    assert "0 10-K on file" not in built["reason"]
+
+
+
+def test_a_filer_that_genuinely_has_one_filing_is_still_a_durable_answer(monkeypatch):
+    """The other half of the pair. ExxonMobil's ticker resolves to a holding company with no
+    10-K at all -- a real answer, and one worth caching."""
+    from server import sec_client
+
+    monkeypatch.setattr(sec_client, "filing_series", lambda t, f, n: [])
+    built = filing_diff.build_diff("XOM", "10-K", use_cache=False)
+    assert built["available"] is False
+    assert built["transient"] is False, "a real shortfall IS cacheable"
+    assert "on file through EDGAR" in built["reason"]
+
+
+def test_a_transient_failure_is_not_kept_in_the_cache(monkeypatch):
+    from server import sec_client
+
+    monkeypatch.setattr(sec_client, "_CIK", {"KO": "0000021344"})
+    monkeypatch.setattr(sec_client, "_get", lambda *a, **k: None)
+    built = filing_diff.build_diff("KO", "10-K")
+    assert built["transient"] is True
+    assert filing_diff.diffs.get("KO:10-K") is None, "cached an outage"
+
+
+def test_the_copilot_tool_result_is_bounded_in_characters_not_just_sections(monkeypatch):
+    """The section cap does not bound volume: each section carries up to 12 added + 12 removed
+    passages plus 12 edit PAIRS, so five sections is comfortably 250 KB -- appended to `messages`
+    and re-sent on every later round, which is the failure the section cap was added to stop."""
+    from server.routers import copilot
+
+    monkeypatch.setattr(config, "FILING_DIFF_COPILOT_MAX_SECTIONS", 5)
+    monkeypatch.setattr(config, "FILING_DIFF_COPILOT_MAX_CHARS", 4_000)
+    fat = {"key": "Part I Item 1A", "title": "Risk Factors", "status": "changed",
+           "counts": {"added": 12, "removed": 12, "edited": 12},
+           "added": ["a" * 1200] * 12, "removed": ["r" * 1200] * 12,
+           "edits": [{"before": "b" * 1200, "after": "c" * 1200, "similarity": 0.9}] * 12}
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
+        "available": True, "comparing": {}, "sectionsChanged": 5, "sectionsCompared": 5,
+        "sections": [dict(fat, key=f"Part I Item {i}") for i in range(5)]})
+
+    out = copilot.get_filing_changes("AAPL", "10-K")
+    assert len(out) < 80_000, f"tool result was {len(out)} chars"
+    assert "sectionsOmittedForSize" in out, "a list capped for size must say so"
+
+
+def test_a_tool_result_that_fits_omits_nothing_and_says_nothing(monkeypatch):
+    """The budget must not announce itself on an ordinary diff."""
+    from server.routers import copilot
+
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: {
+        "available": True, "comparing": {}, "sectionsChanged": 1, "sectionsCompared": 3,
+        "sections": [{"key": "Part I Item 1A", "title": "Risk Factors", "status": "changed",
+                      "counts": {"added": 1, "removed": 0, "edited": 0},
+                      "added": ["One new risk."], "removed": [], "edits": []}]})
+    out = copilot.get_filing_changes("AAPL", "10-K")
+    assert "sectionsOmittedForSize" not in out
+
+
+def test_a_failed_summary_leaves_the_cached_comparison_retryable(monkeypatch):
+    """`built["summary"] = None` created the key, so the "already summarised?" guard never fired
+    again -- one offline moment, or one over-budget caller, and the panel said "no written summary
+    for this comparison" for the whole six-hour TTL, long after the LLM was answering again.
+
+    Drives the real route body with only its database-touching dependencies replaced, so the
+    cached-object interaction that carried the bug is the thing under test."""
+    from types import SimpleNamespace
+
+    built = {"available": True, "raw": [], "ticker": "AAPL", "form": "10-K",
+             "comparing": {}, "sections": [], "sectionsChanged": 0, "sectionsCompared": 0}
+    monkeypatch.setattr(filing_diff, "build_diff", lambda t, f: built)
+    monkeypatch.setattr(router.ratelimit, "take",
+                        lambda *a, **k: SimpleNamespace(allowed=True, retry_after_sec=0))
+    monkeypatch.setattr(router.audit, "record", lambda *a, **k: None)
+    monkeypatch.setattr(router.llm_budget, "subject_for", lambda u, r: "user:x")
+    monkeypatch.setattr(router.sec_client, "available", lambda: True)
+    monkeypatch.setattr(router, "_summary_material", lambda raw: ([], []))
+    attempts = []
+    monkeypatch.setattr(router, "_summarise",
+                        lambda *a, **k: (attempts.append(1), None)[1])
+
+    req = SimpleNamespace(client=SimpleNamespace(host="1.2.3.4"), headers={})
+    user = {"id": "00000000-0000-0000-0000-000000000001", "username": "reviewer"}
+
+    first = router.get_filing_diff("AAPL", req, form="10-K", user=user)
+    assert first["summary"] is None, "the wire contract still carries the key"
+    assert "summary" not in built, "but the CACHED object stays clean, so it can be retried"
+
+    router.get_filing_diff("AAPL", req, form="10-K", user=user)
+    assert len(attempts) == 2, "a later request must try again, not serve a cached failure"
+
+
+def test_the_audit_ip_comes_from_the_same_helper_the_auth_trail_uses(monkeypatch):
+    """All three new AI audit sites read `request.client.host` directly, while every existing
+    `audit.record(..., ip=...)` call goes through `ratelimit.client_ip`. Behind a proxy with
+    ZLCG_TRUST_PROXY_IP=true that makes the compliance export's `ip` column a constant -- the
+    proxy -- while auth events in the same table are correct, so an auditor diffing the two
+    concludes the AI trail is broken."""
+    from types import SimpleNamespace
+    from server import ratelimit
+
+    recorded = {}
+    monkeypatch.setattr(router.audit, "record",
+                        lambda event, **kw: recorded.update(kw, event=event))
+    monkeypatch.setattr(ratelimit, "client_ip", lambda request: "203.0.113.7")
+
+    req = SimpleNamespace(client=SimpleNamespace(host="10.0.0.1"),
+                          headers={"x-forwarded-for": "203.0.113.7"})
+    router._record_view({"id": "u1", "username": "reviewer"}, req, "AAPL", "10-K",
+                        {"available": True, "comparing": {}, "sectionsChanged": 1})
+
+    assert recorded["ip"] == "203.0.113.7", (
+        "recorded %r -- the proxy's address, not the caller's" % recorded.get("ip"))

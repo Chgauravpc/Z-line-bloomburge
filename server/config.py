@@ -1904,6 +1904,15 @@ FILING_DIFF_SUMMARY_MAX_POINTS = 10
 # every follow-up question until the context filled.
 FILING_DIFF_COPILOT_MAX_SECTIONS = 5
 
+# ...and a ceiling on the VOLUME behind those sections, which the section count alone does not
+# give. Each section can carry 12 added + 12 removed passages of up to
+# FILING_DIFF_MAX_PASSAGE_CHARS plus 12 edit PAIRS, so five sections is comfortably 250 KB --
+# appended to `messages` and re-sent on every subsequent round, which is precisely the
+# "re-sent with every follow-up question until the context filled" failure the section cap was
+# introduced to stop. The HTTP route has budgeted its summariser at 24,000 chars since it was
+# written; the tool path had no equivalent.
+FILING_DIFF_COPILOT_MAX_CHARS = _env_int("ZLCG_FILING_DIFF_COPILOT_MAX_CHARS", 24_000)
+
 # Compliance audit export (A7, server/routers/compliance.py)
 # A record of who used the AI surfaces, when and on what basis -- never the questions asked or
 # the answers given, which is server/audit.py's standing doctrine rather than a choice made

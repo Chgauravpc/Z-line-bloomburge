@@ -1,4 +1,8 @@
-import type { FilingDiffResponse, FilingDiffSection } from "@/lib/repositories/types";
+import type {
+  FilingDiffResponse,
+  FilingDiffSection,
+  FilingDiffSummary,
+} from "@/lib/repositories/types";
 
 /**
  * The filing-diff panel's decision, as a pure function.
@@ -9,9 +13,10 @@ import type { FilingDiffResponse, FilingDiffSection } from "@/lib/repositories/t
  * filing" is not a finding at all. Collapsing them makes every outage look like good news, and
  * that mistake is one `if` away at all times.
  *
- * Vitest runs in a node environment here with no component-testing library, so a rendered
- * assertion is not available. Pulling the decision out of the component is what makes it
- * checkable with what the project actually has.
+ * Kept out of the component so the rule is checkable in isolation, one input at a time. A
+ * rendered assertion is available too now (filing-diff-panel.test.tsx runs under jsdom), and
+ * both are worth having: this file pins every branch of the decision cheaply, the render test
+ * pins that the chosen branch actually reaches the screen.
  */
 
 export type FilingDiffView =
@@ -78,4 +83,20 @@ export function countsLine(section: FilingDiffSection): string {
   if (c.numbersOnly) parts.push(`${c.numbersOnly} numbers only`);
   if (parts.length === 0) return "no sentence-level changes";
   return parts.join(" · ");
+}
+
+/**
+ * Is there a summary worth showing?
+ *
+ * `_summarise` returns an object whenever the model's JSON parsed, so a run whose every point
+ * was thrown out by the validator arrives as `{headline: "", points: [], ...}` -- non-null, and
+ * empty. Gating on non-null alone rendered a bordered card containing nothing and skipped the
+ * "No written summary for this comparison" line, which is the same empty-surface-asserting-
+ * something failure `viewStateFor` above exists to prevent, one level down.
+ */
+export function hasSummary(
+  summary: FilingDiffSummary | null | undefined,
+): summary is FilingDiffSummary {
+  if (!summary) return false;
+  return Boolean(summary.headline.trim()) || summary.points.length > 0;
 }

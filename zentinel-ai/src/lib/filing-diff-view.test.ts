@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countsLine, viewStateFor } from "./filing-diff-view";
+import { countsLine, hasSummary, viewStateFor } from "./filing-diff-view";
 import type {
   FilingDiffAvailable,
   FilingDiffSection,
@@ -159,5 +159,42 @@ describe("countsLine", () => {
 
   it("says so plainly when nothing moved at sentence level", () => {
     expect(countsLine(section())).toBe("no sentence-level changes");
+  });
+});
+
+describe("hasSummary", () => {
+  const base = { proposed: 0, discarded: 0, withheld: 0 };
+
+  it("is false for no summary at all", () => {
+    expect(hasSummary(null)).toBe(false);
+    expect(hasSummary(undefined)).toBe(false);
+  });
+
+  it("is false when every point was discarded, which is not the same as null", () => {
+    // `_summarise` returns an object whenever the model's JSON parsed, so a run whose points
+    // were all thrown out by the validator arrives non-null and empty. Gating on non-null alone
+    // rendered a bordered card containing nothing AND skipped the "no written summary" line --
+    // the same empty-surface-asserting-something failure viewStateFor exists to prevent.
+    expect(hasSummary({ ...base, headline: "", points: [], discarded: 4 })).toBe(false);
+    expect(hasSummary({ ...base, headline: "   ", points: [] })).toBe(false);
+  });
+
+  it("is true when there is a headline or at least one surviving point", () => {
+    expect(hasSummary({ ...base, headline: "Risk factors expanded.", points: [] })).toBe(true);
+    expect(
+      hasSummary({
+        ...base,
+        headline: "",
+        points: [
+          {
+            section: "Part I Item 1A",
+            title: "Risk Factors",
+            change: "added",
+            quote: "A new supply-chain risk.",
+            note: "one new risk factor",
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });

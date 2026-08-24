@@ -3,7 +3,7 @@ import { ExternalLink, GitCompareArrows, TriangleAlert } from "lucide-react";
 import { useFilingDiff } from "@/hooks/use-filing-diff";
 import { PanelError, PanelLoading } from "@/components/panel-state";
 import type { FilingDiffSection } from "@/lib/repositories/types";
-import { countsLine, viewStateFor } from "@/lib/filing-diff-view";
+import { countsLine, hasSummary, viewStateFor } from "@/lib/filing-diff-view";
 
 /**
  * A6 -- what changed between a company's two most recent filings of the same form.
@@ -126,10 +126,10 @@ export function FilingDiffPanel({ symbol }: { symbol: string }) {
   if (isFetching) return shell(<PanelLoading label={`Comparing ${symbol} ${form} filings…`} />);
   if (isError) return shell(<PanelError error={error} onRetry={() => refetch()} compact />);
 
-  // The available/unchanged decision lives in filing-diff-view.ts so it can be tested. Vitest
-  // runs in a node environment with no component-testing library, so a rendered assertion is
-  // not available here -- and this is the one rule in the feature that must not be left to an
-  // untested `if`.
+  // The available/unchanged decision lives in filing-diff-view.ts so every branch of it can be
+  // tested cheaply, one input at a time -- this is the one rule in the feature that must not be
+  // left to an untested `if`. filing-diff-panel.test.tsx then checks that the branch chosen here
+  // actually reaches the screen.
   const view = viewStateFor(data);
 
   if (view.kind === "idle") {
@@ -204,7 +204,7 @@ export function FilingDiffPanel({ symbol }: { symbol: string }) {
         </a>
       </p>
 
-      {data.summary ? (
+      {hasSummary(data.summary) ? (
         <div className="mt-3 rounded border border-hairline bg-surface/50 p-2">
           <p className="text-[12px]">{data.summary.headline}</p>
           <ul className="mt-1 space-y-1.5">

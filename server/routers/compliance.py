@@ -170,7 +170,8 @@ def _preamble(subject: str, start: str, end: str, rows: list[dict],
         lines.append([
             "WARNING",
             f"truncated at {config.COMPLIANCE_EXPORT_MAX_ROWS} rows -- this is NOT the "
-            "complete record for the window; narrow it and export again",
+            "complete record for the window. The rows kept are the MOST RECENT; earlier "
+            "activity in the window is missing. Narrow the window and export again",
         ])
     lines.append([])
     return lines
