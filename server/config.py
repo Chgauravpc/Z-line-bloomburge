@@ -2072,7 +2072,25 @@ RL_MESSAGE_SEND_PER_USER = (120, 60 * 60)
 # throttles on the User-Agent, and nothing else in sec_client paces general requests -- the one
 # `time.sleep` in that module guards the Form 4 loop only. Getting the deployment's User-Agent
 # blocked takes out the grid, the panels and filing search for EVERY user, not just this route.
-RL_FILING_DIFF_PER_USER = (_env_int("ZLCG_RL_FILING_DIFF_PER_USER", 30), 60 * 60)
+#
+# 120/hour, raised from an initial 30 once the cost was MEASURED against SEC's actual limit
+# rather than guessed at. Fair access is 10 requests/second; a comparison costs 3 SEC requests
+# in the ordinary case (submissions JSON plus two filing documents) and 5 in the worst
+# (JPMorgan-shaped: plus the browse-edgar atom and one paginated chunk). So:
+#
+#      30/hr ->  90-150 SEC requests/hr = 0.03-0.04 req/s (0.4% of fair access)
+#     120/hr -> 360-600 SEC requests/hr = 0.10-0.17 req/s (1.7% of fair access)
+#
+# 30 sat two orders of magnitude below the constraint it was protecting, and it cut across a
+# real use: a sector sweep is 30-60 tickers, so anyone comparing an industry group hit the
+# limit mid-sweep. 120 allows two full sweeps an hour and still leaves the User-Agent nowhere
+# near being throttled.
+#
+# What this still does NOT bound is the AGGREGATE -- it is per user, so ten people sweeping at
+# once is 1,200 comparisons an hour. Closing that needs an account-wide ceiling beside this one
+# (the two-bucket shape llm_budget already uses). Deliberately absent: there is no measurement
+# to size it with yet, and an unmeasured global limit is how an outage gets mistaken for a bug.
+RL_FILING_DIFF_PER_USER = (_env_int("ZLCG_RL_FILING_DIFF_PER_USER", 120), 60 * 60)
 # Bounded and local rather than upstream, so this is looser -- but an export still scans up to
 # COMPLIANCE_EXPORT_MAX_ROWS rows, and an admin can ask for every user at once.
 RL_COMPLIANCE_EXPORT_PER_USER = (_env_int("ZLCG_RL_COMPLIANCE_EXPORT_PER_USER", 60), 60 * 60)
