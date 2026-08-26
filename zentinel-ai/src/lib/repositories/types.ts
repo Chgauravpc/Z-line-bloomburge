@@ -13,6 +13,8 @@ export type UniverseItem = {
   beta: number | null;
   eps: number | null;
   epsE: number | null;
+  // SEC as-filed quarterly EPS -- a different period than `eps`, never used to fill it in.
+  epsFiled: number | null;
   rev: number | null;
   revE: number | null;
   eDate: string | null;

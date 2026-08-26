@@ -18,6 +18,10 @@ class UniverseItem(BaseModel):
     beta: Optional[float] = None
     eps: Optional[float] = None
     epsE: Optional[float] = None
+    # SEC as-filed quarterly EPS -- independent of the earnings-calendar date, and never used
+    # to fill `eps` above. Conflating the two used to let a filed figure from an unrelated
+    # period pose as this quarter's reported print; see routers/universe.py.
+    epsFiled: Optional[float] = None
     rev: Optional[float] = None
     revE: Optional[float] = None
     eDate: Optional[str] = None

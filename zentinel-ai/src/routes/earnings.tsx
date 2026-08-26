@@ -204,8 +204,9 @@ function EarningsPage() {
             </table>
           </div>
           <div className="hairline-t px-4 py-2 text-[10px] text-muted-foreground">
-            Estimates are analyst consensus from Yahoo Finance (via yfinance); reported EPS is
-            cross-checked against SEC filings. The source link opens each name&apos;s Yahoo Finance
+            EPS and estimates are the reported print and analyst consensus from Yahoo Finance
+            (via yfinance) for this earnings date only -- a future date always shows a dash here,
+            never a prior quarter's figure. The source link opens each name&apos;s Yahoo Finance
             analysis page for the full estimate history and detail.
           </div>
         </section>
