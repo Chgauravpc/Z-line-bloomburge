@@ -75,7 +75,15 @@ class _Throttle:
         self._until = max(self._until, time.monotonic() + seconds)
 
 
-async def _sweep(key, fetch):
+async def _sweep(key, fetch, is_covered=lambda v: True):
+    """`is_covered` decides what the coverage log counts as real data, not just a cache hit.
+
+    Defaults to "present in the cache" -- today's behavior -- because a blanket "does this dict
+    have any non-null field" rule is wrong for every sweep: fetch_earnings's own failure sentinel
+    (`{"eps": None, "epsE": None, "eDate": None, "eDatePast": False}`) carries a bool that is
+    never None, so a generic rule would call every earnings failure "covered". Pass a real
+    predicate only for a sweep whose value shape you know, the way refresh_fundamentals does.
+    """
     store = cache.get(key)
     if not isinstance(store, dict):
         store = {}
@@ -98,7 +106,10 @@ async def _sweep(key, fetch):
                 except (YFRateLimitError, sec_client.SECRateLimitError):
                     throttle.back_off(config.RATE_LIMIT_COOLDOWN_SEC * (attempt + 1))
                 except Exception:
-                    log.warning("%s fetch failed for %s", key, ticker)
+                    # exc_info here, not at each fetch()'s own call site: this is the one place
+                    # every sweep's failures pass through, so logging the traceback here once
+                    # covers all of them without any fetch() needing to log its own.
+                    log.warning("%s fetch failed for %s", key, ticker, exc_info=True)
                     return
         log.warning("%s still rate-limited for %s after %d attempts",
                     key, ticker, config.FETCH_MAX_RETRIES)
@@ -106,7 +117,8 @@ async def _sweep(key, fetch):
     await asyncio.gather(*(one(t) for t in tickers))
     cache.set(key, store)
     metrics.SWEEP_DURATIONS_SEC[key] = time.monotonic() - start
-    log.info("%s coverage %d/%d tickers", key, len(store), len(config.TICKERS))
+    covered = sum(1 for v in store.values() if is_covered(v))
+    log.info("%s coverage %d/%d tickers", key, covered, len(config.TICKERS))
 
 
 # Set after the first full fundamentals sweep. The earnings loop waits on this so the two
@@ -115,8 +127,14 @@ async def _sweep(key, fetch):
 fundamentals_ready = asyncio.Event()
 
 
+# A dict of all-None values (get_info() succeeded but had nothing useful to say -- distinct
+# from the raise-on-failure path above) must not read as covered either.
+_FUNDAMENTALS_FIELDS = ("mc", "pe", "div", "hi52", "lo52", "beta")
+
+
 async def refresh_fundamentals():
-    await _sweep("fundamentals", yf_client.fetch_fundamentals)
+    await _sweep("fundamentals", yf_client.fetch_fundamentals,
+                 is_covered=lambda v: any(v.get(k) is not None for k in _FUNDAMENTALS_FIELDS))
     fundamentals_ready.set()
 
 
