@@ -120,6 +120,30 @@ def test_a_future_earnings_date_never_shows_a_filed_figure_as_reported():
     assert "'epsFiled': 2.22" in out
 
 
+def test_eps_is_always_labelled_with_whether_the_date_already_happened():
+    """fetch_earnings only ever populates `eps` in the past-date branch, so `nextEarningsDate`
+    is a misnomer exactly when `eps` is present -- it names the most recently reported date,
+    not an upcoming one. Without eDatePast a model has no way to tell which case it is in."""
+    cache.set("quotes", {"DUK": {"p": 100.0}})
+    cache.set("earnings", {"DUK": {"eps": 1.11, "eDate": "2026-01-30", "eDatePast": True}})
+    out = copilot.get_quote("DUK")
+    assert "'eDatePast': True" in out
+
+
+def test_a_future_earnings_date_is_still_labelled_not_past():
+    cache.set("quotes", {"DUK": {"p": 100.0}})
+    cache.set("earnings", {"DUK": {"eps": None, "eDate": "2099-01-01", "eDatePast": False}})
+    out = copilot.get_quote("DUK")
+    assert "'eDatePast': False" in out
+
+
+def test_no_earnings_date_at_all_omits_edatepast_rather_than_guessing():
+    cache.set("quotes", {"DUK": {"p": 100.0}})
+    cache.set("earnings", {})
+    out = copilot.get_quote("DUK")
+    assert "eDatePast" not in out
+
+
 # --- get_macro -------------------------------------------------------------------------
 
 def test_get_macro_returns_the_whole_curve_not_just_two_tenors():

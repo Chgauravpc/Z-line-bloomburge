@@ -114,8 +114,8 @@ class AskBody(BaseModel):
 def get_quote(ticker: str) -> str:
     """Get live market data for a ticker symbol, e.g. AAPL. Returns price, change, volume,
     market cap, P/E ratio, dividend yield, 52-week high and low, beta, reported EPS, the
-    SEC's as-filed EPS, trailing-twelve-month EPS, and the next earnings date where
-    available."""
+    SEC's as-filed EPS, trailing-twelve-month EPS, and an earnings calendar date --
+    eDatePast marks whether that date is upcoming or already reported -- where available."""
     t = ticker.upper()
     q = (stream_client.merged_quotes() or {}).get(t) or {}
     f = (cache.get("fundamentals") or {}).get(t) or {}
@@ -149,6 +149,12 @@ def get_quote(ticker: str) -> str:
         "epsTTM": sf.get("epsTTM"),
         "revenueUSD": sf.get("rev"),
         "nextEarningsDate": e.get("eDate"),
+        # A misnomer without this: fetch_earnings only ever populates `eps` in the past-date
+        # branch, so whenever `eps` is present, nextEarningsDate is NOT upcoming -- it is the
+        # most recently reported date. UniverseItem carries eDatePast for the same reason; this
+        # tool needs it too, or a model reading "nextEarningsDate" beside a real EPS print has
+        # no way to know the date already happened.
+        "eDatePast": e.get("eDatePast") if e.get("eDate") is not None else None,
     }
     out.update(_eps_basis_note(sf, out))
     return str({k: v for k, v in out.items() if v is not None})
@@ -200,8 +206,9 @@ def _eps_basis_note(sf: dict, out: dict) -> dict:
 
     if out.get("eps") is not None and out.get("epsFiled") is not None:
         notes["epsVsEpsFiled"] = (
-            "eps is the reported print for nextEarningsDate; epsFiled is the SEC's latest "
-            "as-filed quarterly figure and may be a different period -- they are not "
+            "eps is the reported print for nextEarningsDate (eDatePast=True there, since eps "
+            "is only ever populated for an already-reported date); epsFiled is the SEC's "
+            "latest as-filed quarterly figure and may be a different period -- they are not "
             "interchangeable")
 
     return notes
@@ -595,7 +602,8 @@ TOOL_SCHEMAS = [
                 "Get live market data for a ticker symbol, e.g. AAPL. Returns price, "
                 "change, volume, market cap, P/E ratio, dividend yield, 52-week high and "
                 "low, beta, reported EPS, the SEC's as-filed EPS, trailing-twelve-month "
-                "EPS, and the next earnings date where available."
+                "EPS, and an earnings calendar date -- eDatePast marks whether that date "
+                "is upcoming or already reported -- where available."
             ),
             "parameters": {
                 "type": "object",

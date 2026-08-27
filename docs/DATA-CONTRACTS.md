@@ -428,9 +428,8 @@ on `/api/universe` is always the yfinance figure tied to the earnings calendar's
 never overwritten by a same-named SEC figure from a different period. That override used to
 let a stale filed EPS print in the earnings column beside a future date and read as an
 already-reported beat; see routers/universe.py. `routers/copilot.py`'s `get_quote` tool
-still applies the older SEC-takes-precedence rule for its own `eps` field (with a basis note
-attached when it does), so the copilot and the panel can currently state different EPS
-figures for the same ticker — worth reconciling, not yet done.
+applies the same split for its own `eps`/`epsFiled` fields, so the copilot and the panel
+cannot state different EPS figures for the same ticker.
 
 **Known remap:** XOM's ticker maps to CIK `0002115436`, which files no financials; the
 client remaps to `0000034088`. Logged at INFO on every startup.
