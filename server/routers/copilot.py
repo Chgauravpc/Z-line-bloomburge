@@ -113,8 +113,9 @@ class AskBody(BaseModel):
 
 def get_quote(ticker: str) -> str:
     """Get live market data for a ticker symbol, e.g. AAPL. Returns price, change, volume,
-    market cap, P/E ratio, dividend yield, 52-week high and low, beta, EPS, and the next
-    earnings date where available."""
+    market cap, P/E ratio, dividend yield, 52-week high and low, beta, reported EPS, the
+    SEC's as-filed EPS, trailing-twelve-month EPS, and the next earnings date where
+    available."""
     t = ticker.upper()
     q = (stream_client.merged_quotes() or {}).get(t) or {}
     f = (cache.get("fundamentals") or {}).get(t) or {}
@@ -138,7 +139,13 @@ def get_quote(ticker: str) -> str:
         "high52w": f.get("hi52"),
         "low52w": f.get("lo52"),
         "beta": f.get("beta"),
-        "eps": sf.get("eps") if sf.get("eps") is not None else e.get("eps"),
+        # `eps` is the yfinance-reported figure tied to `nextEarningsDate` -- None for a future
+        # date, never filled in from SEC data. `epsFiled` is the SEC's latest as-filed quarterly
+        # figure, a different period, kept separate so it can never stand in for a print that has
+        # not happened yet. Same split as /api/universe (D3) -- the panel and this tool must not
+        # be able to disagree about which figure is which.
+        "eps": e.get("eps"),
+        "epsFiled": sf.get("eps"),
         "epsTTM": sf.get("epsTTM"),
         "revenueUSD": sf.get("rev"),
         "nextEarningsDate": e.get("eDate"),
@@ -169,11 +176,11 @@ def _eps_basis_note(sf: dict, out: dict) -> dict:
 
     eps_basis = (src.get("eps") or {}).get("basis")
     eps_end = (src.get("eps") or {}).get("end")
-    if out.get("eps") is not None and eps_basis:
+    if out.get("epsFiled") is not None and eps_basis:
         period = {"quarterly": "one fiscal quarter", "annual": "one fiscal year"}.get(
             eps_basis, eps_basis)
-        notes["epsBasis"] = (f"as-filed, covering {period}"
-                             + (f", ended {eps_end}" if eps_end else ""))
+        notes["epsFiledBasis"] = (f"as-filed with the SEC, covering {period}"
+                                  + (f", ended {eps_end}" if eps_end else ""))
 
     ttm = src.get("epsTTM") or {}
     if out.get("epsTTM") is not None and ttm.get("basis"):
@@ -186,10 +193,17 @@ def _eps_basis_note(sf: dict, out: dict) -> dict:
                 "this is the latest fiscal year"
                 + (f", ended {ttm['end']}" if ttm.get("end") else ""))
 
-    if "epsBasis" in notes and "epsTTMBasis" in notes:
+    if "epsFiledBasis" in notes and "epsTTMBasis" in notes:
         notes["epsComparability"] = (
-            "eps and epsTTM cover DIFFERENT periods and are not a beat/miss pair; do not "
+            "epsFiled and epsTTM cover DIFFERENT periods and are not a beat/miss pair; do not "
             "subtract or compare them without saying which period each covers")
+
+    if out.get("eps") is not None and out.get("epsFiled") is not None:
+        notes["epsVsEpsFiled"] = (
+            "eps is the reported print for nextEarningsDate; epsFiled is the SEC's latest "
+            "as-filed quarterly figure and may be a different period -- they are not "
+            "interchangeable")
+
     return notes
 
 
@@ -580,7 +594,8 @@ TOOL_SCHEMAS = [
             "description": (
                 "Get live market data for a ticker symbol, e.g. AAPL. Returns price, "
                 "change, volume, market cap, P/E ratio, dividend yield, 52-week high and "
-                "low, beta, EPS, and the next earnings date where available."
+                "low, beta, reported EPS, the SEC's as-filed EPS, trailing-twelve-month "
+                "EPS, and the next earnings date where available."
             ),
             "parameters": {
                 "type": "object",

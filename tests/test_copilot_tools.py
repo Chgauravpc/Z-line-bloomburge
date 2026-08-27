@@ -96,13 +96,28 @@ def test_get_quote_works_for_a_ticker_with_only_universe_metadata():
     assert out != "no data for this ticker"
 
 
-def test_sec_eps_overrides_yfinance_eps():
-    """Same precedence as /api/universe, so the copilot and the panel cannot disagree."""
+def test_eps_and_eps_filed_are_kept_separate_never_overriding_each_other():
+    """Same split as /api/universe (D3), so the copilot and the panel cannot disagree: `eps`
+    stays the yfinance-reported figure, `epsFiled` carries the SEC's as-filed figure on its
+    own. This used to be a single conflated `eps` field where the SEC figure silently won --
+    see git blame for the prior version of this test, which pinned that as deliberate."""
     cache.set("quotes", {"DUK": {"p": 100.0}})
     cache.set("earnings", {"DUK": {"eps": 1.11}})
     cache.set("sec:facts", {"DUK": {"eps": 2.22}})
-    assert "2.22" in copilot.get_quote("DUK")
-    assert "1.11" not in copilot.get_quote("DUK")
+    out = copilot.get_quote("DUK")
+    assert "'eps': 1.11" in out
+    assert "'epsFiled': 2.22" in out
+
+
+def test_a_future_earnings_date_never_shows_a_filed_figure_as_reported():
+    """The exact corruption D3 fixed on the panel: a future earnings date must show no
+    reported EPS even when SEC has a filed figure for a different period."""
+    cache.set("quotes", {"DUK": {"p": 100.0}})
+    cache.set("earnings", {"DUK": {"eps": None, "eDate": "2099-01-01", "eDatePast": False}})
+    cache.set("sec:facts", {"DUK": {"eps": 2.22}})
+    out = copilot.get_quote("DUK")
+    assert "'eps':" not in out, "no reported EPS for a date that has not happened yet"
+    assert "'epsFiled': 2.22" in out
 
 
 # --- get_macro -------------------------------------------------------------------------
@@ -637,6 +652,16 @@ def test_no_basis_in_the_payload_produces_no_claim_about_the_period(monkeypatch)
     Guessing one for the model would be the fabrication the fix removed, one layer out."""
     _seed_facts(monkeypatch, {"eps": {"end": "2026-06-27"}, "epsTTM": {}})
     out = copilot.get_quote("AAPL")
-    assert "epsBasis" not in out
+    assert "epsFiledBasis" not in out
     assert "epsTTMBasis" not in out
     assert "2.02" in out, "the FIGURES still ship -- it is the label that is withheld"
+
+
+def test_eps_and_eps_filed_present_together_are_flagged_as_not_interchangeable(monkeypatch):
+    """D3's split reaches the copilot too: when both the reported and the as-filed figure are
+    available they may cover different periods, and the model is told so explicitly rather than
+    left to assume two same-named-looking figures are one number."""
+    cache.set("earnings", {"AAPL": {"eps": 2.02, "eDate": "2026-01-30", "eDatePast": True}})
+    _seed_facts(monkeypatch, {})
+    out = copilot.get_quote("AAPL")
+    assert "not interchangeable" in out
