@@ -96,11 +96,38 @@ def test_a_raised_fetch_leaves_the_ticker_out_of_the_store_and_is_retried(monkey
     assert "BAD" not in cache.get("fundamentals")
 
 
+def test_a_fetch_failure_is_logged_exactly_once(monkeypatch, caplog):
+    """fetch_fundamentals used to log its own failure (with a traceback) and then re-raise
+    into _sweep.one, which logged the same failure again -- the same ticker, twice, for one
+    event. The traceback now lives only at _sweep.one, the one place every sweep's failures
+    pass through."""
+    monkeypatch.setattr(config, "TICKERS", ["BAD"])
+    cache.set("fundamentals", {})
+    monkeypatch.setattr(
+        yf_client.yf, "Ticker",
+        lambda t: _StubTicker(t, raises=RuntimeError("scrape broke")))
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(main._sweep("fundamentals", yf_client.fetch_fundamentals))
+
+    failure_logs = [r for r in caplog.records if "BAD" in r.getMessage()
+                    and "fetch failed" in r.getMessage()]
+    assert len(failure_logs) == 1, (
+        f"expected exactly one failure log for BAD, got {len(failure_logs)}: "
+        f"{[r.getMessage() for r in failure_logs]}")
+    assert failure_logs[0].exc_info is not None, "the traceback must still be captured somewhere"
+
+
 # --- D1: the coverage log counts real data, not just cache presence --------------------------
 
 def test_coverage_log_counts_non_null_fields_for_fundamentals(monkeypatch, caplog):
     monkeypatch.setattr(config, "TICKERS", ["REAL", "EMPTY"])
     cache.set("fundamentals", {})
+    # refresh_fundamentals() sets the module-level `fundamentals_ready` event as a side effect
+    # (the earnings loop waits on it at cold start) -- give this test its own Event so it can't
+    # leak an already-set state into whatever test runs next. monkeypatch restores the original
+    # object afterward.
+    monkeypatch.setattr(main, "fundamentals_ready", asyncio.Event())
 
     def fetch(ticker):
         if ticker == "REAL":

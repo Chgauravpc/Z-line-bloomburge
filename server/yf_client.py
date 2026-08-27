@@ -160,8 +160,9 @@ def fetch_fundamentals(ticker: str) -> dict:
         # then recorded as a covered ticker -- permanently blank MCAP/P/E/DIV/52W, counted as
         # full coverage in the log, and never retried since the ticker was never "missing".
         # Re-raising lets _sweep's own exception handling do what it already does correctly:
-        # leave the ticker out of the cache so it stays in `missing` with retry priority.
-        log.warning("fundamentals fetch failed for %s", ticker, exc_info=True)
+        # leave the ticker out of the cache so it stays in `missing` with retry priority. Not
+        # logged here -- _sweep.one logs every fetch failure (with the traceback) once, for
+        # every sweep type; a second log here would just be the same failure twice.
         raise
 
     def g(*keys):

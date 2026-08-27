@@ -106,7 +106,10 @@ async def _sweep(key, fetch, is_covered=lambda v: True):
                 except (YFRateLimitError, sec_client.SECRateLimitError):
                     throttle.back_off(config.RATE_LIMIT_COOLDOWN_SEC * (attempt + 1))
                 except Exception:
-                    log.warning("%s fetch failed for %s", key, ticker)
+                    # exc_info here, not at each fetch()'s own call site: this is the one place
+                    # every sweep's failures pass through, so logging the traceback here once
+                    # covers all of them without any fetch() needing to log its own.
+                    log.warning("%s fetch failed for %s", key, ticker, exc_info=True)
                     return
         log.warning("%s still rate-limited for %s after %d attempts",
                     key, ticker, config.FETCH_MAX_RETRIES)
