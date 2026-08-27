@@ -155,8 +155,14 @@ def fetch_fundamentals(ticker: str) -> dict:
     except YFRateLimitError:
         raise
     except Exception:
+        # Do not synthesize a shape here. Swallowing this into an empty `info` used to make
+        # every caught failure return a fully-formed dict of nulls, which _sweep (main.py)
+        # then recorded as a covered ticker -- permanently blank MCAP/P/E/DIV/52W, counted as
+        # full coverage in the log, and never retried since the ticker was never "missing".
+        # Re-raising lets _sweep's own exception handling do what it already does correctly:
+        # leave the ticker out of the cache so it stays in `missing` with retry priority.
         log.warning("fundamentals fetch failed for %s", ticker, exc_info=True)
-        info = {}
+        raise
 
     def g(*keys):
         for k in keys:
@@ -174,7 +180,9 @@ def fetch_fundamentals(ticker: str) -> dict:
     return {
         "mc": round(mc / 1e9, 1) if mc else None,
         "pe": round(pe, 1) if pe else None,
-        "div": round(div, 2) if div is not None else 0.0,
+        # None, not 0.0 -- a company that pays no dividend and a fetch that found nothing are
+        # not the same claim. The frontend already renders a null dividend as a dash.
+        "div": round(div, 2) if div is not None else None,
         "hi52": round(hi52, 2) if hi52 else None,
         "lo52": round(lo52, 2) if lo52 else None,
         "beta": round(beta, 2) if beta else None,
