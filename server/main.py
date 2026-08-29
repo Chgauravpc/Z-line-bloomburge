@@ -27,9 +27,9 @@ from server.ferc_store import init_ferc_db
 from server.puc_store import init_puc_db
 from server.routers import auth as auth_router
 from server.routers import (account, admin, analysis, copilot, demo_orders, econ, eia, errors,
-                            ferc, health, history, keys, messages, model_copilot, news,
-                            options, positions, profile, puc, sec, stream, universe, watchlist,
-                            world)
+                            ferc, health, history, keys, market_state, messages, model_copilot,
+                            news, options, positions, profile, puc, sec, stream, universe,
+                            watchlist, world)
 from server.routers import compliance as compliance_router
 from server.routers import filing_diff as filing_diff_router
 
@@ -683,6 +683,7 @@ app.include_router(universe.router, dependencies=AUTHENTICATED)
 app.include_router(history.router, dependencies=AUTHENTICATED)
 app.include_router(world.router, dependencies=AUTHENTICATED)
 app.include_router(econ.router, dependencies=AUTHENTICATED)
+app.include_router(market_state.router, dependencies=AUTHENTICATED)
 app.include_router(news.router, dependencies=AUTHENTICATED)
 app.include_router(auth_router.router)
 app.include_router(health.router)

@@ -7,6 +7,7 @@ import { mobileSidebarState } from "@/lib/mobile-sidebar-state";
 import { shortcutsState } from "@/lib/shortcuts-state";
 import { useBackendOnline } from "@/lib/backend-status";
 import { sessionAuth, useSession } from "@/lib/session-auth";
+import { useMarketState } from "@/hooks/use-market-state";
 
 export function ShortcutsButton() {
   return (
@@ -154,6 +155,47 @@ export function StatusPill() {
       <Terminal className="h-3 w-3 text-primary" />
       <span className="uppercase">{online ? "API" : "Offline"}</span>
       <span className="mono tabular text-foreground/70">NYSE · {time} ET</span>
+    </div>
+  );
+}
+
+const _MARKET_STATE_LABEL: Record<string, string> = {
+  open: "OPEN",
+  "pre-market": "PRE-MARKET",
+  "after-hours": "AFTER-HOURS",
+  closed: "CLOSED",
+};
+
+/**
+ * I4/D4. States the actual trading session -- read from NYSE's real published schedule
+ * (holidays and early closes included), never inferred from tick silence. Deliberately a
+ * separate chip from StatusPill: that one measures API reachability (I3), this one measures
+ * whether the market is open, and cramming a second claim into one label is the bug D4/I4
+ * exist to undo.
+ *
+ * "closed" is not a failure state -- it is the market's ordinary condition most hours of most
+ * days -- so it is never rendered in the red/down tokens reserved for direction or failure.
+ * On loading or error the chip renders nothing rather than guessing a state.
+ */
+export function MarketStateChip() {
+  const { data, isLoading, isError } = useMarketState();
+  if (isLoading || isError || !data) return null;
+
+  const label = _MARKET_STATE_LABEL[data.state] ?? data.state.toUpperCase();
+  const isOpen = data.state === "open";
+
+  return (
+    <div
+      className={`hidden items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-medium tracking-wider md:inline-flex ${
+        isOpen
+          ? "border-up/40 bg-up/10 text-up"
+          : "border-hairline bg-surface/50 text-muted-foreground"
+      }`}
+    >
+      <span
+        className={`h-1.5 w-1.5 rounded-full ${isOpen ? "bg-up animate-pulse" : "bg-muted-foreground/50"}`}
+      />
+      <span className="uppercase">{label}</span>
     </div>
   );
 }
