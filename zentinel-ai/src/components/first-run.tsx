@@ -51,8 +51,8 @@ export function FirstRun() {
         />
         <Item
           icon={<Keyboard className="h-3.5 w-3.5" />}
-          title="F1–F13 jump between tabs"
-          body="The function keys are bound to the tab strip, and ⌘/Ctrl-K focuses the command bar."
+          title="Function keys jump straight to a tab"
+          body="F1–F13 each open one tab directly — see all shortcuts below for the map. They are a separate assignment from the numbers on the tab strip, not the same mapping. ⌘/Ctrl-K focuses the command bar."
         />
       </div>
 
