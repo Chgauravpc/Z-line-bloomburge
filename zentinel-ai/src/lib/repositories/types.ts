@@ -74,6 +74,13 @@ export type EconResponse = {
   macros: MacroTile[];
 };
 
+// D4: read from NYSE's own published schedule (holidays and early closes included), never
+// inferred from tick silence -- a silent websocket cannot tell a holiday from an outage.
+export type MarketState = {
+  state: "open" | "pre-market" | "after-hours" | "closed";
+  asOf: string;
+};
+
 export type NewsItem = {
   id: string;
   title: string;

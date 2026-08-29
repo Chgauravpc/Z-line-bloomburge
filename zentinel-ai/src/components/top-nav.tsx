@@ -9,6 +9,7 @@ import {
   ThemeToggle,
   ProfileBadge,
   StatusPill,
+  MarketStateChip,
   AiConsoleToggle,
   MobileSidebarToggle,
   ShortcutsButton,
@@ -27,6 +28,7 @@ export function TopNav() {
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <MarketStateChip />
           <StatusPill />
           <ShortcutsButton />
           <AiConsoleToggle />

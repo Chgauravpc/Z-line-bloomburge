@@ -42,3 +42,13 @@ redis==8.1.0
 # pulls in `cryptography` for the ES256 keys Supabase's JWKS actually serves; already present
 # transitively today, pinned directly here because this module now depends on it outright.
 PyJWT[crypto]==2.13.0
+
+# D4. server/market_calendar.py reads NYSE's real published schedule (holidays, early closes)
+# instead of inferring market state from tick silence, which cannot tell a holiday from an
+# outage. A hand-rolled holiday table goes stale every year; this is maintained upstream.
+pandas-market-calendars==5.4.0
+# `zoneinfo.ZoneInfo("America/New_York")` -- the first timezone convention in this codebase
+# (see routers/options.py's day-count comment) -- resolves today only because tzdata is pulled
+# in transitively by pandas/yfinance. Pinned directly so a fresh install elsewhere doesn't
+# silently lose it if that transitive chain ever changes.
+tzdata==2026.2
