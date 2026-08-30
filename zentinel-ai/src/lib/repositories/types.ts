@@ -45,7 +45,8 @@ export type WorldRow = {
   n: string;
   sym: string;
   v: number;
-  c: number;
+  c: number | null;
+  basis: string;
 };
 
 export type WorldResponse = {

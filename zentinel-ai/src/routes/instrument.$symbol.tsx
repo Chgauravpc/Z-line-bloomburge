@@ -4,6 +4,7 @@ import { ChartPanel } from "@/components/chart-panel";
 import { useWorld } from "@/hooks/use-world";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { WorldRow } from "@/lib/repositories/types";
+import { BASIS_LABEL } from "@/lib/world-basis";
 
 export const Route = createFileRoute("/instrument/$symbol")({
   head: ({ params }) => {
@@ -54,10 +55,15 @@ function InstrumentPage() {
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">{sym}</p>
         </div>
         {row && (
-          <div className="flex items-baseline gap-3">
-            <span className="mono text-2xl font-semibold text-foreground">{fmtNum(row.v)}</span>
-            <span className={`mono text-sm font-medium ${up ? "text-up" : "text-down"}`}>
-              {up ? "▲" : "▼"} {fmtPct(row.c)}
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex items-baseline gap-3">
+              <span className="mono text-2xl font-semibold text-foreground">{fmtNum(row.v)}</span>
+              <span className={`mono text-sm font-medium ${up ? "text-up" : "text-down"}`}>
+                {row.c != null ? `${up ? "▲" : "▼"} ${fmtPct(row.c)}` : "—"}
+              </span>
+            </div>
+            <span className="mono text-[10px] text-muted-foreground">
+              {BASIS_LABEL[row.basis] ?? row.basis}
             </span>
           </div>
         )}
