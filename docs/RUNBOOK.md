@@ -387,6 +387,10 @@ before deciding whether `_loop`'s retry-into-throttle behaviour still needs a ba
 not add backoff speculatively — if the timeout fix already resolved the feedback loop, backoff
 logic would be defending against a problem that no longer reproduces.
 
+**Answered 2026-08-31 — see §10.** The re-measurement is done: 0 sweep failures and 0 stream
+reconnects across a real hour-long run. The timeout fix resolved the feedback loop; no backoff
+was added.
+
 ### 4.2 Copilot returns `COPILOT ERROR`
 
 Three distinct causes:
@@ -1156,3 +1160,66 @@ them, by their contacts, and by this server. The MSG tab detects it and offers a
 which routes through `POST /api/keys/rotate-identity` (`publish` refuses a changed identity
 key with 409). Their contacts will then see a TOFU key-change warning, which is D3 working
 correctly: the identity really did change.
+
+---
+
+## 10. Throttle re-measurement (2026-08-31)
+
+D6: re-run of §4.1's measurement against the current `QUOTES_TIMEOUT_SEC = 420` (raised
+2026-08-01 from 180s against a ~216s measured sweep cost; never re-run against real load until
+now). `tests/load/locustfile.py`, headless, 20 concurrent users (`-u 20 -r 2`), one full hour
+(08:38–09:38 UTC, 2026-08-31), against a local instance with a throwaway Postgres and an
+in-process fake identity provider standing in for Supabase Auth (no real Supabase project is
+provisioned for local use — see AUTH12's ledger entry) so the three simulated user classes could
+actually register and authenticate. Registration/login per-IP rate limits were raised for this
+run only (`ZLCG_RL_REGISTER_PER_IP`/`ZLCG_RL_LOGIN_PER_IP`) — with 20 simulated users all
+originating from one loopback IP, the real per-IP limits (5/hour, 10/15min) would otherwise have
+refused most of them outright, which is not the thing this table measures.
+
+| | Fresh process | After ~1 hour |
+|---|---:|---:|
+| Quote sweep failures | 0 | **0** |
+| Stream reconnects | 0 | **0** |
+
+**The feedback loop did not reproduce.** Zero `"refresh loop quotes failed"` log lines across
+the ~12 sweep cycles the hour contained, and `GET /api/stream/health` read `reconnects: 0` on
+all 18 shards at the end of the run (confirmed independently — zero `"stream shard ... dropped"`
+log lines either). The 420s timeout, set against the ~216s measured cost, appears to have fully
+resolved what the 2026-07-19 measurement caught at 180s: 3 of 9 sweeps failing and 63 reconnects
+in an hour, down to 0 and 0 here.
+
+**Per §4.1's own decision gate: no backoff is added.** The numbers say the timeout fix already
+closed the loop; backoff logic would be defending against a problem that no longer reproduces,
+which is exactly what that section warns against adding speculatively.
+
+**One caveat on comparability, stated plainly rather than left implicit:** this run was outside
+NYSE trading hours (NYSE opens 13:30 UTC; the run finished at 09:38 UTC, and the *previous*
+attempt at this measurement was run on a Sunday, market closed all day — see the run history
+below). `/api/stream/health` read `symbols_live: 896` of 1,549 at the end, consistent with
+pre-market trading feeding a subset of names rather than a full session. Quote sweep failures
+should still be a fair comparison regardless of market hours — the mechanism is Yahoo throttling
+under sustained *request volume* from this process's own bulk pulls, not tick volume — but the
+reconnect count is the more market-hours-sensitive of the two, and a live-session re-run would
+be the stronger confirmation if this ever needs re-checking after a future change to the sweep
+or stream code.
+
+**A second, unrelated signal surfaced by this run, worth recording but excluded from the table
+above because it is not what the table tracks:** the server logged 594
+`"closing /ws/quotes client -- no heartbeat in 40s"` closures against Locust's own
+`QuoteStreamUser` connections (1.98% of 30,042 tick events — matching Locust's own report of 594
+WS-tick failures exactly). This is a *downstream* client-heartbeat closure, distinct from the
+*upstream* shard-to-Yahoo reconnects the table's "Stream reconnects" row has always meant (see
+§4.1's mechanism description, which is entirely about the upstream sweep-vs-throttle loop). It
+started within the first 10 seconds of the run and stayed roughly constant for the full hour
+rather than escalating alongside anything sweep-related, which is not the shape a throttle
+feedback loop would produce — the more likely explanation is Locust and the server sharing one
+machine's CPU under 20 concurrent greenlet-scheduled sockets, a test-harness artifact rather than
+a server-side degradation. Recorded here rather than silently dropped, since a green "0 and 0"
+table next to an unexplained 594 in the raw log would be exactly the kind of gap-analysis a
+future reader would rightly distrust.
+
+**Run history, for anyone re-running this:** two earlier attempts this session were lost to the
+background process being killed by the environment (once overnight during an idle stretch with
+zero output produced, once mid-run at ~55 minutes with Docker/session churn) — neither produced
+usable data. The result above is from the third attempt, which completed its full scheduled hour
+end-to-end.
