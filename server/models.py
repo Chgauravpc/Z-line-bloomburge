@@ -54,7 +54,8 @@ class WorldRow(BaseModel):
     n: str
     sym: str
     v: float
-    c: float
+    c: Optional[float] = None
+    basis: str
 
 
 class WorldResponse(BaseModel):

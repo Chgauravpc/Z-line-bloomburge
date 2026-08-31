@@ -45,7 +45,19 @@ def _yf_download(symbols: list[str], period: str, interval: str, threads: bool):
     )
 
 
-def _bulk_daily(symbols: list[str], period: str = "5d", threads: bool = True) -> dict[str, dict]:
+def _bulk_daily(
+    symbols: list[str], period: str = "5d", threads: bool = True,
+    max_gap_days: int | None = None,
+) -> dict[str, dict]:
+    """Last-two-daily-closes change. Correct for anything with a well-defined session (equities,
+    indices, FX) -- wrong for a 24/7 instrument (see `_bulk_rolling_24h`) and only best-effort for
+    a continuous futures series, where the two most recent closes can straddle a contract roll.
+
+    `max_gap_days`, when set, refuses to compute a change across a gap wider than that many
+    calendar days between the two most recent non-NaN closes -- a gap that wide is exactly the
+    shape `dropna(subset=["Close"])` produces around an illiquid stretch or a roll, and comparing
+    across an unknown number of skipped sessions would be a plausible wrong number, not a missing
+    one. `None` (the default, used for equities/indices/FX) never refuses."""
     out: dict[str, dict] = {}
     for chunk in _chunk(symbols, config.BULK_QUOTE_CHUNK):
         try:
@@ -59,9 +71,45 @@ def _bulk_daily(symbols: list[str], period: str = "5d", threads: bool = True) ->
                 if df.empty:
                     continue
                 price = float(df.iloc[-1]["Close"])
-                prev = float(df.iloc[-2]["Close"]) if len(df) > 1 else price
-                chg = (price - prev) / prev * 100 if prev else 0.0
+                have_prev = len(df) > 1
+                prev = float(df.iloc[-2]["Close"]) if have_prev else price
+                gap_too_wide = (
+                    max_gap_days is not None and have_prev
+                    and (df.index[-1] - df.index[-2]).days > max_gap_days
+                )
+                chg = None if gap_too_wide else ((price - prev) / prev * 100 if prev else 0.0)
                 vol = df.iloc[-1].get("Volume")
+                out[sym] = {
+                    "v": round(price, 4),
+                    "prevClose": round(prev, 4) if not gap_too_wide else None,
+                    "c": round(chg, 2) if chg is not None else None,
+                    "vol": int(vol) if vol is not None and not pd.isna(vol) else 0,
+                }
+            except Exception:
+                continue
+    return out
+
+
+def _bulk_rolling_24h(symbols: list[str], threads: bool = False) -> dict[str, dict]:
+    """Change over a rolling 24h window, for a 24/7 instrument (crypto). `_bulk_daily`'s
+    yesterday-vs-today daily bar is a UTC-midnight boundary for these, not a session close --
+    there is no session -- so comparing to the price ~24h ago is the honest basis instead."""
+    out: dict[str, dict] = {}
+    for chunk in _chunk(symbols, config.BULK_QUOTE_CHUNK):
+        try:
+            data = _yf_download(chunk, "2d", "1h", threads)
+        except Exception:
+            log.exception("bulk rolling-24h download failed for %d symbols", len(chunk))
+            continue
+        for sym in chunk:
+            try:
+                df = _extract(data, sym, chunk).dropna(subset=["Close"])
+                if df.empty:
+                    continue
+                price = float(df.iloc[-1]["Close"])
+                prev = float(df.iloc[-25]["Close"]) if len(df) > 24 else float(df.iloc[0]["Close"])
+                chg = (price - prev) / prev * 100 if prev else 0.0
+                vol = df["Volume"].tail(24).sum(skipna=True)
                 out[sym] = {
                     "v": round(price, 4),
                     "prevClose": round(prev, 4),
@@ -71,6 +119,12 @@ def _bulk_daily(symbols: list[str], period: str = "5d", threads: bool = True) ->
             except Exception:
                 continue
     return out
+
+
+def _stamp(rows: dict[str, dict], basis: str) -> dict[str, dict]:
+    for row in rows.values():
+        row["basis"] = basis
+    return rows
 
 
 def fetch_bulk_quotes(tickers: list[str], sink: dict[str, dict] | None = None) -> dict[str, dict]:
@@ -316,8 +370,28 @@ def fetch_earnings(ticker: str) -> dict:
     return empty
 
 
-def fetch_world_quotes(symbols: list[str]) -> dict[str, dict]:
-    return _bulk_daily(symbols, period="5d", threads=False)
+def fetch_world_quotes(
+    indices: list[tuple[str, str]] | None = None,
+    fx: list[tuple[str, str]] | None = None,
+    commodities: list[tuple[str, str]] | None = None,
+    crypto: list[tuple[str, str]] | None = None,
+) -> dict[str, dict]:
+    """One quote per symbol across the four World Markets groups, each computed on the basis
+    appropriate to it and labelled with that basis (D5) -- never the same "last two daily closes"
+    formula applied to a 24/7 instrument or a spliced continuous futures series as if it had a
+    session close like an index or an FX pair does."""
+    indices = indices or []
+    fx = fx or []
+    commodities = commodities or []
+    crypto = crypto or []
+    out: dict[str, dict] = {}
+    out.update(_stamp(_bulk_daily([s for _, s in indices + fx], period="5d", threads=False),
+                       "session-close"))
+    out.update(_stamp(
+        _bulk_daily([s for _, s in commodities], period="5d", threads=False, max_gap_days=3),
+        "futures-continuation"))
+    out.update(_stamp(_bulk_rolling_24h([s for _, s in crypto]), "rolling-24h"))
+    return out
 
 
 def fetch_yield_quotes(yield_tickers: dict[str, str]) -> dict[str, float]:

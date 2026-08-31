@@ -4,6 +4,7 @@ import { useWorld } from "@/hooks/use-world";
 import { fmtNum, fmtPct } from "@/lib/format";
 import type { WorldRow } from "@/lib/repositories/types";
 import { PanelLoading, PanelError } from "@/components/panel-state";
+import { BASIS_LABEL } from "@/lib/world-basis";
 
 export const Route = createFileRoute("/world")({
   head: () => ({
@@ -70,12 +71,20 @@ function fmtWorldVal(v: number): string {
 
 function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
   const navigate = useNavigate();
-  const gainers = rows.filter((r) => r.c >= 0).length;
+  const gainers = rows.filter((r) => (r.c ?? 0) >= 0).length;
+  const basis = rows[0]?.basis;
 
   return (
     <section className="rounded-lg border border-hairline bg-card">
       <div className="hairline-b flex items-center justify-between px-4 py-3">
-        <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
+        <div>
+          <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
+          {basis && (
+            <p className="mono text-[10px] text-muted-foreground">
+              {BASIS_LABEL[basis] ?? basis}
+            </p>
+          )}
+        </div>
         <span className="mono text-[10px] text-muted-foreground">
           <span className="text-up">{gainers}↑</span>{" "}
           <span className="text-down">{rows.length - gainers}↓</span>
@@ -85,7 +94,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
         <table className="w-full">
           <tbody>
             {rows.map((r) => {
-              const up = r.c >= 0;
+              const up = (r.c ?? 0) >= 0;
               return (
                 <tr
                   key={r.sym}
@@ -99,7 +108,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
                   <td
                     className={`mono px-3 py-1.5 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}
                   >
-                    {fmtPct(r.c)}
+                    {r.c != null ? fmtPct(r.c) : "—"}
                   </td>
                 </tr>
               );

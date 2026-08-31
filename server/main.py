@@ -201,9 +201,9 @@ async def refresh_puc():
 
 
 async def refresh_world():
-    symbols = [s for _, s in
-               config.WORLD_INDICES + config.WORLD_FX + config.WORLD_COMMODITIES + config.WORLD_CRYPTO]
-    quotes = await asyncio.to_thread(yf_client.fetch_world_quotes, symbols)
+    quotes = await asyncio.to_thread(
+        yf_client.fetch_world_quotes,
+        config.WORLD_INDICES, config.WORLD_FX, config.WORLD_COMMODITIES, config.WORLD_CRYPTO)
     if quotes:
         cache.set("world", quotes)
 
@@ -218,7 +218,8 @@ async def refresh_econ():
 
     try:
         vd = await asyncio.to_thread(
-            yf_client.fetch_world_quotes, [config.VIX_YF_TICKER, config.DXY_YF_TICKER])
+            yf_client.fetch_world_quotes,
+            [("VIX", config.VIX_YF_TICKER), ("DXY", config.DXY_YF_TICKER)])
         if config.VIX_YF_TICKER in vd:
             cache.set("vix", vd[config.VIX_YF_TICKER]["v"])
         if config.DXY_YF_TICKER in vd:
