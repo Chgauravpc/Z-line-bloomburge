@@ -8,7 +8,6 @@ import { Sparkles, Search, CornerDownLeft, Terminal } from "lucide-react";
 const PLACEHOLDERS = [
   "AAPL",
   "WATCH NVDA",
-  "HEAT | ECON | EARN | WORLD | NEWS | MSG | RISK",
   "Compare forward P/E and cash burn for top 5 European aerospace mid-caps",
   "Why did TSLA move today?",
 ];
