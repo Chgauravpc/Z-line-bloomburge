@@ -102,6 +102,22 @@ export function apiGet<T>(
   );
 }
 
+/**
+ * Like `apiGet`, but also surfaces one response header -- `apiGet` alone discards every header
+ * on every endpoint. First needed by I10 (`X-As-Of` on `/api/universe`, set server-side but
+ * never read client-side until now). Headers are readable off `Response` before the body is
+ * consumed, so this reuses `handle<T>()` unchanged rather than duplicating its error/401 logic.
+ */
+export async function apiGetWithHeader<T>(
+  path: string,
+  header: string,
+): Promise<{ data: T; header: string | null }> {
+  const res = await fetch(apiUrl(path), { credentials: "include" });
+  const value = res.headers.get(header);
+  const data = await handle<T>(res);
+  return { data, header: value && value.length > 0 ? value : null };
+}
+
 export function apiPost<T>(path: string, body?: unknown): Promise<T> {
   return fetch(apiUrl(path), {
     method: "POST",
