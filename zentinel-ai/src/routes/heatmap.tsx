@@ -31,7 +31,7 @@ const TINT_FLOOR = 75;
 const TINT_PEAK = 100;
 
 function HeatmapPage() {
-  const { data, isLoading, isError, error, refetch } = useUniverse();
+  const { data, asOf, isLoading, isError, error, refetch } = useUniverse();
   const quotes = useQuoteStream();
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -83,6 +83,9 @@ function HeatmapPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Heatmap
           </div>
+          {asOf && (
+            <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {asOf}</p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <SectorFilter value={sector} onChange={setSector} sectors={sectors} />
