@@ -80,9 +80,7 @@ function WorldTable({ title, rows }: { title: string; rows: WorldRow[] }) {
         <div>
           <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
           {basis && (
-            <p className="mono text-[10px] text-muted-foreground">
-              {BASIS_LABEL[basis] ?? basis}
-            </p>
+            <p className="mono text-[10px] text-muted-foreground">{BASIS_LABEL[basis] ?? basis}</p>
           )}
         </div>
         <span className="mono text-[10px] text-muted-foreground">

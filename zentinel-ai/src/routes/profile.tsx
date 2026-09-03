@@ -5,7 +5,7 @@ import { AppShell } from "@/components/app-shell";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
 import { useWatchlist } from "@/hooks/use-watchlist";
-import { apiPost, apiPut } from "@/lib/repositories/api-client";
+import { apiDownload, apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
 import { authRepository } from "@/lib/repositories/auth-repository";
@@ -228,6 +228,10 @@ function ProfilePage() {
         <RecoveryEmail />
       </Section>
 
+      <Section title="AI usage record">
+        <ComplianceExport />
+      </Section>
+
       <Section title="Getting started">
         <p className="text-[11.5px] text-muted-foreground">
           The welcome panel on the Universe tab explains how the terminal is laid out. Bring it back
@@ -363,6 +367,63 @@ function RecoveryEmail() {
       </div>
       {state.kind !== "idle" && (
         <p role="status" className={`text-[11px] ${state.kind === "ok" ? "text-up" : "text-down"}`}>
+          {state.message}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A7 -- self-service export of the caller's own AI-usage audit trail
+ * (GET /api/compliance/export). Always exports the SIGNED-IN user's own record: the endpoint
+ * defaults `username` to the caller when omitted, and only an admin may pass a different one
+ * (server/routers/compliance.py's _resolve_subject) -- so this button never needs to ask who,
+ * only trigger the request.
+ */
+function ComplianceExport() {
+  const [state, setState] = useState<{ kind: "idle" | "error"; message?: string }>({
+    kind: "idle",
+  });
+  const [busy, setBusy] = useState(false);
+
+  const download = async () => {
+    if (busy) return;
+    setBusy(true);
+    setState({ kind: "idle" });
+    try {
+      const { blob, filename } = await apiDownload("/api/compliance/export", { fmt: "csv" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setState({
+        kind: "error",
+        message: err instanceof Error ? err.message : "could not reach the terminal backend",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <p className="text-[11.5px] text-muted-foreground">
+        A CSV record of which AI surfaces you used, when, and what each answer was grounded in —
+        never the questions you typed or the answers you were given.
+      </p>
+      <button
+        onClick={download}
+        disabled={busy}
+        className="h-8 rounded-md border border-hairline px-3 text-[11.5px] text-muted-foreground hover:text-foreground disabled:opacity-50"
+      >
+        {busy ? "Preparing…" : "Export my AI usage (CSV)"}
+      </button>
+      {state.kind === "error" && (
+        <p role="status" className="text-[11px] text-down">
           {state.message}
         </p>
       )}

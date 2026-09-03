@@ -157,6 +157,30 @@ export function apiDelete<T = void>(path: string, body?: unknown): Promise<T> {
   }).then((r) => handle<T>(r));
 }
 
+/**
+ * GET an endpoint whose response is a FILE (Content-Disposition: attachment), not JSON --
+ * the compliance export and anything else that hands back a document rather than data.
+ *
+ * Cannot reuse apiGet(): its handle() calls res.json() unconditionally on success, which would
+ * throw trying to parse a CSV body. A failed request still comes back as JSON, though (FastAPI's
+ * own HTTPException shape), so the ERROR path below deliberately mirrors handle()'s.
+ */
+export async function apiDownload(
+  path: string,
+  params?: Record<string, string | number | undefined>,
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(apiUrl(withParams(path, params)), { credentials: "include" });
+  if (!res.ok) {
+    if (res.status === 401) onUnauthorized?.();
+    throw new ApiError(res.status, await parseErrorMessage(res), retryAfterOf(res));
+  }
+  // The server names the file (zlcg-ai-audit-<subject>-<date>.csv) so the download keeps that
+  // name rather than whatever the browser would default to from the URL alone.
+  const disposition = res.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  return { blob: await res.blob(), filename: match?.[1] ?? "export.csv" };
+}
+
 export function wsUrl(path: string): string {
   if (typeof window === "undefined") return path;
   // Derived from the SAME base as every fetch, so a cross-origin deployment cannot end up

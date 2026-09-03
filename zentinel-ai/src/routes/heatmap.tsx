@@ -83,9 +83,7 @@ function HeatmapPage() {
           <div className="text-[10px] font-semibold tracking-[0.2em] text-primary uppercase">
             Heatmap
           </div>
-          {asOf && (
-            <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {asOf}</p>
-          )}
+          {asOf && <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {asOf}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <SectorFilter value={sector} onChange={setSector} sectors={sectors} />

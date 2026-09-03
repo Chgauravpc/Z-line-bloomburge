@@ -53,9 +53,7 @@ function CompanyPage() {
           <p className="mono mt-1 text-[11.5px] text-muted-foreground">
             {sym} · {row?.s ?? "—"}
           </p>
-          {asOf && (
-            <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {asOf}</p>
-          )}
+          {asOf && <p className="mono mt-1 text-[11.5px] text-muted-foreground">as of {asOf}</p>}
         </div>
         <div className="flex gap-6">
           <Stat label="Mkt Cap" value={row?.mc != null ? `$${fmtNum(row.mc, 1)}B` : "—"} />
