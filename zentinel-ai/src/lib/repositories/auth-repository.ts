@@ -47,4 +47,12 @@ export const authRepository = {
     apiPost<{ ok: boolean; encryptedMessagesLost?: boolean }>("/api/auth/reset-password", body),
   setEmail: (body: { email: string; currentPassword: string }) =>
     apiPut<{ ok: boolean }>("/api/auth/email", body),
+  /**
+   * Unlike resetPassword (the forgotten-password path), the caller supplies BOTH passwords --
+   * which is exactly what lets the UI re-wrap the local Olm identity afterwards instead of
+   * abandoning it (see profile.tsx's ChangePassword). `otherSessionsRevoked` can read false on
+   * a provider hiccup; the password change itself still succeeded either way.
+   */
+  changePassword: (body: { currentPassword: string; newPassword: string }) =>
+    apiPost<{ ok: boolean; otherSessionsRevoked: boolean }>("/api/auth/password", body),
 };

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Eye, EyeOff } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { useProfile } from "@/hooks/use-profile";
 import { useUniverse } from "@/hooks/use-universe";
@@ -9,6 +10,14 @@ import { apiDownload, apiPost, apiPut } from "@/lib/repositories/api-client";
 import { PanelEmpty, PanelLoading } from "@/components/panel-state";
 import { firstRunStore } from "@/lib/first-run";
 import { authRepository } from "@/lib/repositories/auth-repository";
+import { olmMessenger } from "@/lib/olm/messenger";
+import {
+  MAX_PASSWORD_BYTES,
+  MIN_PASSWORD_CHARS,
+  passwordBytes,
+  passwordHint,
+  strengthOf,
+} from "@/lib/password-rules";
 import { useJustRegistered } from "@/lib/just-registered";
 
 export const Route = createFileRoute("/profile")({
@@ -224,6 +233,10 @@ function ProfilePage() {
         </button>
       </Section>
 
+      <Section title="Change password">
+        <ChangePassword />
+      </Section>
+
       <Section title="Account recovery">
         <RecoveryEmail />
       </Section>
@@ -291,6 +304,134 @@ function Choices({
         </button>
       ))}
     </div>
+  );
+}
+
+/**
+ * The one password-change path where BOTH the old and new password are known at the same
+ * moment -- unlike a forgotten-password reset (ForgotPassword.tsx), which never holds the old
+ * one and so must abandon the local E2EE identity instead of re-wrapping it (see
+ * olm/messenger.ts's rewrapPickleKey doc comment).
+ *
+ * Order matters and is not reversible: the SERVER call is the source of truth for the
+ * credential, so it goes first. A failure there must leave local encryption keys untouched --
+ * which happens for free by not calling rewrapPickleKey until after it succeeds. Once the
+ * server has accepted the new password, a failure to re-wrap locally is a narrower problem
+ * (this device's message history) and must not be reported as the password change itself
+ * having failed, since it did not.
+ */
+function ChangePassword() {
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [reveal, setReveal] = useState(false);
+  const [state, setState] = useState<{ kind: "idle" | "ok" | "error"; message?: string }>({
+    kind: "idle",
+  });
+  const [busy, setBusy] = useState(false);
+
+  const strength = strengthOf(newPassword);
+  const tooLong = passwordBytes(newPassword) > MAX_PASSWORD_BYTES;
+  const canSubmit =
+    currentPassword.length > 0 && newPassword.length >= MIN_PASSWORD_CHARS && !tooLong;
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit || busy) return;
+    setBusy(true);
+    setState({ kind: "idle" });
+    try {
+      await authRepository.changePassword({ currentPassword, newPassword });
+      let note = "Password changed. Every other session was signed out.";
+      try {
+        await olmMessenger.rewrapPickleKey(currentPassword, newPassword);
+      } catch (err) {
+        // The credential change above already succeeded and is not undone by this failing --
+        // this device simply has nothing (or something unexpected) to carry over.
+        note +=
+          err instanceof Error && err.message.includes("no local encryption keys")
+            ? " This device has no message history to carry over."
+            : " This device's message history could not be carried over — open MSG to set up a new encryption identity.";
+      }
+      setState({ kind: "ok", message: note });
+      setCurrentPassword("");
+      setNewPassword("");
+    } catch (err) {
+      setState({
+        kind: "error",
+        message: err instanceof Error ? err.message : "could not reach the terminal backend",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-2">
+      <div className="flex flex-wrap gap-2">
+        <input
+          value={currentPassword}
+          onChange={(e) => setCurrentPassword(e.target.value)}
+          type="password"
+          placeholder="current password"
+          autoComplete="current-password"
+          aria-label="Current password"
+          className="mono h-8 min-w-0 flex-1 rounded-md border border-hairline bg-background px-2 text-[11.5px] outline-none focus:border-primary"
+        />
+        <div className="relative min-w-0 flex-1">
+          <input
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            type={reveal ? "text" : "password"}
+            placeholder="new password"
+            autoComplete="new-password"
+            aria-label="New password"
+            aria-describedby="change-password-help"
+            className="mono h-8 w-full rounded-md border border-hairline bg-background py-1.5 pr-8 pl-2 text-[11.5px] outline-none focus:border-primary"
+          />
+          <button
+            type="button"
+            onClick={() => setReveal((v) => !v)}
+            aria-label={reveal ? "Hide password" : "Show password"}
+            aria-pressed={reveal}
+            className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground transition hover:text-foreground"
+          >
+            {reveal ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+        <button
+          type="submit"
+          disabled={busy || !canSubmit}
+          className="h-8 shrink-0 rounded-md bg-primary px-3 text-[11.5px] text-primary-foreground disabled:opacity-50"
+        >
+          {busy ? "Changing…" : "Change"}
+        </button>
+      </div>
+      {newPassword.length > 0 && (
+        <div id="change-password-help" className="space-y-1">
+          <div className="flex items-center gap-2">
+            <div className="flex h-1 flex-1 gap-0.5" aria-hidden="true">
+              {[1, 2, 3].map((step) => (
+                <div
+                  key={step}
+                  className={`h-full flex-1 rounded-full ${
+                    strength.score >= step ? strength.tone : "bg-surface-2"
+                  }`}
+                />
+              ))}
+            </div>
+            <span className="mono text-[10px] tracking-wider text-muted-foreground uppercase">
+              {strength.label}
+            </span>
+          </div>
+          <p className="text-[10.5px] text-muted-foreground">{passwordHint(newPassword)}</p>
+        </div>
+      )}
+      {state.kind !== "idle" && (
+        <p role="status" className={`text-[11px] ${state.kind === "ok" ? "text-up" : "text-down"}`}>
+          {state.message}
+        </p>
+      )}
+    </form>
   );
 }
 
