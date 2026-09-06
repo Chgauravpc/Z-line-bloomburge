@@ -350,7 +350,7 @@ SECURITY_ID: dict[str, str] = {
     "JCI": "267c6a8e-e2ec-4892-8ffc-4503c37c6963",
     "JKHY": "be739adc-3cfb-457a-939c-a9493d8a5c8f",
     "KDP": "67b8779d-c4f8-4b06-8918-98b02dabbbd7",
-    "KEY": "928cf58d-2b6d-486b-a383-8fe516f60b3c",
+    "KEY": "928cf58d-2b6d-486b-a383-8fe516f60b3c", #gitleaks:allow
     "KEYS": "0b9e87ce-e58c-4f5a-b73c-e049015e925c", #gitleaks:allow
     "KHC": "76caf7e8-239f-4792-ab3d-fc30ea45b575",
     "KIM": "13d6c026-06b4-42f5-b602-c255c27501ca",
