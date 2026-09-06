@@ -189,6 +189,55 @@ describe("rewrapPickleKey", () => {
     await expect(aliceAgain.ensureAccount(username, oldPassword)).resolves.toBeUndefined();
   });
 
+  it("serializes concurrent writers instead of letting them interleave", async () => {
+    // Regression test for the write lock itself, at the mechanism level rather than by hoping
+    // real crypto/IndexedDB timing happens to reproduce the danger -- it does not reliably: an
+    // earlier version of this test raced rewrapPickleKey() against the PRIVATE persistAccount()
+    // directly and passed even against the UNFIXED code, because persistAccount() has fewer
+    // awaits and simply finished first every time in this environment. That made it a test that
+    // could not fail, which proves nothing (see CLAUDE.md rule 3.8). This version controls the
+    // interleaving explicitly instead of hoping for it.
+    //
+    // In production, OlmMessenger's 5-minute OTK-replenish timer calls persistAccount() to
+    // re-write the same "identity" row rewrapPickleKey() writes, on its own independent
+    // schedule -- if that timer's write lands AFTER a password change's rewrap commits, it
+    // silently overwrites the new-key blob with one pickled under the OLD key. The in-memory
+    // instance keeps working regardless (its own pickleKey field is updated unconditionally),
+    // so nothing looks wrong until a FRESH login re-reads the disk and fails to unpickle it --
+    // exactly what surfaced in manual testing of this feature.
+    const alice = new OlmMessenger() as unknown as {
+      withWriteLock<T>(fn: () => Promise<T>): Promise<T>;
+    };
+    const order: string[] = [];
+    let releaseFirst: () => void = () => {};
+    const firstMayFinish = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const first = alice.withWriteLock(async () => {
+      order.push("first-start");
+      await firstMayFinish; // held open deliberately, released only below
+      order.push("first-end");
+    });
+    const second = alice.withWriteLock(async () => {
+      order.push("second-start");
+      order.push("second-end");
+    });
+
+    // Give "second" every opportunity to jump the queue before "first" is released. Without a
+    // real lock, an async function with no awaits before its first push (like "second" here)
+    // would run to completion on this very tick.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(["first-start"]);
+
+    releaseFirst();
+    await first;
+    await second;
+
+    expect(order).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+  });
+
   it("leaves a legacy plaintext message row untouched", async () => {
     const username = uniqueUsername("alice");
     const oldPassword = "old-horse-battery-1";

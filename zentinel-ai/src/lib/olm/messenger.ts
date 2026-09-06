@@ -139,6 +139,24 @@ export class OlmMessenger {
   private sessionCache: Record<string, OlmSession> = {};
   private messageLogKey: CryptoKey | null = null;
   private replenishTimer: ReturnType<typeof setInterval> | null = null;
+  // Serializes every write to the "identity" row. Without this, the 5-minute OTK-replenish
+  // timer's persistAccount() and rewrapPickleKey() can both be mid-flight at once -- one
+  // computing a write under the OLD key, one under the NEW -- and whichever's IndexedDB
+  // transaction commits LAST silently wins, with no error raised. The in-memory instance keeps
+  // working either way (this.pickleKey is updated regardless), so the corruption is invisible
+  // until a FRESH login re-reads the disk and fails to unpickle it. Chaining onto one shared
+  // promise means the second caller's work does not even START until the first's has fully
+  // settled -- a boolean flag checked only at entry leaves exactly this gap open, since a
+  // caller already past its own entry check when the flag flips would not see it.
+  private writeLock: Promise<unknown> = Promise.resolve();
+
+  private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.writeLock.then(fn, fn);
+    // Caught so a rejected `fn` does not poison the chain for the NEXT caller -- each caller
+    // still observes its own real result or rejection through the `run` returned below.
+    this.writeLock = run.catch(() => undefined);
+    return run;
+  }
 
   get currentUser(): string | null {
     return this.username;
@@ -183,13 +201,15 @@ export class OlmMessenger {
   }
 
   private async persistAccount() {
-    if (!this.account || !this.pickleKey || !this.username) return;
-    const existing = await idbGet<{ pbkdf2Salt: string }>("identity", this.username);
-    if (!existing) return;
-    await idbPut("identity", {
-      username: this.username,
-      pbkdf2Salt: existing.pbkdf2Salt,
-      pickledAccount: this.account.pickle(this.pickleKey),
+    return this.withWriteLock(async () => {
+      if (!this.account || !this.pickleKey || !this.username) return;
+      const existing = await idbGet<{ pbkdf2Salt: string }>("identity", this.username);
+      if (!existing) return;
+      await idbPut("identity", {
+        username: this.username,
+        pbkdf2Salt: existing.pbkdf2Salt,
+        pickledAccount: this.account.pickle(this.pickleKey),
+      });
     });
   }
 
@@ -322,6 +342,10 @@ export class OlmMessenger {
    * outcome and no partial-rewrap state to detect or recover from.
    */
   async rewrapPickleKey(oldPassword: string, newPassword: string): Promise<void> {
+    return this.withWriteLock(() => this.rewrapPickleKeyLocked(oldPassword, newPassword));
+  }
+
+  private async rewrapPickleKeyLocked(oldPassword: string, newPassword: string): Promise<void> {
     if (!this.username) throw new Error("not logged in");
     const username = this.username;
 
