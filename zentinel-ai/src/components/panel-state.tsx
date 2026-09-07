@@ -12,7 +12,7 @@ import { ApiError } from "@/lib/repositories/api-client";
 export function PanelLoading({ label = "Loading…", rows = 0 }: { label?: string; rows?: number }) {
   if (rows > 0) {
     return (
-      <div className="space-y-2 p-4" aria-busy="true" aria-label={label}>
+      <div className="panel-p space-y-2" aria-busy="true" aria-label={label}>
         {Array.from({ length: rows }).map((_, i) => (
           <div key={i} className="h-6 animate-pulse rounded bg-surface" />
         ))}
@@ -21,7 +21,7 @@ export function PanelLoading({ label = "Loading…", rows = 0 }: { label?: strin
   }
   return (
     <div
-      className="flex items-center justify-center gap-2 p-8 text-[12px] text-muted-foreground"
+      className="state-p flex items-center justify-center gap-2 text-[12px] text-muted-foreground"
       aria-busy="true"
     >
       <Loader2 className="h-4 w-4 animate-spin" />
@@ -53,7 +53,7 @@ export function PanelError({
 }) {
   return (
     <div
-      className={`flex flex-col items-center justify-center gap-2 text-center ${compact ? "p-4" : "p-8"}`}
+      className={`flex flex-col items-center justify-center gap-2 text-center ${compact ? "state-p-tight" : "state-p"}`}
       role="alert"
     >
       <TriangleAlert className="h-5 w-5 text-down" />
@@ -80,7 +80,7 @@ export function PanelEmpty({
   icon?: boolean;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
+    <div className="state-p flex flex-col items-center justify-center gap-2 text-center">
       {icon && <Inbox className="h-5 w-5 text-muted-foreground" />}
       <p className="text-[12.5px] text-foreground">{message}</p>
       {hint && <p className="max-w-sm text-[11px] text-muted-foreground">{hint}</p>}

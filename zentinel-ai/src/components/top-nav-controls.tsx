@@ -1,7 +1,18 @@
 import { useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useTheme } from "./theme-provider";
-import { Moon, Sun, Terminal, Sparkles, LogOut, PanelRight, Keyboard } from "lucide-react";
+import { useDensity } from "./density-provider";
+import {
+  Moon,
+  Sun,
+  Terminal,
+  Sparkles,
+  LogOut,
+  PanelRight,
+  Keyboard,
+  Minimize2,
+  Maximize2,
+} from "lucide-react";
 import { aiConsoleState, useAiConsoleOpen } from "@/lib/ai-console-state";
 import { mobileSidebarState } from "@/lib/mobile-sidebar-state";
 import { shortcutsState } from "@/lib/shortcuts-state";
@@ -74,6 +85,30 @@ export function ThemeToggle() {
       className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface hover:text-foreground"
     >
       {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+    </button>
+  );
+}
+
+/**
+ * I11. Spacing only -- the icon and label communicate a LAYOUT change, never a claim about
+ * font size, which this feature deliberately never touches.
+ */
+export function DensityToggle() {
+  const { density, toggle } = useDensity();
+  return (
+    <button
+      onClick={toggle}
+      aria-label={
+        density === "compact" ? "Switch to comfortable spacing" : "Switch to compact spacing"
+      }
+      title={density === "compact" ? "Comfortable spacing" : "Compact spacing"}
+      className="inline-flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface hover:text-foreground"
+    >
+      {density === "compact" ? (
+        <Maximize2 className="h-4 w-4" />
+      ) : (
+        <Minimize2 className="h-4 w-4" />
+      )}
     </button>
   );
 }

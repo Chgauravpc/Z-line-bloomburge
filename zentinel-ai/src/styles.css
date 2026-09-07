@@ -84,6 +84,30 @@
     0 1px 2px oklch(0.16 0.01 260 / 0.04), 0 1px 1px oklch(0.16 0.01 260 / 0.03);
   --shadow-panel-hover:
     0 4px 10px oklch(0.16 0.01 260 / 0.06), 0 1px 2px oklch(0.16 0.01 260 / 0.05);
+
+  /* I11 -- spacing only, never font size (rule: the 10-13px type scale does not move). These
+     are the "comfortable" (default) values, matched to what every panel already hardcodes
+     today (p-4 = 1rem, py-3 = 0.75rem, gap-3 = 0.75rem, py-1 table row = 0.25rem, p-8 empty/
+     loading/error state = 2rem) so introducing this system is not itself a visual change --
+     [data-density="compact"] below is the only place values actually move. */
+  --density-panel-p: 1rem;
+  --density-header-py: 0.75rem;
+  --density-gap: 0.75rem;
+  --density-row-py: 0.25rem;
+  --density-state-p: 2rem;
+  --density-state-p-tight: 1rem;
+}
+
+/* Deliberately modest -- roughly a quarter tighter, not halved. A density mode that must be
+   toggled back off because it is uncomfortable to read has failed at the one thing it exists
+   to do. */
+[data-density="compact"] {
+  --density-panel-p: 0.75rem;
+  --density-header-py: 0.5rem;
+  --density-gap: 0.5rem;
+  --density-row-py: 0.125rem;
+  --density-state-p: 1.5rem;
+  --density-state-p-tight: 0.75rem;
 }
 
 .dark {
@@ -150,6 +174,33 @@
 }
 @utility hairline-r {
   border-right: 1px solid var(--color-hairline);
+}
+
+/* I11 -- density-aware spacing. Each reads a --density-* custom property (styles.css's
+   [data-density="compact"] block above is the only place those values change), so a panel
+   using these instead of a hardcoded p-4/py-3/gap-3/py-1/p-8 responds to the density toggle
+   with no JS re-render and no per-component branching -- the same mechanism dark mode already
+   uses for color. Named for what they REPLACE, not what they currently equal, so a reader
+   already familiar with the plain Tailwind utility recognises the correspondence immediately. */
+@utility panel-p {
+  padding: var(--density-panel-p);
+}
+@utility panel-header-py {
+  padding-top: var(--density-header-py);
+  padding-bottom: var(--density-header-py);
+}
+@utility panel-gap {
+  gap: var(--density-gap);
+}
+@utility row-py {
+  padding-top: var(--density-row-py);
+  padding-bottom: var(--density-row-py);
+}
+@utility state-p {
+  padding: var(--density-state-p);
+}
+@utility state-p-tight {
+  padding: var(--density-state-p-tight);
 }
 
 /* A flat 1px border alone reads as a wireframe, not a surface. This is the one shadow token in
