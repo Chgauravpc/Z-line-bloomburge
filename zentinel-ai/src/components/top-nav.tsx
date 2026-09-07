@@ -7,6 +7,7 @@ import { TickerTape } from "./ticker-tape";
 import { NewsTicker } from "./news-ticker";
 import {
   ThemeToggle,
+  DensityToggle,
   ProfileBadge,
   StatusPill,
   MarketStateChip,
@@ -33,6 +34,7 @@ export function TopNav() {
           <ShortcutsButton />
           <AiConsoleToggle />
           <MobileSidebarToggle />
+          <DensityToggle />
           <ThemeToggle />
           <ProfileBadge />
         </div>

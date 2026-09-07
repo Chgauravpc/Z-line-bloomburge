@@ -12,6 +12,7 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { ThemeProvider } from "../components/theme-provider";
+import { DensityProvider } from "../components/density-provider";
 import { LoginGate } from "../components/login-gate";
 import { Toaster } from "sonner";
 
@@ -127,10 +128,12 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
-        <LoginGate>
-          <Outlet />
-        </LoginGate>
-        <Toaster position="bottom-left" theme="system" />
+        <DensityProvider>
+          <LoginGate>
+            <Outlet />
+          </LoginGate>
+          <Toaster position="bottom-left" theme="system" />
+        </DensityProvider>
       </ThemeProvider>
     </QueryClientProvider>
   );

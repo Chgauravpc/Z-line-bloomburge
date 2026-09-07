@@ -118,7 +118,7 @@ export function UniverseTable() {
 
   return (
     <section className="rounded-lg border border-hairline bg-card shadow-panel">
-      <div className="hairline-b flex flex-wrap items-end justify-between gap-3 px-4 py-3">
+      <div className="hairline-b panel-gap panel-header-py flex flex-wrap items-end justify-between px-4">
         <div>
           {/* Tracks the CAP BAND only, which is what CAP_BAND_TITLES exists for and what the
               original SCREENER bug was about. Deliberately does not try to describe the sector,
@@ -314,40 +314,40 @@ function UniverseRowImpl({
       onClick={() => navigate({ to: "/company/$symbol", params: { symbol: row.t } })}
       className="hairline-t cursor-pointer transition hover:bg-surface"
     >
-      <td className="px-2 py-1 text-center">
+      <td className="row-py px-2 text-center">
         <WatchStarButton watched={watched} onToggle={() => toggleWatchlist(row.t)} />
       </td>
-      <td className="mono px-3 py-1 text-[11px] text-muted-foreground">{row.r}</td>
-      <td className="px-3 py-1">
+      <td className="row-py mono px-3 text-[11px] text-muted-foreground">{row.r}</td>
+      <td className="row-py px-3">
         <TickerLink symbol={row.t} />
       </td>
-      <td className="max-w-[180px] truncate px-3 py-1 text-[11.5px] text-muted-foreground">
+      <td className="row-py max-w-[180px] truncate px-3 text-[11.5px] text-muted-foreground">
         {row.n}
       </td>
-      <td className="px-3 py-1">
+      <td className="row-py px-3">
         <SectorLabel sector={row.s} />
       </td>
-      <td className={`mono px-3 py-1 text-right text-[12px] text-foreground ${priceFlash}`}>
+      <td className={`row-py mono px-3 text-right text-[12px] text-foreground ${priceFlash}`}>
         {row.p != null ? fmtNum(row.p) : "—"}
       </td>
-      <td className={`mono px-3 py-1 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}>
+      <td className={`row-py mono px-3 text-right text-[11.5px] ${up ? "text-up" : "text-down"}`}>
         {row.chg != null ? fmtPct(row.chg) : "—"}
       </td>
-      <td className="mono px-3 py-1 text-right text-[11.5px] text-muted-foreground">
+      <td className="row-py mono px-3 text-right text-[11.5px] text-muted-foreground">
         {row.mc != null ? `$${fmtNum(row.mc, 1)}B` : "—"}
       </td>
-      <td className="mono px-3 py-1 text-right text-[11.5px] text-muted-foreground">
+      <td className="row-py mono px-3 text-right text-[11.5px] text-muted-foreground">
         {row.pe != null ? fmtNum(row.pe, 1) : "—"}
       </td>
-      <td className="mono px-3 py-1 text-right text-[11.5px] text-muted-foreground">
+      <td className="row-py mono px-3 text-right text-[11.5px] text-muted-foreground">
         {row.div != null ? fmtNum(row.div, 2) : "—"}
       </td>
-      <td className="mono px-3 py-1 text-right text-[10.5px] text-muted-foreground">
+      <td className="row-py mono px-3 text-right text-[10.5px] text-muted-foreground">
         {row.lo52 != null && row.hi52 != null
           ? `${fmtNum(row.lo52, 0)}–${fmtNum(row.hi52, 0)}`
           : "—"}
       </td>
-      <td className="mono px-3 py-1 text-right text-[11.5px] text-muted-foreground">
+      <td className="row-py mono px-3 text-right text-[11.5px] text-muted-foreground">
         {row.beta != null ? fmtNum(row.beta, 2) : "—"}
       </td>
     </tr>
