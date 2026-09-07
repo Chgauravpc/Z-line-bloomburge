@@ -47,6 +47,21 @@ function pathFor(
   return d;
 }
 
+/** One line of the compare-mode crosshair tooltip. `value` is null when this series has no
+ * point at the hovered index (e.g. a compared symbol with a shorter history) -- shown as a
+ * dash, never a fabricated 0%, matching the rule everywhere else a figure can be missing. */
+function PctRow({ color, symbol, value }: { color: string; symbol: string; value: number | null }) {
+  return (
+    <div className="flex items-center gap-1.5 text-foreground">
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className="text-muted-foreground">{symbol}</span>
+      <span className="ml-auto">
+        {value === null ? "—" : `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`}
+      </span>
+    </div>
+  );
+}
+
 export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
   const [tf, setTf] = useState<HistoryPeriod>("1M");
   const [mode, setMode] = useState<Mode>("candle");
@@ -361,7 +376,14 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
 
       <div ref={containerRef} className="relative">
         {comparing && (
-          <svg width="100%" height={mainH} viewBox={`0 0 ${dims.w} ${mainH}`} className="block">
+          <svg
+            width="100%"
+            height={mainH}
+            viewBox={`0 0 ${dims.w} ${mainH}`}
+            onMouseMove={onMove}
+            onMouseLeave={() => setHover(null)}
+            className="block"
+          >
             {pctGridLines.map((g, i) => (
               <g key={i}>
                 <line
@@ -412,8 +434,46 @@ export function ChartPanel({ symbol = "NVDA" }: { symbol?: string }) {
                 {new Date(c.t).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
               </text>
             ))}
+
+            {hover && (
+              <g pointerEvents="none">
+                <line
+                  x1={hover.x}
+                  x2={hover.x}
+                  y1={pad.top}
+                  y2={mainH - pad.bottom}
+                  stroke="var(--color-hairline)"
+                />
+              </g>
+            )}
           </svg>
         )}
+
+        {comparing && hover && (
+          <div
+            className="pointer-events-none absolute rounded-md border border-hairline bg-popover px-2 py-1.5 text-[10.5px] shadow-sm"
+            style={{
+              left: Math.min(dims.w - 190, Math.max(0, hover.x + 8)),
+              top: pad.top + 4,
+              fontFamily: "var(--font-mono)",
+            }}
+          >
+            <div className="mb-1 font-semibold text-muted-foreground">
+              {new Date(candles[hover.i].t).toLocaleDateString("en-US", {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+              })}
+            </div>
+            <div className="space-y-0.5">
+              <PctRow color="var(--color-primary)" symbol={symbol} value={mainPctSeries[hover.i]} />
+              {compareSeries.map((c) => (
+                <PctRow key={c.sym} color={c.color} symbol={c.sym} value={c.series[hover.i]} />
+              ))}
+            </div>
+          </div>
+        )}
+
         {!comparing && (
           <>
             <svg
