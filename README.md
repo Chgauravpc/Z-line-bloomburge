@@ -138,3 +138,6 @@ on Windows, then restart the server), live answers work with zero code changes.
 3. Open the terminal, type `AI hello` in the `bbg>` bar
 4. Expect the Copilot panel with the OFFLINE message (or a live answer if you
    have a key configured)
+
+
+Zline Terminal
