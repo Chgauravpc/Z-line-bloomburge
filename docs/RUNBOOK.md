@@ -843,6 +843,19 @@ and the LLM classifier that v1 avoids. Deferred on purpose, not forgotten.
 **The supported target is self-hosting: one uvicorn process serving both the API and the
 built React app.** Everything below assumes that. See ARCHITECTURE §8 for why one origin.
 
+**Corrected 2026-09-10 — see §11.** That single-origin description is no longer what
+production actually serves, and nothing in this section said so until now. `app.zlinetech.online`
+is a **Vercel** deployment (`zentinel-ai/vercel.json`) serving only the prerendered shell and
+static assets — its own rewrite rule sends every non-`/assets` path, including `/api/healthz`,
+to `_shell.html`, which reads as a confusing false-healthy response if you probe it expecting
+a backend. The real API/WebSocket origin is a **separate** domain, `api.zlinetech.online`,
+proxied by this VPS's own `nginx` to the container below — `vercel.json`'s own CSP
+`connect-src` names it directly, so this was discoverable from the repo, just never written
+down here. Everything from here through the container-image section still describes how the
+**backend half** is built and run; it does not describe how or when the frontend moved to
+Vercel, which nobody had recorded. §11 has how this was confirmed end-to-end against the real
+domains.
+
 `npm run build` produces exactly that: a client bundle and a prerendered shell in
 `dist/client`, which `server/spa.py` serves.
 
@@ -1223,3 +1236,95 @@ background process being killed by the environment (once overnight during an idl
 zero output produced, once mid-run at ~55 minutes with Docker/session churn) — neither produced
 usable data. The result above is from the third attempt, which completed its full scheduled hour
 end-to-end.
+
+---
+
+## 11. Deploy log — 2026-09-10 (`main` @ `3e66b42`)
+
+A routine code deploy, not an identity cutover — pre-flight confirmed `schema_migrations` was
+already at version **12**, matching `main`'s head, and `SUPABASE_URL`/`SUPABASE_ANON_KEY`/
+`SUPABASE_SERVICE_ROLE_KEY` were already set inside the running container, so AUTH12 was
+already fully live in production before this deploy started (§9's "still outstanding" note
+about that was stale — it has since landed). `users` count was **5** (up from the 1 recorded
+2026-08-12).
+
+**What this run confirmed about the actual deployment shape, none of which was written down
+anywhere before:**
+
+- Production is `srv1886360`, a Hostinger VPS. `/root/srv/docker-compose.yml` + `/root/srv/.env`
+  is the real compose stack — matching the repo's own `docker-compose.yml` in shape but living
+  outside the repo entirely, so `git pull`ing the repo never updates it. There was **no git
+  checkout of the source anywhere on the VPS** before this deploy.
+- The frontend/backend split described in the correction at the top of §9: `app.zlinetech.online`
+  (Vercel) and `api.zlinetech.online` (this VPS, via its own standing `nginx`) are two separate
+  origins. Confirmed by `dig`: `app.zlinetech.online` resolves to Vercel's own nameservers/IPs;
+  `api.zlinetech.online` resolves separately. Post-deploy verification has to target
+  `api.zlinetech.online` — hitting `app.zlinetech.online/api/healthz` returns Vercel's cached
+  static shell with HTTP 200, which looks like a healthy-but-wrong response rather than an
+  obvious error.
+- The running image had `gitSha: "unknown"` in `/api/healthz` — built at some point without
+  `--build-arg GIT_SHA=$(git rev-parse --short HEAD)`. There was no way to confirm which commit
+  was actually live before this deploy. Fixed for this build; keep passing the build-arg on
+  every future one or this regresses silently again.
+- Rollback here is **local Docker tags on the VPS**, not registry tags — `jesseingles/zline-api`
+  is pulled from Docker Hub in the compose file, but the actual rollback mechanism in use is
+  `docker tag jesseingles/zline-api:latest jesseingles/zline-api:rollback-pre-<date>` taken
+  immediately before overwriting `:latest`, then retagging back and
+  `docker compose up -d --no-deps zlcg` to revert. A `rollback-2026-08-19-1056` tag already
+  existed from a prior deploy, so this is an established (if undocumented) local convention, not
+  invented for this run.
+
+**Build:** no repo checkout existed on the VPS, so one was cloned fresh into `/root/build/zline`.
+Cloning as a collaborator (not the repo owner) needs a **classic** GitHub PAT with the `repo`
+scope — a **fine-grained** PAT against this repo returned `403: Write access to repository not
+granted` on a plain clone (a read operation), for reasons not fully diagnosed; classic worked
+immediately with the same account's actual collaborator access. Built directly on the VPS with
+`docker build . -t jesseingles/zline-api:latest -t jesseingles/zline-api:$GIT_SHA --build-arg
+GIT_SHA=$GIT_SHA` — no Docker Hub push needed at all, since `docker compose up` uses a matching
+local image tag without pulling.
+
+**Smoke test needs the real database, not just the feature flags CI's own smoke step
+disables.** `server/main.py`'s `lifespan` calls `init_db()` unconditionally, with no
+try/except unlike the SEC/FERC/EIA/PUC inits beside it — a container started without
+`DATABASE_URL` crashes on startup instead of serving a degraded `/api/healthz`, so a plain
+`docker run` smoke test (matching `.github/workflows/deploy.yml`'s own smoke-test step, which
+also sets no `DATABASE_URL`) never actually starts. That workflow's `deploy` job has never
+completed a real deploy (its own last step is a permanent placeholder that exits 1, per that
+job's comment), so this gap in its smoke-test step has likely never been exercised — worth
+fixing there before this workflow is ever finished, or the "smoke-tested before pushing
+anything" claim in its own comments is not true. The working fix here: run the smoke container
+attached to the compose stack's network (`--network srv_default`) with
+`--env-file /root/srv/.env`, pointed at the real production database. Safe to do — at schema
+version 12, matching head, `init_db()` is a no-op read against it, no writes.
+
+**The actual swap** (`cd /root/srv && docker compose up -d --no-deps zlcg`) drained the old
+container in under 7 seconds, well inside the documented up-to-180s worst case (§9's graceful-
+shutdown note) — it wasn't mid-retry-backoff when cycled. Confirmed live via
+`curl https://api.zlinetech.online/api/healthz` returning `gitSha: "3e66b42"`, and the
+service-role key confirmed absent from the built frontend bundle (`grep sb_secret
+zentinel-ai/dist/client/**/*.js`, inside the image, before the swap).
+
+**Found along the way, recorded because each is a real fact rather than an assumption:**
+
+- **A departed team member (`JoelIngles`, the original bootstrap admin from 2026-08-14) still
+  holds an active admin account** (`app_role='admin'`, `is_active=true`). Raised during this
+  deploy; the deliberate decision, made by the account owner, was to leave it as-is. Not a
+  technical constraint — an access-control decision, recorded here since the next person to
+  look at `/api/admin/users` will otherwise wonder whether it was missed rather than decided.
+- Two secrets are flagged by the app's own housekeeping log as **"overdue for rotation (or
+  never recorded)": `EIA_API_KEY` and `RESEND_API_KEY`**. Not rotated as part of this deploy.
+- Five secrets (`SUPABASE_SERVICE_ROLE_KEY`, `DATABASE_URL`, `OPENROUTER_API_KEY`,
+  `FERC_API_KEY`, `EMBEDDINGS_API_KEY`) were incidentally exposed in a support/chat transcript
+  during this deploy (via a `docker inspect` run to reconstruct the container's env before
+  recreating it) and **still need rotating as of this writing** — not done as part of this
+  deploy. A prior rotation of the same four non-Supabase keys is on record from 2026-08-14
+  (`secret_rotated` audit events), so the mechanism for doing this exists; it just hasn't been
+  run since.
+- **`/admin` in the frontend only mints invite codes.** `GET /api/admin/audit` and
+  `GET /api/admin/users` — both live and correct — have no frontend page at all; verified by
+  calling them directly with `fetch(url, {credentials:"include"})` from the browser console
+  while signed in, which is the only way to reach them today. `admin.tsx`'s own code comment
+  already says this was deliberate ("Only invites... Those are worth surfacing too... not
+  something to bundle into the page that mints a code"), so this is confirmation of a known,
+  named gap, not a new finding — recorded here because it came up operationally during this
+  deploy. Building those two pages was offered and not yet taken up as of this writing.
