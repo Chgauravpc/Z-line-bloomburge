@@ -215,6 +215,15 @@ whoever picks it up next.
 hour. This is normal.** The per-feature figures below were measured 2026-07-24 on the full
 1,513-ticker universe, on a fresh (un-throttled) process. Two mechanics explain the shape:
 
+**Re-measured 2026-09-28 after the universe expanded to all NYSE + Nasdaq common stock
+(1,513 -> 5,536 tickers).** Only the Quotes row below has a real re-measurement (calling
+`yf_client.fetch_bulk_quotes` directly against the live, un-mocked universe — this session had
+no local Postgres/Docker available to boot the full app and re-run every row the way the
+2026-07-24 pass did). Fundamentals/earnings/SEC/news are `FETCH_CONCURRENCY`-bound the same way
+quotes is, so expect roughly the same ~3.7x scaling factor (5,536/1,513), but that is an
+extrapolation, not a measurement — re-run this full table for real once a real environment is
+available, per the same "measure, don't guess" rule the Quotes row's own re-measurement follows.
+
 - **yfinance sweeps run concurrently** at `FETCH_CONCURRENCY` (8). The old `_YF_LOCK` that
   serialized every yfinance call is gone (measured thread-safe on yfinance 1.5.1 — see
   ARCHITECTURE §2), which is why fundamentals/earnings now fill in ~1–2 min rather than the
@@ -233,9 +242,9 @@ hour. This is normal.** The per-feature figures below were measured 2026-07-24 o
   gradually rather than flipping from empty to full. Quotes publish in `BULK_QUOTE_CHUNK`
   (100-name) batches; the grid visibly fills ~100 rows at a time.
 
-| Feature | First data | ~Full 1,513 coverage | Notes |
+| Feature | First data | ~Full coverage (1,513-ticker figures; see note above) | Notes |
 |---|---|---|---|
-| **Quotes / prices** (grid, heatmap, chart price) | seconds (first 100-name batch) | ~2–4 min | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) when complete. WebSocket ticks overlay live names sooner when the market is open. |
+| **Quotes / prices** (grid, heatmap, chart price) | seconds (first 100-name batch) | ~2–4 min at 1,513 tickers; **~8 min at 5,536** (re-measured 2026-09-28: 482.6 s, 5,526/5,536 = 99.8%) | Published in 100-name batches as the daily pass lands (measured ~100 rows every ~10–15 s), then an intraday pass refines the last price. Priced 1,506/1,513 (99.5%) at the old scale. WebSocket ticks overlay live names sooner when the market is open. |
 | **Fundamentals** (mkt cap, P/E, div, 52w, beta) | seconds | **~1.5–2 min** | 0.53 s/call, now run at `FETCH_CONCURRENCY=8` (no lock) — ~8× faster than when serialized. |
 | **Earnings tab** (EPS estimate, next date) | after fundamentals' first pass (or a 30 min cap) | ~6–8 min from then | 2.53 s/call at `FETCH_CONCURRENCY=8`, so ~5× slower per call than fundamentals. **Held back** until the fundamentals sweep finishes once (`_earnings_loop`, `config.EARNINGS_START_MAX_WAIT_SEC`) so the two per-ticker sweeps don't double the concurrent yfinance load at cold start. 24 h cadence after that. A few names legitimately have no yfinance earnings date. |
 | **SEC facts + filings** (SEC panel) | ~1 min | ~4–6 min each loop | CIK map loads in one fetch (**1,513/1,513 = 100% coverage**, measured); facts/filings then sweep per-ticker at `FETCH_CONCURRENCY=8` on SEC's own session. |
@@ -252,14 +261,15 @@ above. Do not diagnose anything until the log shows `refreshed quotes`,
 
 ### Feature coverage across the universe — not everything is universe-wide
 
-Growing `UNIVERSE` to 1,513 tickers does **not** mean every panel now has data for every
-name. Three features are deliberately narrower, and this is by design:
+Growing `UNIVERSE` (1,513 tickers as of 2026-07-24; 5,536 as of 2026-09-28, all NYSE + Nasdaq
+common stock) does **not** mean every panel now has data for every name. Three features are
+deliberately narrower, and this is by design:
 
 | Feature | Scope | Why |
 |---|---|---|
-| Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All 1,513 tickers** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution is 100%. |
+| Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All tickers in `config.UNIVERSE`** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution measured 100% at 1,513; not yet re-measured at 5,536. |
 | **FRED macro** (ECON tab: yield curve, PCE, unemployment, GDP, VIX, DXY) | **Global, not per-stock** | FRED here is macroeconomic series, universe-independent. There is no per-company or "energy-stock" FRED data — the ECON tab is the same regardless of universe size. |
-| **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. The 990 added mid/small-caps get **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
+| **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. Every other name in the universe — now several thousand more than when this row was last counted — gets **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
 | **EIA energy data** (`/api/eia/state/{state}`) | **By US state, not by ticker** | Keyed on state, not company; universe growth does not change it. Gated on `EIA_API_KEY`. |
 
 **To extend FERC coverage to a newly added energy name**, add its FERC legal-name prefixes
@@ -306,8 +316,9 @@ interchangeably: `/api/healthz` touches nothing and is meant to always answer 20
 process is alive, even during a cold sweep or an upstream outage — pointing a liveness probe at
 `/api/readyz` instead turns a slow-but-recovering data source into a restart loop. `/api/readyz`
 checks the database is reachable and migrated to the current schema version; it deliberately
-does **not** check quote coverage (a cold 1,513-ticker sweep takes ~216 s -- see §2 -- and would
-never look "ready" in time for most orchestrators' startup-probe windows). Both are registered
+does **not** check quote coverage (a cold sweep of the full universe takes ~483 s at 5,536
+tickers as of 2026-09-28, up from ~216 s at 1,513 -- see §2 -- and would never look "ready" in
+time for most orchestrators' startup-probe windows). Both are registered
 under `/api/`, which `spa.py`'s `RESERVED` already claims, so a probe misconfigured against the
 bare path (`/healthz` instead of `/api/healthz`) gets a clean 404 rather than the SPA shell with
 a false-healthy 200 — a probe configuration mistake to catch at review time, not something the
@@ -378,7 +389,10 @@ guards.**
 1,513-ticker universe's own ~216 s measured cost, roughly the same headroom-over-cost ratio the
 old 180/90 s cap had) since the table above was measured, but **the 2026-07-19 figures above
 have not been re-run against the new timeout** — it is not yet known whether raising the
-timeout resolved the feedback loop or only made it rarer. `tests/load/locustfile.py` is a
+timeout resolved the feedback loop or only made it rarer. **Superseded again 2026-09-28: see
+§10.1 — the universe grew to 5,536 tickers and `QUOTES_TIMEOUT_SEC` is now 900 s. The
+hour-long throttle re-run below is still only proven at the OLD, 1,513-ticker scale; §10.1
+says plainly it does not re-prove it at the new one.** `tests/load/locustfile.py` is a
 Locust harness for exactly this re-measurement (three scenarios: `/ws/quotes`, `/api/universe`
 polling, and copilot questions kept under the per-user LLM budget so as not to trip a different,
 already-covered limit); run it manually (`locust -f tests/load/locustfile.py`, not part of CI —
@@ -691,7 +705,7 @@ is ever added without a dependency.
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
-| `/api/universe` | GET | ✓ | 1,513 tickers + all overlays. `X-As-Of` header. |
+| `/api/universe` | GET | ✓ | All tickers in `config.UNIVERSE` (5,536 as of 2026-09-28) + all overlays. `X-As-Of` header. |
 | `/api/alerts` | GET | ✓ | Movers |
 | `/api/news` | GET | ✓ | Wire + ticker news (F10) |
 | `/api/econ` | GET | ✓ | Yields, macro (F6) |
@@ -1236,6 +1250,43 @@ background process being killed by the environment (once overnight during an idl
 zero output produced, once mid-run at ~55 minutes with Docker/session churn) — neither produced
 usable data. The result above is from the third attempt, which completed its full scheduled hour
 end-to-end.
+
+### 10.1 Partial re-measurement, 2026-09-28, after the universe grew to 5,536 tickers
+
+**Not a repeat of the full protocol above.** This session had no local Postgres/Docker
+available to boot the full app, so `tests/load/locustfile.py` could not be run — what follows
+is a narrower, real measurement of the one number this repo has twice been bitten by getting
+wrong (§4.1's own two incidents): `server.yf_client.fetch_bulk_quotes`, called directly and
+standalone (the same function `main.py`'s sweep loop calls, called the same way — a plain
+ticker list plus a progressively-filled sink dict), against the real, live, un-mocked
+5,536-ticker universe.
+
+| | Measured |
+|---|---:|
+| Tickers | 5,536 (up from 1,513) |
+| Elapsed | 482.6 s (up from ~216 s) |
+| Priced | 5,526/5,536 = 99.8% (up from 99.5%) |
+
+`QUOTES_TIMEOUT_SEC` raised from 420 s to 900 s accordingly (`config.py`), keeping roughly the
+same ~1.9x headroom-over-cost ratio the 420/216 cap had.
+
+**What this does NOT cover, stated plainly so it isn't mistaken for the full protocol:**
+- No hour-long soak run — this is a single sweep, not a repeated-cycle throttle/degradation
+  check the way §10's headline table above is.
+- No check of `/api/stream/health` or the live-streaming shard count. `stream_client.py` opens
+  one persistent WebSocket to Yahoo per `STREAM_SHARD_SIZE` (90) tickers over the entire
+  ticker list — at 5,536 tickers that's ~62 concurrent shards, up from ~18 at the old scale.
+  This was **not exercised in this session** (it requires the full FastAPI app running, which
+  needs `DATABASE_URL`). This is the risk most likely to surprise an operator who deploys this
+  change without first running it: RUNBOOK's own §4.1/§10 history shows Yahoo throttling is a
+  real, previously-observed failure mode at far fewer concurrent connections than 62.
+- Fundamentals/earnings/SEC/news sweep timing was extrapolated (§2's note above this table), not
+  measured.
+
+**Before deploying this to `srv1886360`:** re-run §10's full hour-long protocol against the new
+universe size in a real environment, watching `/api/stream/health` for shard reconnects the
+whole time — that is the check that would actually catch a stream-throttle regression, and
+nothing in this partial re-measurement substitutes for it.
 
 ---
 

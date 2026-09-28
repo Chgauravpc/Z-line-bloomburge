@@ -38,8 +38,8 @@ export function FirstRun() {
       <div className="grid gap-3 sm:grid-cols-3">
         <Item
           icon={<Terminal className="h-3.5 w-3.5" />}
-          title="The grid fills in over a few minutes"
-          body="The first sweep covers 1,549 tickers. Panels show loading, error or empty states — never a placeholder number standing in for real data."
+          title="The grid fills in over several minutes"
+          body="The first sweep covers 5,536 tickers — all NYSE and Nasdaq common stock. Panels show loading, error or empty states — never a placeholder number standing in for real data."
         />
         {/* Named the MODEL tab until that tab was retired. The pages are still there, but the
             first thing a new account reads must not point at a tab that is not on screen -- the

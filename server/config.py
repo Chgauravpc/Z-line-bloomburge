@@ -5693,13 +5693,22 @@ PERIOD_MAP = {
 }
 
 QUOTES_REFRESH_SEC = 120
-# Measured 2026-07-24 on the full 1513-ticker universe: a healthy bulk sweep is ~216 s
-# (priced 1506/1513), up from the 45-90 s the 524-ticker universe took. The old 180 s cap
-# now sits *below* the healthy cost, which is the exact failure mode ARCHITECTURE.md §5
-# documents: every cycle gets cancelled and the quote cache never populates. 420 s keeps
-# roughly the same headroom-over-cost ratio the 180/90 cap had. Re-measure and re-tune if
-# the universe size changes again -- the rule is "timeout above measured cost, not a guess."
-QUOTES_TIMEOUT_SEC = 420
+# Re-measured after the NYSE+Nasdaq universe expansion (1,513 -> 5,536 tickers): calling
+# yf_client.fetch_bulk_quotes directly against the real, live universe (no mocking) took
+# 482.6 s and priced 5,526/5,536 (99.8%) -- up from the ~216 s / 1,506/1,513 (99.5%) measured
+# 2026-07-24 at the smaller universe. 900 s keeps roughly the same ~1.9x headroom-over-cost
+# ratio the 420/216 cap had (that cap was itself set to match the 180/90 ratio before it), so
+# this is not a fresh guess, it is the same rule applied again: "timeout above measured cost,
+# not a guess" -- ARCHITECTURE.md §5's failure mode (every cycle cancelled, cache never
+# populates) is what happens the moment this ratio is skipped. Re-measure and re-tune if the
+# universe size changes again.
+#
+# NOT yet re-measured end-to-end inside the real FastAPI/asyncio sweep loop or against a live,
+# hour-long soak (RUNBOOK.md §10's protocol) -- this session had no local Postgres/Docker
+# available to boot the full app, so the number above is from calling the same sweep function
+# main.py's loop calls, directly, standalone. Re-run RUNBOOK §10's full protocol once a real
+# environment is available, before relying on this number under sustained production load.
+QUOTES_TIMEOUT_SEC = 900
 
 # The bulk quote sweep downloads in batches of this many tickers and publishes each batch
 # into the cache as it lands, so the grid fills batch-by-batch (~100 rows at a time) instead
