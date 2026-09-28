@@ -1271,22 +1271,65 @@ ticker list plus a progressively-filled sink dict), against the real, live, un-m
 same ~1.9x headroom-over-cost ratio the 420/216 cap had.
 
 **What this does NOT cover, stated plainly so it isn't mistaken for the full protocol:**
-- No hour-long soak run — this is a single sweep, not a repeated-cycle throttle/degradation
-  check the way §10's headline table above is.
-- No check of `/api/stream/health` or the live-streaming shard count. `stream_client.py` opens
-  one persistent WebSocket to Yahoo per `STREAM_SHARD_SIZE` (90) tickers over the entire
-  ticker list — at 5,536 tickers that's ~62 concurrent shards, up from ~18 at the old scale.
-  This was **not exercised in this session** (it requires the full FastAPI app running, which
-  needs `DATABASE_URL`). This is the risk most likely to surprise an operator who deploys this
-  change without first running it: RUNBOOK's own §4.1/§10 history shows Yahoo throttling is a
-  real, previously-observed failure mode at far fewer concurrent connections than 62.
+- No hour-long soak run of the quote sweep itself — this is a single sweep, not a repeated-cycle
+  throttle/degradation check the way §10's headline table above is.
 - Fundamentals/earnings/SEC/news sweep timing was extrapolated (§2's note above this table), not
   measured.
+- The live-streaming shard count **was not exercised at the time this note was first written** —
+  see §10.2 below, which closes that gap the same day once Docker became available.
 
-**Before deploying this to `srv1886360`:** re-run §10's full hour-long protocol against the new
-universe size in a real environment, watching `/api/stream/health` for shard reconnects the
-whole time — that is the check that would actually catch a stream-throttle regression, and
-nothing in this partial re-measurement substitutes for it.
+### 10.2 Live-streaming shard soak, 2026-09-28 (closes §10.1's stream-health gap)
+
+`stream_client.py` opens one persistent WebSocket to Yahoo per `STREAM_SHARD_SIZE` (90) tickers
+over the entire ticker list — at 5,536 tickers that's ~62 concurrent shards, up from ~18 at the
+old scale. This is the risk §10.1 named as most likely to surprise an operator, since RUNBOOK's
+own §4.1/§10 history shows Yahoo throttling is a real, previously-observed failure mode at far
+fewer concurrent connections.
+
+**Method:** `server.stream_client.start(config.TICKERS)` called directly and standalone (same
+function, same call shape `main.py`'s lifespan uses) — no FastAPI/DB needed, since the shard
+tasks and `stream_client.stats()` (the exact dict `/api/stream/health` reports) are both
+independent of the HTTP/auth layer. Ran the full hour, matching §10's protocol, against the
+real, live, un-mocked 62-shard set.
+
+| | Result |
+|---|---:|
+| Shards | 62/62 connected throughout |
+| Symbols live at end | 5,477/5,536 = 98.9% |
+| Total ticks over the hour | 2,768,130 |
+| Reconnects | 66, all in one ~60s window at elapsed≈3480s (58 min) |
+| Reconnects elsewhere in the hour | 0 |
+
+**What happened at the 58-minute mark:** ~30 shards dropped within the same few seconds with
+`sent 1011 (internal error) keepalive ping timeout; no close frame received`, and the first
+reconnect attempts then hit `[WinError 64] The specified network name is no longer available`
+and `timed out during opening handshake`. The exponential backoff already built into
+`_run_shard` (1s → 2s → 4s → ...) carried every affected shard back to `connected=True` within
+that same one-minute status window — `connected=62/62` and fresh ticks (`last_tick_age_sec=0.1`)
+both confirmed on the very next status line, and zero further drops for the rest of the hour.
+
+**Read this as a local network blip, not a Yahoo throttle, stated with the reasoning rather
+than just the conclusion:** a real Yahoo-side rate limit would be expected to show as a 429 or a
+clean server-initiated close on the specific connections it's rejecting, and to persist or
+escalate under continued load the way §4.1's original incident did (sweep failures *and*
+reconnects, sustained over the whole hour). What was observed instead was ~30-40 of 62 shards
+failing within the same few seconds with an OS-level socket error (`WinError 64`), followed by
+full, permanent recovery inside one minute with no recurrence — the shape of a local network
+interruption (this machine's own connection), not a server-side rejection tied to request
+volume. Recorded as an observation, not a certainty: the exact cause wasn't independently
+confirmed, and a future run showing the same signature should be treated as real evidence for
+either explanation rather than dismissed on this note's say-so.
+
+**What this proves and doesn't:** 62 concurrent shards against Yahoo's live-streaming endpoint
+held for a full hour with no sustained degradation, and the existing reconnect/backoff logic
+recovered cleanly from a real, unplanned disruption without intervention — the two things §10.1
+flagged as unverified. It does **not** prove Yahoo will never throttle 62 shards under different
+conditions (heavier market-hours tick volume, a longer window, concurrent bulk-quote sweeps
+running at the same time) — this run did not exercise the quote sweep and the stream
+simultaneously, which is what the real app does continuously. Re-running the full app together
+(§10's original protocol, quote sweep + streaming + `tests/load/locustfile.py`) is still the
+stronger confirmation before a production deploy; this closes the specific gap of "has anyone
+even tried 62 shards," not the broader one.
 
 ---
 
