@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { Star } from "lucide-react";
 import { useUniverse } from "@/hooks/use-universe";
 import { useQuoteStream } from "@/hooks/use-quote-stream";
@@ -101,6 +102,26 @@ export function UniverseTable() {
 
   const onSort = (key: SortKey) => setSort((s) => toggleSort(s, key, "asc"));
 
+  // Virtualized rows -- at full-universe scale (5,500+) an unvirtualized <tbody> put 60k+ DOM
+  // nodes on the page, which is a mount/scroll cost the UniverseRow memo comparator above
+  // doesn't touch (that guards per-tick RE-render cost, not initial mount cost). 32px is a
+  // starting estimate only; `measureElement` below corrects it to each row's real rendered
+  // height, so a density change (--density-row-py) or a font-size tweak never needs a matching
+  // estimate update here.
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 32,
+    overscan: 12,
+  });
+  const virtualItems = rowVirtualizer.getVirtualItems();
+  const paddingTop = virtualItems.length > 0 ? virtualItems[0].start : 0;
+  const paddingBottom =
+    virtualItems.length > 0
+      ? rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end
+      : 0;
+
   if (isLoading) {
     return (
       <section className="rounded-lg border border-hairline bg-card shadow-panel">
@@ -172,7 +193,7 @@ export function UniverseTable() {
         </div>
       </div>
 
-      <div className="max-h-[70vh] overflow-auto sm:max-h-[720px]">
+      <div ref={scrollRef} className="max-h-[70vh] overflow-auto sm:max-h-[720px]">
         <table className="w-full border-collapse">
           <caption className="sr-only">
             Universe of tracked symbols with live price and change
@@ -248,14 +269,29 @@ export function UniverseTable() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <UniverseRow
-                key={row.t}
-                row={row}
-                watched={watchedSet.has(row.t)}
-                toggleWatchlist={toggleWatchlist}
-              />
-            ))}
+            {paddingTop > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={12} style={{ height: paddingTop, padding: 0, border: 0 }} />
+              </tr>
+            )}
+            {virtualItems.map((vi) => {
+              const row = rows[vi.index];
+              return (
+                <UniverseRow
+                  key={row.t}
+                  row={row}
+                  watched={watchedSet.has(row.t)}
+                  toggleWatchlist={toggleWatchlist}
+                  dataIndex={vi.index}
+                  measureRef={rowVirtualizer.measureElement}
+                />
+              );
+            })}
+            {paddingBottom > 0 && (
+              <tr aria-hidden="true">
+                <td colSpan={12} style={{ height: paddingBottom, padding: 0, border: 0 }} />
+              </tr>
+            )}
             {rows.length === 0 && (
               <tr>
                 <td
@@ -284,6 +320,7 @@ export function UniverseTable() {
 const UniverseRow = memo(UniverseRowImpl, (prev, next) => {
   return (
     prev.watched === next.watched &&
+    prev.dataIndex === next.dataIndex &&
     prev.row.t === next.row.t &&
     prev.row.p === next.row.p &&
     prev.row.chg === next.row.chg &&
@@ -300,10 +337,14 @@ function UniverseRowImpl({
   row,
   watched,
   toggleWatchlist,
+  dataIndex,
+  measureRef,
 }: {
   row: UniverseItem;
   watched: boolean;
   toggleWatchlist: (symbol: string) => void;
+  dataIndex: number;
+  measureRef: (node: Element | null) => void;
 }) {
   const navigate = useNavigate();
   const priceFlash = useFlash(row.p ?? undefined);
@@ -311,6 +352,8 @@ function UniverseRowImpl({
 
   return (
     <tr
+      ref={measureRef}
+      data-index={dataIndex}
       onClick={() => navigate({ to: "/company/$symbol", params: { symbol: row.t } })}
       className="hairline-t cursor-pointer transition hover:bg-surface"
     >
