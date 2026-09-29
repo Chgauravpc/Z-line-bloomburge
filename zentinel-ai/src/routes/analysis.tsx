@@ -94,7 +94,12 @@ function AnalyserPage() {
             className="mono h-9 w-28 rounded-md border border-hairline bg-background px-3 text-[13px] outline-none focus:border-primary"
           />
           <datalist id="analyser-tickers">
-            {(universe ?? []).slice(0, 1600).map((r) => (
+            {/* No slice -- this cap used to be a no-op (1,600 > the old 1,549-ticker
+                universe) until the universe grew past it, which silently dropped ~3,900
+                tickers from the autocomplete with no visible sign anything was missing.
+                A native <datalist> handles the full universe fine; it's browser-native
+                autocomplete, not a rendered table. */}
+            {(universe ?? []).map((r) => (
               <option key={r.t} value={r.t}>
                 {r.n}
               </option>
