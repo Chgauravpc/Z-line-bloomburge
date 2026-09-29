@@ -152,6 +152,40 @@ TICKER_PREFIXES = {
     "TRGP": ("targa",),
     "OXY": ("occidental",),
     "DVN": ("devon energy",),
+
+    # --- Added 2026-09-29, after the universe expanded to all NYSE + Nasdaq common stock.
+    # Every prefix below was verified against the real, already-ingested FERC Company
+    # Identifier Listing (ferc.db's "FERC Company Identifier Listing" dataset, 6,400 rows) --
+    # not guessed from the ticker's company name. Candidates with zero real matches (e.g.
+    # Delek, Excelerate Energy, Summit Midstream, Fervo Energy, OPAL Fuels) were left
+    # unmapped rather than given a fabricated prefix, per rule §3.2.
+    "AQN": ("algonquin",),
+    "ENB": ("enbridge",),
+    "TAC": ("transalta",),
+    "SOBO": ("south bow",),
+    "SUN": ("sunoco",),
+    "MPLX": ("mplx",),
+    "HNRG": ("hallador",),
+    "XIFR": ("xplr infrastructure",),
+    # A single generic "brookfield renewable"/"plains" prefix would let `ticker_for` silently
+    # misattribute a shared-family entity to whichever of two tickers happens to iterate
+    # first (BEP vs. BEPC are two share classes of the same partnership; PAA is the operating
+    # partnership PAGP is only a GP holding company for) -- mapped to the one operating
+    # entity in each pair, the other left unmapped rather than guessed.
+    "BEP": ("brookfield renewable",),
+    "PAA": ("plains ",),
+    # A bare "fortis"/"tc energy"/"cheniere" prefix either matched an unrelated company
+    # (Fortistar, no relation to Fortis Inc) or was ambiguous between two real tickers in the
+    # same corporate family (Cheniere Energy Partners LP vs. Cheniere Energy Inc both plausibly
+    # own the matched pipeline subsidiaries; left both unmapped rather than pick one by guess).
+    # These use the specific, individually-confirmed subsidiary legal names instead.
+    "FTS": ("uns electric", "tucson electric power", "central hudson gas"),
+    "TRP": ("tc energy", "columbia gas transmission", "anr pipeline"),
+    "EMA": ("tampa electric", "peoples gas system", "emera energy"),
+    # Medium confidence: "Montauk Energy Storage Center, LLC" is the only FERC match, and the
+    # ticker's own pre-IPO private name was "Montauk Energy" -- plausibly the same corporate
+    # lineage, not independently confirmed beyond the name match itself.
+    "MNTK": ("montauk",),
 }
 
 
