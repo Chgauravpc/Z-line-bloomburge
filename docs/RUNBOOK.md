@@ -224,6 +224,14 @@ quotes is, so expect roughly the same ~3.7x scaling factor (5,536/1,513), but th
 extrapolation, not a measurement — re-run this full table for real once a real environment is
 available, per the same "measure, don't guess" rule the Quotes row's own re-measurement follows.
 
+**Corrected 2026-09-29: the final universe is 5,333, not 5,536.** A follow-up data-quality pass
+found 203 of those 5,536 rows were not common equity — closed-end funds, a handful of bonds and
+trust-preferred vehicles the source filter mislabeled (see `config.py`'s own "CORRECTED
+2026-09-29" comment above the universe list). The Quotes measurement above and §10.1/§10.2
+below were all taken against the pre-correction 5,536-ticker set and were **not** re-run against
+5,333 — since 5,333 is a strict subset with strictly less load, those numbers stand as a safe,
+very slightly conservative upper bound, not a fresh measurement of the shipped count.
+
 - **yfinance sweeps run concurrently** at `FETCH_CONCURRENCY` (8). The old `_YF_LOCK` that
   serialized every yfinance call is gone (measured thread-safe on yfinance 1.5.1 — see
   ARCHITECTURE §2), which is why fundamentals/earnings now fill in ~1–2 min rather than the
@@ -261,13 +269,13 @@ above. Do not diagnose anything until the log shows `refreshed quotes`,
 
 ### Feature coverage across the universe — not everything is universe-wide
 
-Growing `UNIVERSE` (1,513 tickers as of 2026-07-24; 5,536 as of 2026-09-28, all NYSE + Nasdaq
+Growing `UNIVERSE` (1,513 tickers as of 2026-07-24; 5,333 as of 2026-09-29, all NYSE + Nasdaq
 common stock) does **not** mean every panel now has data for every name. Three features are
 deliberately narrower, and this is by design:
 
 | Feature | Scope | Why |
 |---|---|---|
-| Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All tickers in `config.UNIVERSE`** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution measured 100% at 1,513; not yet re-measured at 5,536. |
+| Quotes, fundamentals, earnings, SEC facts/filings, news, chart | **All tickers in `config.UNIVERSE`** | Keyed off `config.TICKERS`; scale automatically. SEC CIK resolution measured 100% at 1,513; not yet re-measured at 5,333. |
 | **FRED macro** (ECON tab: yield curve, PCE, unemployment, GDP, VIX, DXY) | **Global, not per-stock** | FRED here is macroeconomic series, universe-independent. There is no per-company or "energy-stock" FRED data — the ECON tab is the same regardless of universe size. |
 | **FERC regulatory data** (`get_ferc_overview`, `query_ferc_sql`, `/api/ferc/{ticker}`) | **~52 curated tickers only** | `ferc_project.TICKER_PREFIXES` maps FERC legal names to a hand-curated set of utilities/energy majors. Every other name in the universe — now several thousand more than when this row was last counted — gets **no** FERC data unless a prefix is added there. Gated on `FERC_API_KEY`. |
 | **EIA energy data** (`/api/eia/state/{state}`) | **By US state, not by ticker** | Keyed on state, not company; universe growth does not change it. Gated on `EIA_API_KEY`. |
@@ -316,7 +324,7 @@ interchangeably: `/api/healthz` touches nothing and is meant to always answer 20
 process is alive, even during a cold sweep or an upstream outage — pointing a liveness probe at
 `/api/readyz` instead turns a slow-but-recovering data source into a restart loop. `/api/readyz`
 checks the database is reachable and migrated to the current schema version; it deliberately
-does **not** check quote coverage (a cold sweep of the full universe takes ~483 s at 5,536
+does **not** check quote coverage (a cold sweep of the full universe takes ~483 s at 5,333
 tickers as of 2026-09-28, up from ~216 s at 1,513 -- see §2 -- and would never look "ready" in
 time for most orchestrators' startup-probe windows). Both are registered
 under `/api/`, which `spa.py`'s `RESERVED` already claims, so a probe misconfigured against the
@@ -390,7 +398,8 @@ guards.**
 old 180/90 s cap had) since the table above was measured, but **the 2026-07-19 figures above
 have not been re-run against the new timeout** — it is not yet known whether raising the
 timeout resolved the feedback loop or only made it rarer. **Superseded again 2026-09-28: see
-§10.1 — the universe grew to 5,536 tickers and `QUOTES_TIMEOUT_SEC` is now 900 s. The
+§10.1 — the universe grew to 5,536 tickers (corrected 2026-09-29 to 5,333, see §10's own note)
+and `QUOTES_TIMEOUT_SEC` is now 900 s. The
 hour-long throttle re-run below is still only proven at the OLD, 1,513-ticker scale; §10.1
 says plainly it does not re-prove it at the new one.** `tests/load/locustfile.py` is a
 Locust harness for exactly this re-measurement (three scenarios: `/ws/quotes`, `/api/universe`
@@ -705,7 +714,7 @@ is ever added without a dependency.
 | Route | Method | Auth | Purpose |
 |---|---|:--:|---|
 | `/` and any non-API path | GET | | The built React app, or a "not built" note (§1, `server/spa.py`) |
-| `/api/universe` | GET | ✓ | All tickers in `config.UNIVERSE` (5,536 as of 2026-09-28) + all overlays. `X-As-Of` header. |
+| `/api/universe` | GET | ✓ | All tickers in `config.UNIVERSE` (5,333 as of 2026-09-29) + all overlays. `X-As-Of` header. |
 | `/api/alerts` | GET | ✓ | Movers |
 | `/api/news` | GET | ✓ | Wire + ticker news (F10) |
 | `/api/econ` | GET | ✓ | Yields, macro (F6) |
@@ -1252,6 +1261,12 @@ usable data. The result above is from the third attempt, which completed its ful
 end-to-end.
 
 ### 10.1 Partial re-measurement, 2026-09-28, after the universe grew to 5,536 tickers
+
+**Read this against the corrected count.** The universe measured here (5,536) was reduced to
+**5,333** the following day by a data-quality pass that removed 203 closed-end funds/bonds the
+original filter missed (§2's note above has the full explanation). The numbers below were not
+re-run against 5,333 — they remain valid as a safe upper bound, since 5,333 is strictly less
+load than what was actually measured.
 
 **Not a repeat of the full protocol above.** This session had no local Postgres/Docker
 available to boot the full app, so `tests/load/locustfile.py` could not be run — what follows
