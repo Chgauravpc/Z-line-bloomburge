@@ -1346,6 +1346,53 @@ simultaneously, which is what the real app does continuously. Re-running the ful
 stronger confirmation before a production deploy; this closes the specific gap of "has anyone
 even tried 62 shards," not the broader one.
 
+### 10.3 The real app, together, 2026-09-30 -- this is where the guess in §10.1/§10.2 breaks
+
+§10.1 and §10.2 each measured one sweep in isolation, nothing else competing for the network.
+Docker became available, so this ran the **actual app** (`uvicorn server.main:app`, real
+Postgres via `docker`, real `ZLCG_SEC_USER_AGENT`) against the corrected 5,333-ticker universe
+for ~41 minutes straight -- quotes, fundamentals, earnings, SEC facts, SEC filings, news and 60
+live-stream shards all running at once, from one IP, the way production actually runs it. The
+headline finding: **isolated measurement significantly understates real cost once everything
+competes for the same upstream at the same time.**
+
+| Sweep | Isolated (§10.1/§10.2) | Together, real app |
+|---|---|---|
+| SEC filings | not measured this way | **5,333/5,333 (100%) in ~16.3 min** |
+| SEC facts | not measured this way | **5,333/5,333 (100%) in ~17.5 min** |
+| Quotes | 482.6 s | **1st cycle: TIMED OUT at 900 s and was cancelled** (competing head-on with both SEC sweeps); 2nd cycle 643 s, 3rd cycle 732 s, both succeeding once SEC finished |
+| Fundamentals | ~1.5-2 min at 1,513 tickers (not re-measured at scale) | **did not complete in 41+ minutes** -- far past even a naive 3.5x extrapolation (~5-7 min) |
+| Earnings | ~6-8 min at 1,513 tickers | started only after hitting its own 30-min `EARNINGS_START_MAX_WAIT_SEC` cap (fundamentals hadn't finished); 100+ tickers logged `earnings scrape throttled ... leaving it for the next sweep` rather than completing this pass |
+| News | not previously measured under load | 300+ `Failed to retrieve the news` errors logged (degraded, not silent -- but real) |
+
+**Why SEC held and Yahoo didn't: two different upstreams with two different amounts of
+headroom.** SEC's facts/filings sweeps hit `data.sec.gov`, which is not the host under strain
+here, and both completed cleanly at 100% within ~17 minutes -- a real, solid number, not an
+extrapolation. Quotes, fundamentals, earnings and news all hit Yahoo, and **all four** showed
+real degradation once they ran concurrently with each other and with 60 live-stream shards on
+one IP: quotes barely recovered (succeeding at 643s/732s, close to its own 900s cap), and
+fundamentals/earnings did not converge in any reasonable window. This is `RUNBOOK.md` §4.1's
+"yfinance throttles under sustained load" failure mode, reproduced empirically at the new,
+larger scale under genuine full-app concurrent load -- not a new failure mode, the same one,
+worse, because there is simply more concurrent demand on the same one IP than there was at
+1,513 tickers.
+
+**A separate, real bug found and fixed during this run, not a scale artifact:** `fetch_insider_tables`
+(Form 4 insider trades, fetched on-demand per ticker, never swept for the whole universe in the
+background) returned **zero** rows for JPM, BAC, GS, MS and C -- verified live -- because its
+40-row filing-window cache was entirely consumed by each bank's own routine 8-K/FWP/424B
+volume within a single day. Fixed by reusing `filing_series`'s existing full-window-plus-atom-
+feed technique (already proven for 10-Ks). See the `sec_client.py`/`test_sec_client.py` commit
+for the full writeup; unrelated to the concurrent-load finding above, but found while
+investigating it.
+
+**Not yet answered by this run:** whether `FETCH_CONCURRENCY` (8) is now too aggressive for this
+universe size and needs lowering, whether the sweeps should be staggered/sequenced rather than
+all starting at once, and whether `QUOTES_TIMEOUT_SEC` needs raising further given real
+contention (900s barely held on cycles 2-3). These are real tuning questions this run surfaces
+but does not answer -- they need a deliberate decision, not a reflexive number bump, the same
+way §5.4/§10 have insisted on measurement over guessing throughout this section.
+
 ---
 
 ## 11. Deploy log — 2026-09-10 (`main` @ `3e66b42`)
