@@ -1297,3 +1297,43 @@ def test_filing_series_rejects_an_amendment_the_atom_feed_slips_in(cik, monkeypa
     rows = sec_client.filing_series("TEST", "10-K", 2)
     assert [r["doc"] for r in rows] == ["k26.htm", "k25.htm"]
     assert all("amend" not in r["accession"] for r in rows)
+
+
+# --- fetch_insider_tables: same forty-row trap, from the other direction --------------------
+#
+# filing_series already ignores _RECENT_MAX for 10-Ks (above). fetch_insider_tables did not
+# reuse it and built its Form 4 list straight from the truncated cached list -- verified live
+# against real EDGAR data during the 2026-09-29 universe expansion: JPM, BAC, GS, MS and C all
+# came back with ZERO insider rows, not because none exist, but because each bank's routine
+# 8-K/FWP/424B filing volume alone fills the 40-row window within a single day.
+
+def test_fetch_insider_tables_ignores_the_forty_row_display_cap(cik, monkeypatch):
+    """A heavy filer's `recent` list: 44 same-day filings ahead of the two real Form 4s,
+    reproducing the exact shape measured live for JPM/BAC/GS/MS/C. The old
+    `_filings_for(ticker)[:40]` approach would see zero Form 4s here."""
+    rows = ([("8-K", f"2026-09-{d:02d}", f"0000-e{d}", "e.htm") for d in range(1, 31)]
+            + [("FWP", f"2026-09-{d:02d}", f"0000-w{d}", "w.htm") for d in range(1, 15)]
+            + [("4", "2026-08-20", "0000-f2", "f2.htm"),
+               ("4", "2026-08-10", "0000-f1", "f1.htm")])
+    assert len(rows) > sec_client._RECENT_MAX
+    payload = _submissions(rows)
+    monkeypatch.setattr(sec_client, "_get", lambda url, **kw: payload)
+    monkeypatch.setattr(sec_client, "_form4_xml", lambda cik, accn, doc: _form4_xml("S", "10.00"))
+
+    out = sec_client.fetch_insider_tables("TEST", 2)
+    assert len(out["nonDerivative"]) == 2
+
+
+def test_fetch_insider_tables_survives_an_edgar_outage(cik, monkeypatch):
+    """filing_series raises SECUnavailableError on a transient EDGAR failure (deliberately, so
+    a diff cache can't pin a blip as a durable zero). fetch_insider_tables predates that
+    contract and every existing caller treats its result as "no error, maybe no data" -- so
+    this catches the raise rather than widening the contract as a side effect of the fix
+    above."""
+    def raising_get(url, **kw):
+        raise AssertionError("should never reach a real fetch in this test")
+
+    monkeypatch.setattr(sec_client, "_get",
+                         lambda url, **kw: None if "submissions" in url else raising_get(url))
+    out = sec_client.fetch_insider_tables("TEST", 2)
+    assert out == {"nonDerivative": [], "derivative": []}

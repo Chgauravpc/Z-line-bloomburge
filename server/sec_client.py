@@ -1938,17 +1938,34 @@ def fetch_insider_tables(ticker: str, limit: int) -> dict:
     One pass matters here specifically: each document costs an SEC request plus a deliberate
     0.12s pause, so parsing the tables separately would double the request count against a
     rate-limited source to read bytes already in hand.
+
+    **Uses `filing_series`, not `_filings_for`'s cached list, and this is load-bearing.** The
+    cached list is `_RECENT_MAX` (40) rows across EVERY form type, and `filing_series`'s own
+    comment already measured that 40 rows spans a single DAY for a heavy filer -- verified
+    live for JPM, BAC, GS, MS and C: all five return zero Form 4 rows from the truncated list
+    even though real, recent insider filings exist, because a bank's routine 8-K/FWP/424B
+    volume alone fills the window. `filing_series` reads EDGAR's full `recent` bucket first
+    and falls back to the paginated atom feed for filers whose full window still isn't deep
+    enough, which is exactly the fix this needed.
     """
     cik = _cik(ticker)
     if not cik:
         return {"nonDerivative": [], "derivative": []}
-    form4s = [f for f in _filings_for(ticker) if f.get("form") == "4"][:limit]
+    try:
+        form4s = filing_series(ticker, "4", limit)
+    except SECUnavailableError:
+        # filing_series raises on a transient EDGAR outage so a diff cache can't pin a blip as
+        # a durable zero (its own docstring). This function's contract predates that and never
+        # raises -- every existing caller (routers/sec.py, routers/copilot.py) treats an empty
+        # result as "no insider data", not as an error to surface differently. Keep that
+        # contract rather than widen it as a side effect of this fix.
+        return {"nonDerivative": [], "derivative": []}
 
     out: dict[str, list[dict]] = {"nonDerivative": [], "derivative": []}
     for f in form4s:
-        xml_text = _form4_xml(cik, f["accn"], f.get("primaryDocument") or "")
+        xml_text = _form4_xml(f["cik"], f["accession"], f.get("doc") or "")
         if xml_text:
-            tables = _parse_form4_document(xml_text, f.get("filingDate", ""))
+            tables = _parse_form4_document(xml_text, f.get("filed", ""))
             for key, rows in tables.items():
                 for row in rows:
                     row["link"] = f["url"]
