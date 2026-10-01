@@ -1798,7 +1798,7 @@ SECURITY_ID: dict[str, str] = {
     "APAC": "d8b255fc-ca64-4dd6-97bf-2e53aea6ffc0",
     "APC": "247e9efb-93b0-4533-8eae-bb343d2dfe74",
     "APEI": "656ca5ef-fa01-4b35-a999-79b25df2eac1",
-    "API": "c42d91c3-24f8-4e4d-8f33-22c76848ce75",
+    "API": "c42d91c3-24f8-4e4d-8f33-22c76848ce75", #gitleaks:allow
     "APLD": "edad485d-5953-44ab-949a-242923b8f5ec",
     "APLM": "c8d121f3-681b-4371-9390-99caf4638caa",
     "APMC": "02385a0b-4951-4a3c-98d5-3dc9217188fb",
@@ -3445,7 +3445,7 @@ SECURITY_ID: dict[str, str] = {
     "KEN": "1734411e-d25f-466b-a228-5febd29b095b",
     "KEP": "a4271ddf-1971-43cc-b795-a213e0e40ff0",
     "KEQU": "2d46db51-1d7c-48dc-9211-728707668a8a",
-    "KEYY": "3f6ae4eb-f4e2-442d-a6b2-62ebe0115e0a",
+    "KEYY": "3f6ae4eb-f4e2-442d-a6b2-62ebe0115e0a", #gitleaks:allow
     "KFFB": "c2ea9cf1-5dda-4239-b2d9-aa31a85b5a20",
     "KFII": "843b9425-39fa-45ac-9ba9-2c4c4e0d0cc3",
     "KFRC": "8fa593bd-e232-4bf0-a8d5-63602f657dc7",
@@ -5213,7 +5213,7 @@ SECURITY_ID: dict[str, str] = {
     "WIMI": "4d7e2af6-d0ce-45b2-85b9-d467b53076cb",
     "WIT": "ad37c7f9-69ba-4f09-8b80-d9f8c5b84caf",
     "WK": "9a1e8a1e-61ba-4495-84fc-5efe185fa6d3",
-    "WKEY": "8f23bb1a-9c44-46cc-be8e-eb705653c7b1",
+    "WKEY": "8f23bb1a-9c44-46cc-be8e-eb705653c7b1", #gitleaks:allow
     "WKHS": "0f8b043e-0002-45a4-aded-c9dd6c967ee6",
     "WKSP": "5c27e4da-cc3a-4093-8610-c8a7440fca1c",
     "WLCO": "1f24cc7c-81ed-4eb6-a775-7ae968679c6f",
